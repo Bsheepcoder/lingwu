@@ -28,7 +28,7 @@ const electron = require("electron");
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
 const work = path.join(root, ".smoke-update");
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 
 async function runElectron({ userData, outDir }) {
   const child = spawn(electron, ["."], {
@@ -146,7 +146,7 @@ async function main() {
   assert.equal(bad.apply.ok, false, "坏渲染层必须被判失败");
   assert.match(bad.apply.message, /回滚/, "失败文案要说明已回滚");
   assert.equal(bad.final.phase, "error");
-  assert.equal(bad.final.current, "0.1.0", "回滚后版本必须还是旧的");
+  assert.equal(bad.final.current, "0.1.1", "回滚后版本必须还是旧的");
   assert.ok(existsSync(path.join(badOut, "panel.png")), "应截到面板");
 
   console.log("\n[smoke:update] 通过");

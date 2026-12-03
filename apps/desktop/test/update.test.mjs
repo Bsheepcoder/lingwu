@@ -29,6 +29,11 @@ import {
 
 const enc = (s) => new TextEncoder().encode(s);
 
+// 测试包永远比编译进主进程的当前版本新；升级 APP_VERSION 时这些断言不用再手改。
+const VERSION_PARTS = APP_VERSION.split(".").map(Number);
+const NEXT = [VERSION_PARTS[0], VERSION_PARTS[1], VERSION_PARTS[2] + 1].join(".");
+const NEXT2 = [VERSION_PARTS[0], VERSION_PARTS[1], VERSION_PARTS[2] + 2].join(".");
+
 function required(version = "1") {
   return {
     "renderer/debug/index.html": enc(`<html>v${version}</html>`),
@@ -133,7 +138,7 @@ test("清单指向的包不存在：error 里写明文件名", async () => {
     await mkdir(inbox, { recursive: true });
     await writeFile(
       path.join(inbox, "update.json"),
-      JSON.stringify({ version: "0.1.1", files: "nope.zip" }),
+      JSON.stringify({ version: NEXT, files: "nope.zip" }),
       "utf8",
     );
 
@@ -151,7 +156,7 @@ test("包名带路径：拒绝（不允许把包指向投递箱外）", async ()
     await mkdir(inbox, { recursive: true });
     await writeFile(
       path.join(inbox, "update.json"),
-      JSON.stringify({ version: "0.1.1", files: "../evil.zip" }),
+      JSON.stringify({ version: NEXT, files: "../evil.zip" }),
       "utf8",
     );
 
@@ -181,7 +186,7 @@ test("正常包：apply 后 applied/renderer 就位，phase 为 applied", async 
   await withTmp(async (dir) => {
     const s = service(dir);
     await s.init();
-    await drop(dir, "0.1.1", required("1"));
+    await drop(dir, NEXT, required("1"));
 
     assert.equal((await s.check()).phase, "available");
     const r = await s.apply();
@@ -199,17 +204,17 @@ test("连升两版：previous 只留一格，且是上一版", async () => {
     const s = service(dir);
     await s.init();
 
-    await drop(dir, "0.1.1", required("1"));
+    await drop(dir, NEXT, required("1"));
     await s.check();
     await s.apply();
 
-    await drop(dir, "0.1.2", required("2"));
+    await drop(dir, NEXT2, required("2"));
     await s.check();
     await s.apply();
 
     const st = s.get();
-    assert.equal(st.current, "0.1.2");
-    assert.equal(st.previous?.version, "0.1.1");
+    assert.equal(st.current, NEXT2);
+    assert.equal(st.previous?.version, NEXT);
     assert.match(await readApplied(dir, "debug/debug.js"), /v2/);
   });
 });
@@ -219,14 +224,14 @@ test("缺必备文件的包：error，已生效的渲染层一字不变", async 
     const s = service(dir);
     await s.init();
 
-    await drop(dir, "0.1.1", required("1"));
+    await drop(dir, NEXT, required("1"));
     await s.check();
     await s.apply();
     const before = await readApplied(dir, "debug/debug.js");
 
     const broken = required("2");
     delete broken["renderer/pet/index.html"];
-    await drop(dir, "0.1.2", broken);
+    await drop(dir, NEXT2, broken);
 
     const st = await s.check();
     assert.equal(st.phase, "error");
@@ -240,7 +245,7 @@ test("打包态 + 主进程产物：needs-install，且不写任何文件", asyn
     const s = service(dir, { packaged: true });
     await s.init();
 
-    await drop(dir, "0.1.1", { ...required("1"), "main/main.js": enc("// new main") });
+    await drop(dir, NEXT, { ...required("1"), "main/main.js": enc("// new main") });
 
     const st = await s.check();
     assert.equal(st.phase, "needs-install");
@@ -258,7 +263,7 @@ test("路径穿越条目不会写出投递箱外的文件", async () => {
   await withTmp(async (dir) => {
     const s = service(dir);
     await s.init();
-    await drop(dir, "0.1.1", { ...required("1"), "../evil.txt": enc("pwned") });
+    await drop(dir, NEXT, { ...required("1"), "../evil.txt": enc("pwned") });
 
     await s.check();
     const r = await s.apply();
@@ -274,7 +279,7 @@ test("条目数超上限：整包拒绝，不回滚也不崩", async () => {
 
     const many = required("1");
     for (let i = 0; i < 2100; i += 1) many[`renderer/debug/assets/f${i}.txt`] = enc("x");
-    await drop(dir, "0.1.1", many);
+    await drop(dir, NEXT, many);
 
     const st = await s.check();
     assert.equal(st.phase, "error");
@@ -299,13 +304,13 @@ test("角色资源随包热更：落成确定性 id，可覆盖", async () => {
       ),
       "characters/dafiyu/idle.webm": new Uint8Array([0, 1, 2, 3]),
     };
-    await drop(dir, "0.1.1", pack);
+    await drop(dir, NEXT, pack);
     await s.check();
     assert.equal((await s.apply()).ok, true);
     assert.ok(existsSync(path.join(charactersRoot, "hot_dafiyu", "index.json")));
 
     // 再升一版：同一个目录被覆盖，不是多出一个
-    await drop(dir, "0.1.2", pack);
+    await drop(dir, NEXT2, pack);
     await s.check();
     await s.apply();
     const dirs = (await readFile(path.join(charactersRoot, "hot_dafiyu", "index.json"), "utf8")).length;
@@ -320,18 +325,18 @@ test("rollback 回到上一版，previous 清空", async () => {
     const s = service(dir);
     await s.init();
 
-    await drop(dir, "0.1.1", required("1"));
+    await drop(dir, NEXT, required("1"));
     await s.check();
     await s.apply();
 
-    await drop(dir, "0.1.2", required("2"));
+    await drop(dir, NEXT2, required("2"));
     await s.check();
     await s.apply();
 
     const back = await s.rollback("测试回滚");
     assert.ok(back);
     const st = s.get();
-    assert.equal(st.current, "0.1.1");
+    assert.equal(st.current, NEXT);
     assert.equal(st.previous, undefined);
     assert.match(await readApplied(dir, "debug/debug.js"), /v1/);
   });
@@ -342,11 +347,11 @@ test("启动时 pendingVerify：init 先回滚，再允许建窗", async () => {
     const s = service(dir);
     await s.init();
 
-    await drop(dir, "0.1.1", required("1"));
+    await drop(dir, NEXT, required("1"));
     await s.check();
     await s.apply();
 
-    await drop(dir, "0.1.2", required("2"));
+    await drop(dir, NEXT2, required("2"));
     await s.check();
     await s.apply();
 
@@ -358,7 +363,7 @@ test("启动时 pendingVerify：init 先回滚，再允许建窗", async () => {
 
     const again = service(dir);
     await again.init();
-    assert.equal(again.get().current, "0.1.1");
+    assert.equal(again.get().current, NEXT);
     assert.match(await readApplied(dir, "debug/debug.js"), /v1/);
   });
 });
