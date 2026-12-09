@@ -117,6 +117,14 @@ body {
 	background: var(--panel);
 }
 
+/* 视觉仍是 24px，点击区扩到 32px；无边框窗口里这颗钮最容易被点空。 */
+.win-close::before {
+	content: "";
+	position: absolute;
+	inset: -4px;
+	border-radius: 10px;
+}
+
 /*
  * 换主题时只有颜色在动，没有元素挪位置。
  * 180ms 是这条产品语言里"状态改变"的时长；位移另有一套（260ms 弹性）。
@@ -196,6 +204,12 @@ button {
 	border: 0;
 	padding: 0;
 	cursor: pointer;
+}
+
+button:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: 3px;
+	border-radius: 8px;
 }
 
 [hidden] {
@@ -303,7 +317,26 @@ button {
 	align-items: flex-end;
 	justify-content: center;
 	height: 100%;
-	padding-bottom: 18px;
+	padding-bottom: 8px;
+}
+
+/* 很淡的落地影，让角色站在舞台上而不是贴在壁纸上。 */
+.stage-body::after {
+	content: "";
+	position: absolute;
+	left: 50%;
+	bottom: 4px;
+	width: 196px;
+	height: 24px;
+	transform: translateX(-50%);
+	border-radius: 50%;
+	background: radial-gradient(closest-side, rgba(0, 0, 0, 0.38), transparent 72%);
+	filter: blur(2px);
+	pointer-events: none;
+}
+
+.light .stage-body::after {
+	background: radial-gradient(closest-side, rgba(90, 72, 46, 0.2), transparent 72%);
 }
 
 /*
@@ -312,10 +345,11 @@ button {
  */
 .portrait {
 	position: relative;
-	width: 248px;
-	height: 248px;
+	width: 296px;
+	height: 296px;
 	object-fit: contain;
 	filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35));
+	z-index: 1;
 }
 
 /*
@@ -324,8 +358,9 @@ button {
  */
 .stage-video-wrap {
 	position: relative;
-	width: 248px;
-	height: 248px;
+	width: 296px;
+	height: 296px;
+	z-index: 1;
 }
 
 .stage-video-wrap video {
@@ -361,6 +396,7 @@ button {
 	height: 100%;
 	gap: 0;
 	color: var(--tick);
+	z-index: 1;
 }
 
 .stage-empty-title {
@@ -615,7 +651,26 @@ button {
 	display: grid;
 	grid-template-columns: repeat(3, 1fr);
 	gap: 10px;
+	margin-top: 0;
+}
+
+/* 底部锚点：一条真实播放信息 + 四个入口，避免右栏下半屏只剩空气。 */
+.now {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
 	margin-top: auto;
+	padding: 0 4px 10px;
+}
+
+.now-label {
+	font-size: 11px;
+	color: var(--quiet);
+}
+
+.now-value {
+	font-size: 12px;
+	color: var(--muted);
 }
 
 .tile {
@@ -1067,6 +1122,20 @@ button.entry:hover {
 	color: var(--muted);
 }
 
+/* 离线是“什么都没发生”，选中态不能和“活着”共用强调色。 */
+.rung[data-on="1"][data-state="offline"] {
+	background: var(--line);
+}
+
+.rung[data-on="1"][data-state="offline"] .rung-bar {
+	background: var(--tick);
+	color: var(--fg);
+}
+
+.rung[data-on="1"][data-state="offline"] .rung-num {
+	color: var(--muted);
+}
+
 .debug-side {
 	display: flex;
 	flex: 1;
@@ -1391,6 +1460,11 @@ button.entry:hover {
 	transform: translateY(0);
 }
 
+/* 主面板底部是四个入口；回执不能压在唯一的主导航上。 */
+body[data-view="panel"] .toast {
+	bottom: 132px;
+}
+
 .toast[data-kind="error"] {
 	box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px #e0645a;
 	color: #e0645a;
@@ -1476,6 +1550,11 @@ button.entry:hover {
 	line-height: 1.3;
 }
 
+.scene-tag.custom {
+	background: var(--line);
+	color: var(--muted);
+}
+
 .scene-key {
 	margin-left: auto;
 	color: var(--quiet);
@@ -1543,7 +1622,6 @@ button.entry:hover {
 .scene-fallback {
 	margin-top: 4px;
 	color: var(--quiet);
-	font-family: var(--mono);
 	font-size: 11px;
 	text-align: center;
 }

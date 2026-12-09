@@ -14,7 +14,14 @@ export type Size = { width: number; height: number };
 /** 主 → 桌宠页：唯一的状态入口。 */
 export type PetCommand =
   | { type: "set-character"; character: CharacterView | undefined }
-  | { type: "set-state"; state: UnifiedState; group: string | undefined; actionFile: string | undefined }
+  | {
+      type: "set-state";
+      state: UnifiedState;
+      group: string | undefined;
+      actionFile: string | undefined;
+      /** 动作唯一 id；同名不同组/同组同名时用它区分。 */
+      actionId?: string;
+    }
   | { type: "set-playback"; playing: boolean }
   /** 缩放：最长边的像素上限。比例 0–100 → 160–480px，50 = 320（本来的大小）。 */
   | { type: "set-scale"; maxEdge: number }
@@ -35,6 +42,8 @@ export interface PetBridge {
 }
 
 export interface ActionView {
+  /** 动作唯一 id（组 + 显示名 + 序号），用于跨组同名与热更新后的身份判断。 */
+  id: string;
   /** 动作显示名，来自包清单里的 `name` / `scene`。 */
   name: string;
   /** 动作组，决定它在哪个状态下被选中。 */
@@ -135,6 +144,8 @@ export interface CharacterRef {
   actions: ActionView[];
   /** 当前在播的动作名；面板据此切视频。 */
   actionFile: string | undefined;
+  /** 当前在播的动作 id；同名动作靠它区分。 */
+  actionId: string | undefined;
 }
 
 /**
@@ -208,6 +219,7 @@ export interface HostStatus {
   pending: UnifiedState | undefined;
   group: string | undefined;
   actionFile: string | undefined;
+  actionId: string | undefined;
   /** 本态实际按顺序试过的组；命中的那个是最后一个（全没命中则空）。 */
   tried: string[];
   character: CharacterRef | undefined;
@@ -222,6 +234,10 @@ export interface HostStatus {
 export interface DebugStatus extends HostStatus {
   view: PanelView;
   characters: CharacterSummary[];
+  /** 编译进主进程的版本；设置页兜底用。 */
+  appVersion?: string;
+  /** 当前实际生效的版本（可能被本地热更新抬高）。 */
+  effectiveVersion?: string;
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */

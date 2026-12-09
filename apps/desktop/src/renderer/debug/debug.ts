@@ -23,7 +23,7 @@ import type {
 const bridge: DebugBridge = window.debug;
 
 const LABEL: Record<UnifiedState, { name: string; gloss: string }> = {
-  offline: { name: "离线", gloss: "它还没连上" },
+  offline: { name: "未连接", gloss: "还没有 Agent 接入" },
   idle: { name: "待机", gloss: "没新消息，就坐着" },
   thinking: { name: "思考", gloss: "在琢磨，别催" },
   working: { name: "干活", gloss: "真的在忙" },
@@ -103,7 +103,8 @@ function buildLadder(): void {
     // 宽度编码优先级：30 + n*11 → 离线 30px 最短，等你 107px 最长
     bar.style.width = `${30 + r.n * 11}px`;
     const label = document.createElement("span");
-    label.textContent = LABEL[r.key].name;
+    // 梯子宽度编码优先级，离线只有 30px；这里用短名，避免“未连接”被裁。
+    label.textContent = r.key === "offline" ? "离线" : LABEL[r.key].name;
     bar.append(label);
 
     const num = document.createElement("span");
@@ -114,6 +115,7 @@ function buildLadder(): void {
     key.className = "rung-key";
     key.textContent = r.key;
 
+    btn.dataset.state = r.key;
     btn.append(bar, num, key);
     btn.addEventListener("click", () => bridge.setState(r.key));
     host.append(btn);
@@ -181,7 +183,8 @@ function renderUpdate(status: DebugStatus): void {
   $("s-update-dot").hidden = u.phase !== "available";
 
   bar.dataset.phase = u.phase;
-  bar.hidden = u.phase === "idle";
+  // applied 只在刚更新完时给一次性回执；长期挂在页头会变成一块永久横幅。
+  bar.hidden = u.phase === "idle" || u.phase === "applied";
   notes.hidden = true;
   if (u.phase === "idle") {
     previousUpdatePhase = u.phase;
@@ -218,12 +221,6 @@ function renderUpdate(status: DebugStatus): void {
   previousUpdatePhase = u.phase;
 }
 
-/** 投递目录很长，显示时只留末两段；完整路径仍保留在 title 里。 */
-function shortPath(input: string): string {
-  const parts = input.replaceAll("\\", "/").split("/").filter(Boolean);
-  return parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : input;
-}
-
 function renderNotes(host: HTMLElement, list: string[]): void {
   host.textContent = "";
   for (const line of list) {
@@ -237,6 +234,7 @@ function show(view: PanelView | "empty"): void {
   // 只在真的换页时改显隐，避免每次 status 推送都动一次 DOM
   if (view === shownView) return;
   shownView = view;
+  document.body.dataset.view = view;
   for (const [key, el] of viewEls) el.hidden = key !== view;
 }
 
@@ -269,15 +267,18 @@ function renderPanel(status: DebugStatus): void {
   $("p-name").textContent = c?.name ?? "—";
   // 身份行写“它是什么”，不写组名——组名是调试视图的词汇，不是用户该读的东西
   $("p-meta").textContent = c ? (status.characters.find((x) => x.id === c.id)?.builtin ? "内置角色 · 内测版" : "已导入 · 内测版") : "还没有角色";
-  // 只写已经做到的事。互动层还没做，"点一下会看你"这种话现在写就是骗人。
+  // 只写已经做到的事。一阶段没有 Agent，别把“未连接”写成“坏了”。
   $("p-desc").textContent = c
-    ? "住在桌面右下角，拖到哪儿就记在哪儿。"
+    ? status.state === "offline"
+      ? "还没接入 Agent，先按待机动画演示；拖到哪儿就记在哪儿。"
+      : "住在桌面右下角，拖到哪儿就记在哪儿。"
     : "导入一个角色包，它就会出现在桌面上。";
+  $("p-now").textContent = c ? status.actionFile ?? "—" : "—";
 
   $("p-autostart").setAttribute("aria-checked", String(status.settings.autostart));
   $("p-autostart-sub").textContent = status.autostartEffective
     ? "开机后自己出现"
-    : "打包后才真正生效";
+    : "安装版可用";
 
   $("p-count").textContent = `${status.characters.length} 个角色`;
   $("p-scenes").textContent = status.character
@@ -285,13 +286,27 @@ function renderPanel(status: DebugStatus): void {
     : "先导入角色";
 }
 
-/** core 组名 → 统一状态展示名。只用于场景页画翻译链，不参与任何裁决。 */
-const GROUP_STATE_LABEL: Record<string, string> = {
-  idle: "idle",
-  work: "working",
-  rest: "paused",
-  alert: "waiting",
+/** core 组名 → 用户能读的中文。原始组名只在调试视图出现。 */
+const GROUP_LABEL: Record<string, string> = {
+  idle: "待机",
+  think: "思考",
+  work: "工作",
+  rest: "休息",
+  alert: "反馈",
+  done: "完成",
+  error: "出错",
 };
+
+function groupLabel(group: string): string {
+  return GROUP_LABEL[group] ?? group;
+}
+
+const GROUP_ORDER = ["idle", "think", "work", "rest", "alert", "done", "error"];
+
+function groupOrder(group: string): number {
+  const i = GROUP_ORDER.indexOf(group);
+  return i === -1 ? GROUP_ORDER.length : i;
+}
 
 /** 场景动作页：渲染当前角色的场景容器与它们各自挂的动作。只读。 */
 function renderScenes(status: DebugStatus): void {
@@ -310,14 +325,10 @@ function renderScenes(status: DebugStatus): void {
 
   $("sc-count").textContent = `${c.scenes.length} 个场景 · ${c.actions.length} 段动作`;
 
-  for (const scene of c.scenes) list.append(sceneCard(scene, status.actionFile));
-
-  // 两个预留位：二阶段才做，这里只留窗口，点了给回执，不放假表单。
-  list.append(slotCard("Agent 创建场景", "二阶段", "Agent 按上下文新建场景并投事件；入口留在状态宿主，渲染层不用动。"));
-  list.append(slotCard("手动创建场景", "待开放", "用户自建场景名，但必须导入对应视频才生效——没有素材的场景不会被路由选中。"));
+  for (const scene of c.scenes) list.append(sceneCard(scene, status.actionId));
 }
 
-function sceneCard(scene: SceneView, playing: string | undefined): HTMLElement {
+function sceneCard(scene: SceneView, playingId: string | undefined): HTMLElement {
   const card = document.createElement("section");
   card.className = "scene-card" + (scene.required ? "" : " scene-custom");
 
@@ -332,24 +343,19 @@ function sceneCard(scene: SceneView, playing: string | undefined): HTMLElement {
     tag.className = "scene-tag";
     tag.textContent = "必备";
     head.append(tag);
+  } else {
+    const tag = document.createElement("span");
+    tag.className = "scene-tag custom";
+    tag.textContent = "自定义";
+    head.append(tag);
   }
-  const key = document.createElement("span");
-  key.className = "scene-key";
-  key.textContent = `${scene.key}/`;
-  head.append(key);
   card.append(head);
-
-  // 翻译链：包 key → core 组 → 统一状态
-  const chain = document.createElement("div");
-  chain.className = "scene-chain";
-  chain.textContent = scene.group
-    ? `${scene.key} → ${scene.group} → ${GROUP_STATE_LABEL[scene.group] ?? scene.group}`
-    : `${scene.key} → 自定义（不参与路由）`;
-  card.append(chain);
 
   const label = document.createElement("div");
   label.className = "scene-sub";
-  label.textContent = `场景动作 · ${scene.actions.length}`;
+  label.textContent = scene.actions.length
+    ? `${scene.actions.length} 段动作`
+    : "此场景暂无动作";
   card.append(label);
 
   if (scene.actions.length === 0) {
@@ -360,7 +366,7 @@ function sceneCard(scene: SceneView, playing: string | undefined): HTMLElement {
     if (scene.fallback) {
       const fb = document.createElement("div");
       fb.className = "scene-fallback";
-      fb.textContent = `运行时回落 ${scene.fallback}`;
+      fb.textContent = "没有动作时自动回落到待机";
       card.append(fb);
     }
   } else {
@@ -373,7 +379,7 @@ function sceneCard(scene: SceneView, playing: string | undefined): HTMLElement {
       name.className = "scene-action-name";
       name.textContent = a.name;
       row.append(name);
-      if (playing === a.name) {
+      if (playingId === a.id) {
         const live = document.createElement("span");
         live.className = "scene-live";
         live.textContent = "正在播";
@@ -390,27 +396,6 @@ function sceneCard(scene: SceneView, playing: string | undefined): HTMLElement {
   return card;
 }
 
-function slotCard(name: string, badge: string, detail: string): HTMLElement {
-  const card = document.createElement("section");
-  card.className = "scene-slot";
-  const head = document.createElement("div");
-  head.className = "scene-slot-head";
-  const label = document.createElement("span");
-  label.className = "scene-slot-label";
-  label.textContent = `+ ${name}`;
-  const tag = document.createElement("span");
-  tag.className = "scene-slot-badge";
-  tag.textContent = badge;
-  head.append(label, tag);
-  card.append(head);
-  const note = document.createElement("p");
-  note.className = "scene-slot-note";
-  note.textContent = detail;
-  card.append(note);
-  card.addEventListener("click", () => toast("这个功能二阶段开放"));
-  return card;
-}
-
 function renderLibrary(status: DebugStatus): void {
   $("l-count").textContent = `${status.characters.length} 个 · 内置 ${status.characters.filter((c) => c.builtin).length}`;
 
@@ -423,10 +408,10 @@ function renderLibrary(status: DebugStatus): void {
   const importRow = document.createElement("button");
   importRow.type = "button";
   importRow.className = "entry dashed";
-  importRow.append(plusThumb(), textBlock("导入角色包", "选一个 zip，立刻换成本人"));
+  importRow.append(plusThumb(), textBlock("导入角色包", "选一个 zip 或 petpkg，立刻换成本人"));
   const tail = document.createElement("span");
   tail.className = "entry-tail";
-  tail.textContent = ".zip";
+  tail.textContent = "zip / petpkg";
   importRow.append(tail);
   importRow.addEventListener("click", () => void importWithToast());
   list.append(importRow);
@@ -447,10 +432,13 @@ function entryRow(c: CharacterSummary): HTMLElement {
     row.append(plusThumb());
   }
 
+  const groups = [...c.groups].sort((a, b) => groupOrder(a) - groupOrder(b));
   row.append(
     textBlock(
       c.name,
-      `${c.builtin ? "内置" : "已导入"} · ${c.groups.length ? c.groups.join(" / ") : "无动作"}`,
+      `${c.builtin ? "内置" : "已导入"} · ${
+        groups.length ? groups.map(groupLabel).join(" / ") : "无动作"
+      }`,
     ),
   );
 
@@ -499,7 +487,7 @@ function textBlock(name: string, note: string): HTMLElement {
 
 function renderSettings(status: DebugStatus): void {
   const dir = $("s-update-dir");
-  dir.textContent = shortPath(status.update.inboxDir);
+  dir.textContent = "把更新包放进这个文件夹";
   dir.title = status.update.inboxDir;
 
   const seg = $("s-theme");
@@ -513,7 +501,10 @@ function renderSettings(status: DebugStatus): void {
   $("s-autostart").setAttribute("aria-checked", String(status.settings.autostart));
   $("s-autostart-sub").textContent = status.autostartEffective
     ? "开机后自己出现"
-    : "打包后才真正生效";
+    : "安装版可用";
+
+  const version = status.effectiveVersion ?? status.appVersion;
+  $("version").textContent = version ? `v${version} · 内测` : "内测版";
 }
 
 function renderDebug(status: DebugStatus): void {
@@ -718,6 +709,10 @@ function wire(): void {
   ] as const) {
     const el = $(id);
     el.addEventListener("click", () => {
+      if (latest && !latest.autostartEffective) {
+        toast("安装版才能设置开机自启", "error");
+        return;
+      }
       const on = el.getAttribute("aria-checked") === "true";
       void bridge.setAutostart(!on);
       if (key === "p") $("s-autostart").setAttribute("aria-checked", String(!on));

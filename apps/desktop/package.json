@@ -46,6 +46,16 @@
         "to": "characters"
       }
     ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "petpkg"
+        ],
+        "name": "Homeport Character Package",
+        "description": "宠坞角色包",
+        "role": "Viewer"
+      }
+    ],
     "win": {
       "target": [
         {
@@ -89,9 +99,35 @@
               "com.desktop-pet.petpkg"
             ],
             "CFBundleTypeExtensions": [
-              "petpkg",
+              "petpkg"
+            ]
+          },
+          {
+            "CFBundleTypeName": "ZIP Archive",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.zip-archive"
+            ],
+            "CFBundleTypeExtensions": [
               "zip"
             ]
+          }
+        ],
+        "UTExportedTypeDeclarations": [
+          {
+            "UTTypeIdentifier": "com.desktop-pet.petpkg",
+            "UTTypeDescription": "Homeport Character Package",
+            "UTTypeConformsTo": [
+              "public.data",
+              "public.archive"
+            ],
+            "UTTypeTagSpecification": {
+              "public.filename-extension": [
+                "petpkg"
+              ],
+              "public.mime-type": "application/x-homeport-petpkg"
+            }
           }
         ]
       }

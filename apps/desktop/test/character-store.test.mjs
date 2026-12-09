@@ -58,12 +58,75 @@ test("正常导入：解出文件、分组、生成协议 URL", async () => {
 
     const idle = c.view.actions.find((a) => a.group === "idle");
     assert.ok(idle);
+    assert.ok(idle.id);
     assert.ok(idle.url.startsWith("pet-media://local/stream?path="));
     assert.ok(idle.url.includes(encodeURIComponent("idle.webm")));
 
     // 文件真的落了盘
     const onDisk = path.join(dir, c.view.id, "idle.webm");
     assert.equal((await stat(onDisk)).size, fakeVideo.length);
+    // 头像/母图也要跟着复制，否则面板会显示“等待一个角色包”
+    assert.ok(c.portrait);
+    assert.ok(existsSync(path.join(dir, c.view.id, "master.png")));
+  });
+});
+
+test("同名动作按组和序号区分，重新加载后 id 不变", async () => {
+  await withTmp(async (dir) => {
+    const zip = makeZip({
+      "character.json": makeManifest({
+        actions: [
+          { name: "动", group_name: "idle", loop: true, file: "actions/a.webm" },
+          { name: "动", group_name: "work", loop: true, file: "actions/b.webm" },
+        ],
+      }),
+      "actions/a.webm": fakeVideo,
+      "actions/b.webm": fakeVideo,
+    });
+
+    const first = await importPack(zip, dir);
+    const [a, b] = first.view.actions;
+    assert.ok(a && b);
+    assert.notEqual(a.id, b.id);
+    assert.equal(first.files.size, 2);
+
+    const again = await loadInstalled(dir);
+    assert.ok(again);
+    assert.deepEqual(
+      again.view.actions.map((x) => x.id),
+      first.view.actions.map((x) => x.id),
+    );
+  });
+});
+
+test("同组同名动作不会互相覆盖文件映射", async () => {
+  await withTmp(async (dir) => {
+    const zip = makeZip({
+      "character.json": makeManifest({
+        actions: [
+          { name: "动", group_name: "idle", loop: true, file: "actions/a.webm" },
+          { name: "动", group_name: "idle", loop: false, file: "actions/b.webm" },
+        ],
+      }),
+      "actions/a.webm": fakeVideo,
+      "actions/b.webm": new Uint8Array([9, 9, 9]),
+    });
+
+    const c = await importPack(zip, dir);
+    assert.equal(c.view.actions.length, 2);
+    assert.equal(c.files.size, 2);
+    assert.equal(new Set(c.view.actions.map((a) => a.id)).size, 2);
+  });
+});
+
+test("条目数超上限：解压前就拒绝", async () => {
+  await withTmp(async (dir) => {
+    const files = { "character.json": makeManifest() };
+    for (let i = 0; i < 2100; i += 1) files[`junk/f${i}.txt`] = "x";
+    await assert.rejects(
+      () => importPack(makeZip(files), dir),
+      (e) => e instanceof PackError && /条目过多/.test(String(e)),
+    );
   });
 });
 

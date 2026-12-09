@@ -39,6 +39,35 @@ test("waiting 可以插队，不等驻留", () => {
   assert.equal(m.snapshot().state, "waiting");
 });
 
+test("waiting 插队会丢弃排队中的低优先级状态", () => {
+  const m = new StateMachine(0);
+  m.apply("working", 0);
+  assert.equal(m.apply("thinking", 100), undefined);
+  assert.equal(m.snapshot().pending, "thinking");
+
+  const t = m.apply("waiting", 120);
+  assert.ok(t, "waiting 应当立即插队");
+  assert.equal(m.snapshot().pending, undefined);
+
+  // waiting 驻留期满后，旧的 thinking 不能补播
+  assert.deepEqual(m.tick(1_000), []);
+  assert.equal(m.snapshot().state, "waiting");
+});
+
+test("同态重复提交会清掉过期 pending", () => {
+  const m = new StateMachine(0);
+  m.apply("working", 0);
+  assert.equal(m.apply("thinking", 100), undefined);
+  assert.equal(m.snapshot().pending, "thinking");
+
+  // 最新事件仍是 working：排队中的 thinking 已经过期
+  assert.equal(m.apply("working", 120), undefined);
+  assert.equal(m.snapshot().pending, undefined);
+
+  assert.deepEqual(m.tick(1_000), []);
+  assert.equal(m.snapshot().state, "working");
+});
+
 test("终态驻留 3 秒后回落 idle", () => {
   const m = new StateMachine(0);
   m.apply("done", 0);

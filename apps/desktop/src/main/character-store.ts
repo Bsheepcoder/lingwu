@@ -14,7 +14,6 @@
  *    唯一的例外是产品包的状态词表：必须翻译成 core 认的组名，否则除 idle 外全部回落。
  */
 
-import { unzipSync } from "fflate";
 import { mkdir, readFile, rm, writeFile, readdir } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -28,6 +27,7 @@ import {
 } from "@desktop-pet/core";
 
 import { mediaUrl } from "./media-url";
+import { readZipSafely } from "./zip-safe";
 import type { ActionView, CharacterView, SceneView } from "../shared/ipc";
 
 export const PACK_FORMAT = "character-forge/1";
@@ -174,6 +174,22 @@ async function walk(dir: string, prefix = ""): Promise<Map<string, Entry>> {
     } else if (d.isFile()) {
       out.set(key(rel), { name: rel, bytes: new Uint8Array(await readFile(abs)) });
     }
+  }
+  return out;
+}
+
+/**
+ * 只读清单，不读媒体。
+ *
+ * 角色库列表只需要 name / description / groups / scenes / actions 这几个
+ * 从清单就能算出来的字段；为了它把每个 webm 读进内存是纯浪费。
+ */
+async function readManifest(dir: string): Promise<Map<string, Entry>> {
+  const out = new Map<string, Entry>();
+  for (const name of [MANIFEST, STATE_MANIFEST]) {
+    const p = path.join(dir, name);
+    if (!existsSync(p)) continue;
+    out.set(key(name), { name, bytes: new Uint8Array(await readFile(p)) });
   }
   return out;
 }
@@ -331,19 +347,27 @@ async function materialize(
     }
 
     const name = spec.name ?? path.basename(realName, path.extname(realName));
+    // 稳定 id：组 + 显示名 + 包内序号。组解决同名跨组串组，序号解决
+    // 同组同名互相覆盖；url 不进 id，避免同一动作因协议编码差异被判成新动作。
+    const actionId = `${spec.group}\u0000${name}\u0000${actions.length}`;
     const view: ActionView = {
+      id: actionId,
       name,
       group: spec.group,
       url: mediaUrl(out),
       loop: spec.loop,
     };
     actions.push(view);
-    actionFiles.set(`${spec.group}\u0000${name}`, out);
+    actionFiles.set(actionId, out);
   }
 
   if (actions.length === 0) {
     throw new PackError("角色包里没有任何可用动作");
   }
+
+  // 导入时把头像/母图一起复制到目标目录。以前只复制动作文件，
+  // 结果面板找不到 portrait.png，明明导入成功却显示“等待一个角色包”。
+  if (mode.kind === "copy") await copyPortrait(entries, mode.dest);
 
   const scenes: SceneView[] = raw.scenes.map((sc) => {
     const inScene = actions.filter((a) => a.group === sc.group);
@@ -424,7 +448,7 @@ export function portraitUrl(dir: string): string | undefined {
 }
 
 function findPortrait(dir: string): string | undefined {
-  const names = ["portrait.png", "portrait.jpg", "portrait.webp"];
+  const names = ["portrait.png", "portrait.jpg", "portrait.jpeg", "portrait.webp"];
   for (const n of names) {
     const p = path.join(dir, n);
     if (existsSync(p)) return mediaUrl(p);
@@ -440,6 +464,35 @@ function findPortrait(dir: string): string | undefined {
   return undefined;
 }
 
+const PORTRAIT_RE = /^(portrait|master)\.(png|jpe?g|webp)$/i;
+
+/**
+ * 把包里的 portrait.* / master.* 复制到角色目录根部。
+ *
+ * 只取 basename，不保留 zip 内子目录——导入会把动作拍平，头像也遵循
+ * 同一条约定，findPortrait() 才能稳定找到它。
+ */
+async function copyPortrait(entries: Map<string, Entry>, dest: string): Promise<void> {
+  let portrait: Entry | undefined;
+  let master: Entry | undefined;
+  for (const entry of entries.values()) {
+    const base = path.basename(entry.name.replace(/\\/g, "/")).toLowerCase();
+    if (!PORTRAIT_RE.test(base)) continue;
+    if (base.startsWith("portrait.")) {
+      portrait ??= entry;
+    } else {
+      master ??= entry;
+    }
+  }
+  const picked = portrait ?? master;
+  if (!picked) return;
+
+  const base = path.basename(picked.name.replace(/\\/g, "/")).toLowerCase();
+  const out = path.join(dest, base);
+  if (path.relative(dest, out).startsWith("..")) return;
+  await writeFile(out, picked.bytes);
+}
+
 /**
  * 从 zip 字节导入。返回已落盘的角色视图。
  */
@@ -449,9 +502,9 @@ export async function importPack(
 ): Promise<ImportedCharacter> {
   let files: Record<string, Uint8Array>;
   try {
-    files = unzipSync(zipBytes);
-  } catch {
-    throw new PackError("不是有效的 zip 文件");
+    files = readZipSafely(zipBytes);
+  } catch (e) {
+    throw new PackError(e instanceof Error ? e.message : "不是有效的 zip 文件");
   }
 
   const entries = indexEntries(files);
@@ -502,11 +555,18 @@ async function readIndex(
       view: CharacterView;
       actionFiles: Record<string, string>;
     };
-    // 重新生成 url：userData 路径可能在两台机器上不同
-    const actions = raw.view.actions.map((a) => ({
-      ...a,
-      url: mediaUrl(raw.actionFiles[`${a.group}\u0000${a.name}`] ?? ""),
-    }));
+    // 重新生成 url：userData 路径可能在两台机器上不同。
+    // 旧 index.json 的 actionFiles 键是 `group\0name`，新格式是动作 id；
+    // 两种都认，但落盘路径统一取 basename 后重新拼到当前目录。
+    const files = new Map<string, string>();
+    const actions = raw.view.actions.map((a, index) => {
+      const id = a.id || `${a.group}\u0000${a.name}\u0000${index}`;
+      const oldFile = raw.actionFiles[id] ?? raw.actionFiles[`${a.group}\u0000${a.name}`];
+      const base = oldFile ? oldFile.replace(/\\/g, "/").split("/").pop() ?? "" : "";
+      const abs = base ? path.join(charactersRoot, dir, base) : "";
+      if (abs) files.set(id, abs);
+      return { ...a, id, url: abs ? mediaUrl(abs) : "" };
+    });
     // 旧版本落盘的 index.json 没有 scenes：从现有数据推一份，保证契约不断。
     // 场景动作页会显示得简略些（没有中文名、空场景补不齐），但不报错。
     const scenes: SceneView[] = raw.view.scenes ?? REQUIRED_SCENES.map((sc) => ({
@@ -518,7 +578,7 @@ async function readIndex(
     }));
     return {
       view: { ...raw.view, actions, scenes },
-      files: new Map(Object.entries(raw.actionFiles)),
+      files,
       dir: path.join(charactersRoot, dir),
       portrait: findPortrait(path.join(charactersRoot, dir)),
     };
@@ -609,7 +669,7 @@ export async function listBuiltin(
 
     let raw: RawPack;
     try {
-      raw = parsePack(await walk(abs));
+      raw = parsePack(await readManifest(abs));
     } catch (e) {
       console.error(`[pack] 内置角色 ${dir} 读取失败：${String(e)}`);
       continue;

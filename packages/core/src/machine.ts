@@ -75,7 +75,13 @@ export class StateMachine {
   apply(next: UnifiedState, now: number): Transition | undefined {
     this.lastHeartbeatAt = now;
 
-    if (next === this.state) return undefined;
+    if (next === this.state) {
+      // 最新一次提交就是当前态：排队中的旧请求已经过期，不能再放出来。
+      // 这对 waiting 尤其重要——它只能由新事件解除，不能被切换前留下的
+      // thinking/working 在 400ms 后顶掉。
+      this.pending = undefined;
+      return undefined;
+    }
 
     const higher = STATE_PRIORITY[next] > STATE_PRIORITY[this.state];
     const held = now - this.enteredAt < dwellFor(this.state);
@@ -124,6 +130,9 @@ export class StateMachine {
     const from = this.state;
     this.state = next;
     this.enteredAt = now;
+    // 任何切换都会让排队请求失效；尤其是 preempt 插队时，旧 pending
+    // 不能在新状态驻留期满后“补播”，否则 waiting 会被低优先级状态盖住。
+    this.pending = undefined;
     return { from, to: next, reason, at: now };
   }
 }

@@ -308,6 +308,14 @@ test("角色资源随包热更：落成确定性 id，可覆盖", async () => {
     await s.check();
     assert.equal((await s.apply()).ok, true);
     assert.ok(existsSync(path.join(charactersRoot, "hot_dafiyu", "index.json")));
+    assert.deepEqual(s.updatedCharacters(), ["hot_dafiyu"]);
+
+    // 计划内重启（主进程更新）后仍要知道该把当前角色切到哪份热更资源
+    const afterRestart = service(dir, { charactersRoot });
+    await afterRestart.init();
+    assert.deepEqual(afterRestart.updatedCharacters(), ["hot_dafiyu"]);
+    await afterRestart.confirm();
+    assert.deepEqual(afterRestart.updatedCharacters(), ["hot_dafiyu"]);
 
     // 再升一版：同一个目录被覆盖，不是多出一个
     await drop(dir, NEXT2, pack);
@@ -342,7 +350,7 @@ test("rollback 回到上一版，previous 清空", async () => {
   });
 });
 
-test("启动时 pendingVerify：init 先回滚，再允许建窗", async () => {
+test("pendingVerify 首次启动不回滚：先给新版本一次启动机会", async () => {
   await withTmp(async (dir) => {
     const s = service(dir);
     await s.init();
@@ -359,6 +367,52 @@ test("启动时 pendingVerify：init 先回滚，再允许建窗", async () => {
     const stateFile = path.join(dir, "update", "state.json");
     const st = JSON.parse(await readFile(stateFile, "utf8"));
     st.pendingVerify = true;
+    st.verifyAttempts = 0;
+    await writeFile(stateFile, JSON.stringify(st), "utf8");
+
+    const again = service(dir);
+    await again.init();
+    assert.equal(again.get().current, NEXT2);
+    assert.equal(again.needsVerification(), true);
+    assert.match(await readApplied(dir, "debug/debug.js"), /v2/);
+  });
+});
+
+test("confirm 后重启不再回滚：热更成功的版本能留下来", async () => {
+  await withTmp(async (dir) => {
+    const s = service(dir);
+    await s.init();
+
+    await drop(dir, NEXT, required("1"));
+    await s.check();
+    await s.apply();
+    await s.confirm();
+
+    const again = service(dir);
+    await again.init();
+    assert.equal(again.get().current, NEXT);
+    assert.equal(again.needsVerification(), false);
+    assert.match(await readApplied(dir, "debug/debug.js"), /v1/);
+  });
+});
+
+test("连续多次未确认才回滚", async () => {
+  await withTmp(async (dir) => {
+    const s = service(dir);
+    await s.init();
+
+    await drop(dir, NEXT, required("1"));
+    await s.check();
+    await s.apply();
+
+    await drop(dir, NEXT2, required("2"));
+    await s.check();
+    await s.apply();
+
+    const stateFile = path.join(dir, "update", "state.json");
+    const st = JSON.parse(await readFile(stateFile, "utf8"));
+    st.pendingVerify = true;
+    st.verifyAttempts = 3;
     await writeFile(stateFile, JSON.stringify(st), "utf8");
 
     const again = service(dir);

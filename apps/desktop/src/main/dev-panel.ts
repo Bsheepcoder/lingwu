@@ -36,6 +36,8 @@ export class DevPanel {
       onCharacterImported: () => void;
       /** 角色清单由主进程装配（要读两处目录，还要标出当前在用哪只）。 */
       listCharacters: () => Promise<CharacterSummary[]>;
+      /** 设置页底部的版本号；热更后要显示实际生效版本。 */
+      versionInfo?: () => { appVersion: string; effectiveVersion: string };
     },
   ) {
     this.htmlPath = opts.htmlPath;
@@ -139,6 +141,48 @@ export class DevPanel {
   }
 
   /**
+   * 在隐藏窗口里验证一份面板渲染层。
+   *
+   * 启动时面板通常是关着的，不能靠“用户下次打开”才发现 debug.js 坏了。
+   * 只更新真正走到这一步时才会调用，不会影响日常启动。
+   */
+  async probe(htmlPath: string, timeoutMs = 3000): Promise<boolean> {
+    const win = new BrowserWindow({
+      width: WIDTH,
+      height: HEIGHT,
+      useContentSize: true,
+      frame: false,
+      show: false,
+      backgroundColor: "#131210",
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+        preload: this.opts.preloadPath,
+      },
+    });
+    try {
+      await win.loadFile(htmlPath);
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        try {
+          if (await win.webContents.executeJavaScript("window.__PANEL_BOOTED__ === true")) {
+            return true;
+          }
+        } catch {
+          /* 页面还在执行，下一轮再试 */
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      if (!win.isDestroyed()) win.destroy();
+    }
+  }
+
+  /**
    * 让面板弹一句回执。用于主进程自己发起的操作（双击坏包、切换角色失败）：
    * 这些路径不走 IPC 返回，没有它用户就只能看到"什么都没发生"。
    */
@@ -225,6 +269,7 @@ export class DevPanel {
       ...this.opts.host.status(),
       view: this.view,
       characters: this.cache.list,
+      ...(this.opts.versionInfo?.() ?? {}),
     };
   }
 

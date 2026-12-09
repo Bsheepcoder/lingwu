@@ -178,6 +178,11 @@
 					</div>
 				</div>
 
+				<div class="now">
+					<span class="now-label">正在播</span>
+					<span class="now-value" id="p-now">—</span>
+				</div>
+
 				<div class="tiles tiles-4">
 					<button class="tile" type="button" data-go="library">
 						<svg class="i i-16 tile-icon"><use href="#i-library" /></svg>
@@ -199,7 +204,7 @@
 						<svg class="i i-16 tile-icon"><use href="#i-puzzle" /></svg>
 						<span class="tile-text">
 							<span class="tile-label">插件</span>
-							<span class="tile-note">空着</span>
+							<span class="tile-note">即将开放</span>
 						</span>
 						<svg class="i i-14 tile-chevron"><use href="#i-right" /></svg>
 					</button>
@@ -231,7 +236,7 @@
 				<div class="list" id="l-list"></div>
 
 				<p class="foot-note">
-					导入的包优先于内置的那只。包坏了不会留下半只——导入是原子的，失败就什么都不变。
+					导入的包优先于内置角色；导入失败不会改变当前正在用的角色。
 				</p>
 			</section>
 
@@ -251,7 +256,7 @@
 				<div class="scene-list" id="sc-list"></div>
 
 				<p class="foot-note">
-					四个基础场景随包必备，缺一不可导入。一个场景能挂多段动作，运行时从中挑一段播。
+					四个基础场景会随包提供；某个场景没有动作时，会自动回落到待机。一个场景可以挂多段动作，运行时从中挑一段播放。
 				</p>
 			</section>
 
@@ -272,11 +277,11 @@
 					<svg class="i i-24 void-icon"><use href="#i-puzzle" /></svg>
 					<p class="void-title">还没有插件</p>
 					<p class="void-note">
-						一阶段只做一只宠物：会动、会回应、记得住位置。插件位留给二阶段——接上 Agent 之后，这里才会亮起来。
+						暂时没有插件。接入 Agent 之后，可以在这里管理你的插件。
 					</p>
 				</div>
 
-				<p class="foot-note">不打算做插件商店，也不做下载。能装进来的只有你自己放进来的东西。</p>
+				<p class="foot-note">插件功能还未开放，现在不需要配置。</p>
 			</section>
 
 			<!-- ── 设置 ─────────────────────────────────────── -->
@@ -381,7 +386,7 @@
 				</div>
 
 				<footer class="foot">
-					<span class="mono quiet" id="version">v0.1.0 · 内测</span>
+					<span class="mono quiet" id="version">内测版</span>
 					<button id="s-quit" class="link" type="button">退出</button>
 				</footer>
 			</section>

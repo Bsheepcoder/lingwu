@@ -32,12 +32,18 @@ export class StateHost {
   private timer: NodeJS.Timeout | undefined;
   private group: string | undefined;
   private actionFile: string | undefined;
+  private actionId: string | undefined;
   /** 本态按顺序试过的组，给面板画回落链用。 */
   private tried: string[] = [];
   private readonly log: { at: number; from: string; to: UnifiedState; reason: string }[] = [];
 
   constructor(
-    private readonly emit: (state: UnifiedState, group: string | undefined, actionFile: string | undefined) => void,
+    private readonly emit: (
+      state: UnifiedState,
+      group: string | undefined,
+      actionFile: string | undefined,
+      actionId: string | undefined,
+    ) => void,
     private readonly events: StateHostEvents,
     options: {
       disableDecay?: boolean;
@@ -90,6 +96,7 @@ export class StateHost {
       // 面板左栏要播和桌面同一段，所以动作表和当前动作都带上
       actions: c.view.actions,
       actionFile: this.actionFile,
+      actionId: this.actionId,
     };
   }
 
@@ -149,6 +156,7 @@ export class StateHost {
       pending: snap.pending,
       group: this.group,
       actionFile: this.actionFile,
+      actionId: this.actionId,
       tried: this.tried,
       character: this.getCharacter(),
       settings: this.readSettings(),
@@ -187,8 +195,9 @@ export class StateHost {
     if (!character) {
       this.group = undefined;
       this.actionFile = undefined;
+      this.actionId = undefined;
       this.tried = [];
-      this.emit(state, undefined, undefined);
+      this.emit(state, undefined, undefined, undefined);
       this.events.onStatus();
       return;
     }
@@ -202,7 +211,8 @@ export class StateHost {
       // 连 idle 都没有：冻结首帧，别弹框
       this.group = undefined;
       this.actionFile = undefined;
-      this.emit(state, undefined, undefined);
+      this.actionId = undefined;
+      this.emit(state, undefined, undefined, undefined);
       this.events.onStatus();
       return;
     }
@@ -210,14 +220,15 @@ export class StateHost {
     const candidates = character.view.actions.filter((a) => a.group === group);
     // 组没变就继续播手上这个；组变了才重新挑。这条是幂等性的来源：
     // 同一状态反复 recompute 不能每次都换动作，否则 100ms 一次的心跳会变成幻灯片。
-    const kept = candidates.find((a) => a.name === this.actionFile);
+    const kept = candidates.find((a) => a.id === this.actionId);
     const action = kept ?? pickCandidate(candidates);
-    const unchanged = !force && group === this.group && action?.name === this.actionFile;
+    const unchanged = !force && group === this.group && action?.id === this.actionId;
     this.group = group;
     this.actionFile = action?.name;
+    this.actionId = action?.id;
 
     if (unchanged) return;
-    this.emit(state, group, action?.name);
+    this.emit(state, group, action?.name, action?.id);
     this.events.onStatus();
   }
 }

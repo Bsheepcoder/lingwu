@@ -29,9 +29,8 @@ import { existsSync, watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { unzipSync } from "fflate";
-
 import { installEntries } from "./character-store";
+import { readZipSafely } from "./zip-safe";
 import type { ApplyResult, UpdateChanges, UpdateState } from "../shared/ipc";
 
 /** 编译进主进程的版本。热更新后实际生效的版本可能比它新。 */
@@ -47,11 +46,15 @@ const REQUIRED = [
 
 const ALLOWED_EXT = /\.(html|css|js|json|woff2|woff|png|jpe?g|webp|svg|gif|webm|mp4)$/i;
 
-const MAX_ENTRIES = 2000;
-const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
-const MAX_FILE_BYTES = 50 * 1024 * 1024;
-const MAX_RATIO = 200;
 const KEEP_BROKEN = 2;
+/**
+ * `pendingVerify` 的启动重试次数。
+ *
+ * 计划内重启（主进程更新）和“验证前崩溃”都会留下这个标记，所以不能在
+ * init 里一看到就回滚——那会把成功的主进程更新也回滚掉。给新版本几次
+ * 真正启动的机会：每次启动 attempts + 1，只有连续失败到上限才回滚。
+ */
+const MAX_VERIFY_ATTEMPTS = 3;
 
 interface Manifest {
   version?: string;
@@ -68,6 +71,16 @@ interface PersistedState {
   appliedAt: number;
   previous?: { version: string; appliedAt: number };
   pendingVerify?: boolean;
+  /** 已尝试启动验证的次数；成功确认后清零。 */
+  verifyAttempts?: number;
+  /**
+   * 这次更新落下的角色热更 id（`hot_*`）。
+   *
+   * 渲染层更新不一定重启进程，所以不能只靠内存里的 `changes` 判断
+   * “要不要把当前内置角色切到新资源”。把它随 state.json 一起持久化，
+   * 计划内重启（主进程更新）之后仍然知道该切哪只。
+   */
+  characters?: string[];
 }
 
 /** 解压并归类之后的结果。纯数据，单测直接打它。 */
@@ -168,9 +181,16 @@ export class UpdateService {
     this.persisted = await this.readState();
 
     if (this.persisted?.pendingVerify) {
-      // 上一次更新还没通过启动检查（进程在验证前就退出了）
-      await this.rollback("上次更新未通过启动检查");
-      return;
+      const attempts = (this.persisted.verifyAttempts ?? 0) + 1;
+      if (attempts > MAX_VERIFY_ATTEMPTS) {
+        // 连续多次都没走到健康检查：这才是真的坏更新
+        await this.rollback("上次更新多次未通过启动检查");
+        return;
+      }
+      // 先不要回滚：让新版本真的启动一次。成功路径会在两个窗口就绪后
+      // 调用 confirm()；如果进程在确认前又挂了，下一次 attempts 继续累加。
+      this.persisted.verifyAttempts = attempts;
+      await this.writeState(this.persisted);
     }
 
     // applied 存在但不完整：当它没更新过，回落安装目录
@@ -197,6 +217,32 @@ export class UpdateService {
   async currentVersion(): Promise<string> {
     if (!this.persisted) this.persisted = await this.readState();
     return this.persisted?.version ?? APP_VERSION;
+  }
+
+  /** 当前版本是否还没通过一次完整的启动检查。 */
+  needsVerification(): boolean {
+    return this.persisted?.pendingVerify === true;
+  }
+
+  /**
+   * 新版本已经真正启动并通过健康检查。清除验证标记；之后重启不再回滚。
+   *
+   * 必须在两个窗口都通过 `__PANEL_BOOTED__` / `__PET_BOOTED__` 之后调用。
+   */
+  async confirm(): Promise<void> {
+    if (!this.persisted?.pendingVerify) return;
+    this.persisted = {
+      version: this.persisted.version,
+      appliedAt: this.persisted.appliedAt,
+      previous: this.persisted.previous,
+      characters: this.persisted.characters,
+    };
+    await this.writeState(this.persisted);
+  }
+
+  /** 最近一次应用装下的角色热更 id。用于启动后把当前角色切到新资源。 */
+  updatedCharacters(): string[] {
+    return [...(this.persisted?.characters ?? [])];
   }
 
   /**
@@ -380,7 +426,7 @@ export class UpdateService {
       await mkdir(staging, { recursive: true });
 
       await this.writeRenderer(plan, staging);
-      await this.installCharacters(plan);
+      const installedCharacters = await this.installCharacters(plan);
       await this.swapRenderer(staging);
       await this.writeState({
         version,
@@ -389,6 +435,8 @@ export class UpdateService {
           ? { version: this.persisted.version, appliedAt: this.persisted.appliedAt }
           : undefined,
         pendingVerify: true,
+        verifyAttempts: 0,
+        characters: installedCharacters,
       });
 
       // 开发态才允许覆盖主进程产物；打包态前面已经拒绝
@@ -404,6 +452,8 @@ export class UpdateService {
           ? { version: this.persisted.version, appliedAt: this.persisted.appliedAt }
           : undefined,
         pendingVerify: true,
+        verifyAttempts: 0,
+        characters: installedCharacters,
       };
       this.pending = undefined;
       this.applying = false;
@@ -501,6 +551,10 @@ export class UpdateService {
         appliedAt: Number(raw.appliedAt) || Date.now(),
         previous: isPrevious(raw.previous) ? raw.previous : undefined,
         pendingVerify: raw.pendingVerify === true,
+        verifyAttempts: Number(raw.verifyAttempts) || 0,
+        characters: Array.isArray(raw.characters)
+          ? raw.characters.filter((id): id is string => typeof id === "string").slice(0, 50)
+          : undefined,
       };
     } catch {
       /* 没有 state.json，试旧格式 */
@@ -590,15 +644,18 @@ export class UpdateService {
     }
   }
 
-  private async installCharacters(plan: PackPlan): Promise<void> {
+  private async installCharacters(plan: PackPlan): Promise<string[]> {
     const root = this.opts.charactersRoot;
-    if (!root || plan.characters.length === 0) return;
+    if (!root || plan.characters.length === 0) return [];
     await mkdir(root, { recursive: true });
+    const ids: string[] = [];
     for (const c of plan.characters) {
       // 确定性 id：同一个角色更新两次是覆盖，不是越攒越多
       const id = `hot_${sanitizeId(c.name)}`;
       await installEntries(c.files, root, id);
+      ids.push(id);
     }
+    return ids;
   }
 
   private async swapRenderer(staging: string): Promise<void> {
@@ -628,33 +685,7 @@ export class UpdateService {
 
   /** 解压 + 上限检查。超限一律整包拒绝，不做"截断"。 */
   private readZip(bytes: Uint8Array): Record<string, Uint8Array> {
-    let files: Record<string, Uint8Array>;
-    try {
-      files = unzipSync(bytes);
-    } catch {
-      throw new Error("不是有效的 zip 文件");
-    }
-
-    const entries = Object.entries(files).filter(([n]) => !n.endsWith("/"));
-    if (entries.length > MAX_ENTRIES) {
-      throw new Error(`包内条目过多（${entries.length} > ${MAX_ENTRIES}）`);
-    }
-
-    let total = 0;
-    for (const [name, data] of entries) {
-      if (data.byteLength > MAX_FILE_BYTES) throw new Error(`单个文件过大：${name}`);
-      total += data.byteLength;
-    }
-    if (total > MAX_TOTAL_BYTES) throw new Error("包解压后过大（> 200MB）");
-    if (
-      total > 20 * 1024 * 1024 &&
-      bytes.byteLength > 0 &&
-      total / bytes.byteLength > MAX_RATIO
-    ) {
-      throw new Error("压缩比异常，疑似 zip 炸弹");
-    }
-
-    return files;
+    return readZipSafely(bytes);
   }
 }
 

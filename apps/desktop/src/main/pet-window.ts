@@ -68,6 +68,17 @@ export class PetWindow {
     // level 只在 macOS 生效（Windows 忽略该参数），因此无需分支
     this.win.setAlwaysOnTop(true, "screen-saver");
 
+    // 首次启动没有保存位置时，默认落在主屏右下角。文案说“住在桌面右下角”
+    // 必须有代码保证，不能靠用户先拖一次。
+    const area = screen.getPrimaryDisplay().workArea;
+    const margin = 24;
+    this.win.setBounds({
+      x: area.x + area.width - width - margin,
+      y: area.y + area.height - height - margin,
+      width,
+      height,
+    });
+
     if (isMac) {
       this.win.setVisibleOnAllWorkspaces(true, {
         visibleOnFullScreen: true,

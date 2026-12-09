@@ -22,13 +22,19 @@ import { fileURLToPath } from "node:url";
 
 import { unzipSync, zipSync } from "fflate";
 
+import { APP_VERSION } from "../dist/main/update.js";
+
 const require = createRequire(import.meta.url);
 const electron = require("electron");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
 const work = path.join(root, ".smoke-update");
-const VERSION = "0.1.2";
+// 永远比当前版本高一格；升 APP_VERSION 后不用再手改这里。
+const VERSION = APP_VERSION.split(".")
+  .map((x) => Number(x) || 0)
+  .map((x, i, all) => (i === all.length - 1 ? x + 1 : x))
+  .join(".");
 
 async function runElectron({ userData, outDir }) {
   const child = spawn(electron, ["."], {
@@ -120,7 +126,8 @@ async function main() {
   assert.match(good.beforeApply?.action ?? "", /立即更新/, "有更新时唯一按钮应变成立即更新");
   assert.ok(good.settingsRow, "设置页应能探测到软件更新那一行");
   assert.ok(good.settingsRow.width > 0, "软件更新行应真的排版出来，而不是被折叠");
-  assert.match(good.settingsRow.text, /updates$/, "那一行要显示投递目录的真实路径");
+  assert.match(good.settingsRow.text, /更新包|文件夹/, "那一行要说明更新包放哪儿");
+  assert.match(good.settingsRow.title ?? "", /updates$/, "完整投递目录要保留在 title 里");
   assert.ok(good.settingsRow.bottom <= 560, "新增一行不能把设置页撑出窗口");
   assert.match(good.settingsRow.action, /已生效|更新|目录|重试/, "唯一的更新按钮应在设置页");
   assert.equal(good.settingsRow.dot, false, "应用完成后提示点应消失");
@@ -146,7 +153,7 @@ async function main() {
   assert.equal(bad.apply.ok, false, "坏渲染层必须被判失败");
   assert.match(bad.apply.message, /回滚/, "失败文案要说明已回滚");
   assert.equal(bad.final.phase, "error");
-  assert.equal(bad.final.current, "0.1.1", "回滚后版本必须还是旧的");
+  assert.equal(bad.final.current, APP_VERSION, "回滚后版本必须还是旧的");
   assert.ok(existsSync(path.join(badOut, "panel.png")), "应截到面板");
 
   console.log("\n[smoke:update] 通过");

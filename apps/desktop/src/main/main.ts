@@ -92,8 +92,8 @@ function boot(): void {
   });
 
   const host = new StateHost(
-    (state, group, actionFile) => {
-      pet?.send({ type: "set-state", state, group, actionFile });
+    (state, group, actionFile, actionId) => {
+      pet?.send({ type: "set-state", state, group, actionFile, actionId });
       panel?.pushStatus();
     },
     {
@@ -110,23 +110,38 @@ function boot(): void {
     },
   );
 
-  app.on("second-instance", () => {
-    panel?.open("panel");
+  // macOS：Finder 双击角色包在这里进（可能早于 app.ready）；
+  // Windows：第二次启动会把文件路径放在 second-instance 的 argv 里。
+  const pendingOpen: string[] = [];
+
+  const queueOpen = (file: string): void => {
+    if (!pendingOpen.includes(file)) pendingOpen.push(file);
+  };
+
+  /** 双击/命令行导入：成功和失败都当面回话，并打开角色库让用户看到结果。 */
+  const importPaths = async (paths: string[]): Promise<void> => {
+    if (!panel) {
+      for (const p of paths) queueOpen(p);
+      return;
+    }
+    for (const p of paths) {
+      const r = await panel.importFromPath(p);
+      console.error(`[pack] ${p} → ${r.message}`);
+      panel.open("library");
+      panel.toast(r.message, r.ok ? "ok" : "error");
+    }
+  };
+
+  app.on("second-instance", (_event, argv) => {
+    const file = argv.find((a) => /\.(zip|petpkg)$/i.test(a));
+    if (file) void importPaths([file]);
+    else panel?.open("panel");
   });
 
-  // macOS：Finder 双击角色包在这里进（可能早于 app.ready）
-  const pendingOpen: string[] = [];
   app.on("open-file", (event, filePath) => {
     event.preventDefault();
-    if (app.isReady() && panel) {
-      // 应用已经在跑：导入完要当面回话，不然用户以为双击没反应
-      void panel.importFromPath(filePath).then((r) => {
-        if (!r.ok) panel?.open("library");
-        panel?.toast(r.message, r.ok ? "ok" : "error");
-      });
-    } else {
-      pendingOpen.push(filePath);
-    }
+    if (app.isReady() && panel) void importPaths([filePath]);
+    else queueOpen(filePath);
   });
 
   /**
@@ -176,22 +191,68 @@ function boot(): void {
     return loadInstalledAt(charactersRoot, id);
   };
 
+  /**
+   * 更新包可能带来同名角色的新动作。内置角色不在 userData 里，不能被覆盖，
+   * 更新服务会把它落成 `hot_<name>`；这里只在当前用的是内置/热更角色时
+   * 自动切到新资源。用户自己导入的 `char_*` 不抢，避免更新把用户角色换掉。
+   *
+   * 清单随 state.json 持久化，所以主进程更新导致的重启也不会漏掉这一步。
+   */
+  const reloadCurrentCharacter = async (): Promise<boolean> => {
+    const current = host.getView();
+    if (!current) return false;
+
+    const changed = updates.updatedCharacters();
+    if (changed.length === 0) return false;
+
+    let next: ImportedCharacter | undefined;
+    if (current.id.startsWith("builtin_")) {
+      // 内置 id 是 `builtin_<目录名>`，热更 id 是 `hot_<目录名>`；
+      // 用目录名对齐，避免显示名与目录名不一致时切错角色。
+      const hotId = `hot_${current.id.slice("builtin_".length)}`;
+      if (changed.includes(hotId)) next = await loadInstalledAt(charactersRoot, hotId);
+    } else if (current.id.startsWith("hot_") && changed.includes(current.id)) {
+      next = await loadById(current.id);
+    }
+    if (!next) return false;
+
+    host.setCharacter(next);
+    settings.setCharacterId(next.view.id);
+    return true;
+  };
+
   /** IPC 回来的一律是这一份：宿主的裁决 + 面板的视图与角色清单。 */
-  const status = async (): Promise<DebugStatus> =>
-    panel
-      ? panel.build()
+  const status = async (): Promise<DebugStatus> => {
+    const base = panel
+      ? await panel.build()
       : { ...host.status(), view: "panel" as PanelView, characters: await listCharacters() };
+    return {
+      ...base,
+      appVersion: APP_VERSION,
+      effectiveVersion: updates.get().current,
+    };
+  };
 
   /**
    * 桌宠页重新加载之后，这三样必须重新灌一遍。
    * 成功路径与回滚路径共用它——分开写一定会有一边漏参数。
+   *
+   * 角色不在这里重发：桌宠页 boot() 已经通过 `pet:character` 拉过当前角色。
+   * 重发 set-character 会把刚恢复的画面重置回 idle，所以这里只补
+   * 比例、位置和当前状态。
    */
   const reapplyPetState = (p: PetWindow): void => {
     p.send({ type: "set-scale", maxEdge: settings.edge() });
     const saved = settings.all().position;
     if (saved) p.moveTo(saved);
-    const view = host.getView();
-    if (view) p.send({ type: "set-character", character: view });
+    const s = host.status();
+    p.send({
+      type: "set-state",
+      state: s.state,
+      group: s.group,
+      actionFile: s.actionFile,
+      actionId: s.actionId,
+    });
   };
 
   /** 载入一份渲染层到两个窗口，并等哨兵报告“页面真的跑起来了”。 */
@@ -241,8 +302,13 @@ function boot(): void {
       return { ok: false, phase: "error", message: "更新未通过启动检查，已回滚", restarted: false };
     }
 
+    // 新渲染层已经真的启动：清除 pendingVerify，之后重启不再回滚。
+    await updates.confirm();
+    await reloadCurrentCharacter();
+
     // 角色可能被换过，清单缓存必须作废
     panel?.invalidateCharacters();
+    panel?.toast(r.message, "ok");
     await panel?.pushStatus();
     return { ...r, restarted: false };
   };
@@ -277,6 +343,10 @@ function boot(): void {
         pet?.send({ type: "set-playback", playing: true });
       },
       listCharacters,
+      versionInfo: () => ({
+        appVersion: APP_VERSION,
+        effectiveVersion: updates.get().current,
+      }),
     });
 
     // 默认角色：上次在用的 > 用户导入的 > 内置的那一只。
@@ -291,10 +361,30 @@ function boot(): void {
 
     await pet.load(path.join(rendererRoot, "pet", "index.html"));
 
-    // 比例与位置先灌进去，再让首帧上屏，避免"先在左上角闪一下再跳到右下"
-    pet.send({ type: "set-scale", maxEdge: settings.edge() });
-    const saved = settings.all().position;
-    if (saved) pet.moveTo(saved);
+    // 新渲染层是否真的跑起来，决定 pendingVerify 是确认还是回滚。
+    // 这一步以前只在“应用更新”时做，启动时不做，所以计划内重启会被误判成坏更新。
+    const petOk = await pet.waitBooted("window.__PET_BOOTED__ === true");
+    const panelOk = updates.needsVerification()
+      ? await panel?.probe(path.join(rendererRoot, "debug", "index.html")) ?? true
+      : true;
+    if ((!petOk || !panelOk) && updates.needsVerification()) {
+      const back = await updates.rollback("新渲染层未通过启动检查");
+      const fallback = back ?? path.join(appRoot, "src", "renderer");
+      await panel?.reload(path.join(fallback, "debug", "index.html"));
+      await pet.load(path.join(fallback, "pet", "index.html"));
+      panel?.invalidateCharacters();
+      await panel?.pushStatus();
+    } else if (petOk && panelOk && updates.needsVerification()) {
+      await updates.confirm();
+      await reloadCurrentCharacter();
+    } else if (!petOk) {
+      console.error("[update] 桌宠页未通过启动检查，但没有可回滚的更新");
+    } else if (!panelOk) {
+      console.error("[update] 面板渲染层未通过启动检查，但没有可回滚的更新");
+    }
+
+    // 比例、位置和当前状态先灌进去，再让首帧上屏
+    reapplyPetState(pet);
 
     // 投递箱里有新东西就推面板：放进去自己出现，用户不用点刷新
     const stopWatch = updates.watch(() => {
@@ -310,13 +400,7 @@ function boot(): void {
 
     // 命令行指定的包（win/linux）与 Finder 双击（mac）走同一条导入路径
     const fromArgv = process.argv.find((a) => /\.(zip|petpkg)$/i.test(a));
-    for (const p of [...(fromArgv ? [fromArgv] : []), ...pendingOpen]) {
-      const r = await panel.importFromPath(p);
-      // 失败必须留痕：否则用户双击一个坏包，看到的是"什么都没发生"
-      console.error(`[pack] ${p} → ${r.message}`);
-      if (!r.ok) panel.open("library");
-      panel.toast(r.message, r.ok ? "ok" : "error");
-    }
+    await importPaths([...(fromArgv ? [fromArgv] : []), ...pendingOpen]);
     pendingOpen.length = 0;
 
     app.on("activate", () => {
@@ -460,7 +544,19 @@ function boot(): void {
     pet.popupMenu([
       { label: "打开面板…", click: () => panel?.open("panel") },
       { label: "角色库…", click: () => panel?.open("library") },
-      { label: "导入角色包…", click: () => void panel?.pickAndImport() },
+      {
+        label: "导入角色包…",
+        click: () => {
+          void (async () => {
+            const p = panel;
+            if (!p) return;
+            const r = await p.pickAndImport();
+            if (r.message === "已取消") return;
+            p.open("library");
+            p.toast(r.message, r.ok ? "ok" : "error");
+          })();
+        },
+      },
       { label: "设置…", click: () => panel?.open("settings") },
       { label: "调试视图…", click: () => panel?.open("debug") },
       { type: "separator" },
@@ -649,6 +745,7 @@ async function runUpdateSmoke(opts: {
         width: Math.round(b.width),
         bottom: Math.round(b.bottom),
         text: d.textContent || "",
+        title: d.title || "",
         action: a ? (a.textContent || "").trim() : "",
         dot: !document.getElementById("s-update-dot")?.hidden,
       };

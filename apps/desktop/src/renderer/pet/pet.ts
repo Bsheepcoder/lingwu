@@ -22,11 +22,14 @@ const videos: [HTMLVideoElement, HTMLVideoElement] = [
 
 let active = 0;
 let actions: ActionView[] = [];
-let currentAction: string | undefined;
+let currentActionId: string | undefined;
 /** 最长边上限。小/中/大 = 240/320/400，由主进程推下来。 */
 let maxEdge = 320;
 /** 用户刚点过/拖过：这段时间内不切镜头，避免"正要摸它它却换姿势"。 */
 let userHoldUntil = 0;
+/** 拖动期间到达的最新动作，等 hold 结束后补播，不能直接丢。 */
+let pendingAction: ActionView | undefined;
+let pendingTimer: number | undefined;
 const USER_HOLD_MS = 1000;
 /** 超过这个位移才算拖。小于它的抖动是“点了一下”。 */
 const DRAG_THRESHOLD = 4;
@@ -46,6 +49,9 @@ async function boot(): Promise<void> {
 /** 接管一个角色：清空在播内容，重新从 idle 开始。 */
 function adoptCharacter(character: CharacterView): void {
   actions = character.actions;
+  pendingAction = undefined;
+  if (pendingTimer !== undefined) window.clearTimeout(pendingTimer);
+  pendingTimer = undefined;
   stage.dataset.empty = "0";
   hint.style.display = "none";
 
@@ -63,7 +69,7 @@ function adoptCharacter(character: CharacterView): void {
   v.loop = first.loop;
   v.muted = true;
   v.classList.add("visible");
-  currentAction = first.name;
+  currentActionId = first.id;
   void v
     .play()
     .then(() => reportGeometry(v))
@@ -78,9 +84,11 @@ function handle(cmd: PetCommand): void {
     return;
   }
   if (cmd.type === "set-state") {
-    const next = cmd.actionFile
-      ? actions.find((a) => a.name === cmd.actionFile && a.group === cmd.group)
-      : undefined;
+    const next = cmd.actionId
+      ? actions.find((a) => a.id === cmd.actionId)
+      : cmd.actionFile
+        ? actions.find((a) => a.name === cmd.actionFile && a.group === cmd.group)
+        : undefined;
     if (next) crossfadeTo(next);
     return;
   }
@@ -106,8 +114,13 @@ function handle(cmd: PetCommand): void {
  * 直接换 `src` 会先黑一帧——这就是"不能有黑帧"那条验收的落点。
  */
 function crossfadeTo(action: ActionView): void {
-  if (action.name === currentAction) return;
-  if (Date.now() < userHoldUntil) return;
+  if (action.id === currentActionId) return;
+  if (Date.now() < userHoldUntil) {
+    // 拖动/点击期间不切镜头，但要把最新动作记下来；松手后补播。
+    pendingAction = action;
+    schedulePending();
+    return;
+  }
 
   const from = current();
   const to = spare();
@@ -121,7 +134,7 @@ function crossfadeTo(action: ActionView): void {
     to.classList.add("visible");
     from.classList.remove("visible");
     active = 1 - active;
-    currentAction = action.name;
+    currentActionId = action.id;
     reportGeometry(to);
 
     // 淡出结束后暂停旧视频，省一次解码
@@ -138,6 +151,22 @@ function crossfadeTo(action: ActionView): void {
       // 预载失败就直接换，至少不会卡住
       swap();
     });
+}
+
+/** 等用户手势的 hold 结束后，补播拖动期间最后到达的那个动作。 */
+function schedulePending(): void {
+  if (pendingTimer !== undefined) window.clearTimeout(pendingTimer);
+  const wait = Math.max(0, userHoldUntil - Date.now()) + 20;
+  pendingTimer = window.setTimeout(() => {
+    pendingTimer = undefined;
+    if (Date.now() < userHoldUntil) {
+      schedulePending();
+      return;
+    }
+    const next = pendingAction;
+    pendingAction = undefined;
+    if (next) crossfadeTo(next);
+  }, wait);
 }
 
 function reportGeometry(v: HTMLVideoElement): void {
@@ -218,6 +247,7 @@ function wireInteractions(): void {
     if (dragging) {
       userHoldUntil = Date.now() + USER_HOLD_MS;
       bridge.endWindowMove();
+      if (pendingAction) schedulePending();
     }
     dragging = false;
     pending = undefined;
