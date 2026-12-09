@@ -114,10 +114,10 @@ for (const el of all) {
     const fs = parseFloat(st.fontSize);
     if (fs < 11) tinyText.push({ el: label(el), fontSize: fs });
 
-    // 分段控件的文字压在 .seg-thumb 上（它是兄弟节点，不是祖先），
+    // 分段控件的文字压在选中块上（它是兄弟节点，不是祖先），
     // 不特判就会算出"深色字配深色底"的假警报。
-    const seg = el.closest(".seg");
-    const thumb = seg ? seg.querySelector(".seg-thumb") : null;
+    const seg = el.closest(".seg, .segmented");
+    const thumb = seg ? seg.querySelector(".seg-thumb, [aria-pressed='true']") : null;
     const overThumb =
       thumb && el.getAttribute("aria-pressed") === "true"
         ? parse(getComputedStyle(thumb).backgroundColor)
@@ -206,7 +206,8 @@ OUT.docScroll = {
 const details = {};
 const FOCUS = [
   "#s-theme",
-  "#s-theme .seg-thumb",
+  "#s-theme .segmented",
+  "#s-theme .segmented-option[aria-pressed='true']",
   "#s-theme button",
   "#s-theme button[aria-pressed='true']",
   "#s-update-dir",
@@ -256,11 +257,13 @@ const noName = focusable.filter((el) => {
 const probeFocus = (el) => {
   el.focus();
   const st = getComputedStyle(el);
-  return {
+  const result = {
     el: label(el),
     outline: `${st.outlineStyle} ${st.outlineWidth} ${st.outlineColor}`,
     boxShadow: st.boxShadow,
   };
+  el.blur();
+  return result;
 };
 
 const prevActive = document.activeElement;

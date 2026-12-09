@@ -4,457 +4,123 @@
 		<meta charset="utf-8" />
 		<meta
 			http-equiv="Content-Security-Policy"
-			content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data: pet-media:; font-src 'self'; media-src pet-media:;"
+			content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' file: data: pet-media:; font-src 'self' file:; media-src pet-media:;"
 		/>
 		<title>宠坞</title>
 		<link rel="stylesheet" href="panel.css" />
 	</head>
 	<body>
-		<!--
-			无系统标题栏：顶部这一条是窗口拖拽区（-webkit-app-region: drag），
-			右上角那颗关闭钮单独标 no-drag。不占用布局高度，浮在内容上方。
-		-->
-		<div class="titlebar">
-			<button id="win-close" class="win-close" type="button" aria-label="关闭面板">
-				<svg class="i i-14"><use href="#i-x" /></svg>
-			</button>
-		</div>
-
-		<!--
-			图标用同一张 sprite：内联 SVG，不引图标包。
-			`<use href="#id">` 是同文档引用，file:// 下也不会被 CSP 挡。
-		-->
-		<svg class="sprite" aria-hidden="true">
-			<defs>
-				<g id="i-paw">
-					<circle cx="11" cy="4" r="2" />
-					<circle cx="18" cy="8" r="2" />
-					<circle cx="20" cy="16" r="2" />
-					<path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" />
-				</g>
-				<g id="i-library">
-					<path d="m16 6 4 14" />
-					<path d="M12 6v14" />
-					<path d="M8 8v12" />
-					<path d="M4 4v16" />
-				</g>
-				<g id="i-puzzle">
-					<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z" />
-				</g>
-				<g id="i-sliders">
-					<line x1="21" y1="4" x2="14" y2="4" />
-					<line x1="10" y1="4" x2="3" y2="4" />
-					<line x1="21" y1="12" x2="12" y2="12" />
-					<line x1="8" y1="12" x2="3" y2="12" />
-					<line x1="21" y1="20" x2="16" y2="20" />
-					<line x1="12" y1="20" x2="3" y2="20" />
-					<line x1="14" y1="2" x2="14" y2="6" />
-					<line x1="8" y1="10" x2="8" y2="14" />
-					<line x1="16" y1="18" x2="16" y2="22" />
-				</g>
-				<g id="i-right"><path d="m9 18 6-6-6-6" /></g>
-				<g id="i-left"><path d="m15 18-6-6 6-6" /></g>
-				<g id="i-archive">
-					<rect x="2" y="3" width="20" height="5" rx="1" />
-					<path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
-					<path d="M10 12h4" />
-				</g>
-				<g id="i-monitor">
-					<rect x="2" y="3" width="20" height="14" rx="2" />
-					<line x1="8" y1="21" x2="16" y2="21" />
-					<line x1="12" y1="17" x2="12" y2="21" />
-				</g>
-				<g id="i-sun">
-					<circle cx="12" cy="12" r="4" />
-					<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-				</g>
-				<g id="i-moon"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></g>
-				<g id="i-repeat">
-					<path d="m17 2 4 4-4 4" />
-					<path d="M3 11v-1a4 4 0 0 1 4-4h14" />
-					<path d="m7 22-4-4 4-4" />
-					<path d="M21 13v1a4 4 0 0 1-4 4H3" />
-				</g>
-				<g id="i-scene">
-					<rect x="3" y="4" width="18" height="16" rx="2" />
-					<circle cx="9" cy="10" r="2" />
-					<path d="M3 17l5-4 4 3 4-5 5 6" />
-				</g>
-				<g id="i-plus"><path d="M5 12h14M12 5v14" /></g>
-				<g id="i-x"><path d="M18 6 6 18M6 6l12 12" /></g>
-				<g id="i-download">
-					<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-					<polyline points="7 10 12 15 17 10" />
-					<line x1="12" y1="15" x2="12" y2="3" />
-				</g>
-				<g id="i-chevron-down"><path d="m6 9 6 6 6-6" /></g>
-			</defs>
-		</svg>
-
-		<!--
-			左栏常驻：它在 <body> 下、不在任何 view 里，所以切视图时它不重建、不重排。
-			这是"所有面板左侧不变"的唯一实现方式。
-		-->
-		<div class="stage" id="stage">
-			<div class="stage-light"></div>
-			<div class="stage-back"></div>
-			<div class="stage-floor"></div>
-
-			<div class="stage-body">
-				<div class="stage-video-wrap" id="stage-video-wrap" hidden>
-					<video id="stage-a" playsinline muted disablepictureinpicture></video>
-					<video id="stage-b" playsinline muted disablepictureinpicture></video>
-				</div>
-				<img id="portrait" class="portrait" alt="" hidden />
-				<div id="stage-empty" class="stage-empty" hidden>
-					<svg class="i i-28"><use href="#i-paw" /></svg>
-					<p class="stage-empty-title">空位</p>
-					<p class="stage-empty-note">等待一个角色包</p>
-				</div>
-			</div>
-
-			<div class="stage-vignette"></div>
-		</div>
-
-		<main class="side">
-			<!-- ── 更新提示：只告知，不提供第二个按钮 ──────────────
-				所有下载/更新动作都收在「设置 → 软件更新」那一颗按钮里。 -->
-			<div class="update-bar" id="update-bar" hidden>
-				<svg class="i i-14 update-icon"><use href="#i-download" /></svg>
-				<span class="update-text" id="update-text">有新版本</span>
-			</div>
-			<div class="update-notes" id="update-notes" hidden></div>
-
-			<!-- ── 操作回执：导入/切换的结果，几秒后自己消失 ────── -->
-			<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-
-			<!-- ── 面板 ─────────────────────────────────────── -->
-			<section class="view" data-view="panel" hidden>
-				<div class="status">
-					<span class="dot" id="p-dot"></span>
-					<span class="status-name" id="p-state">待机</span>
-					<span class="status-gloss" id="p-gloss">没新消息，就坐着</span>
-				</div>
-
-				<h1 class="name" id="p-name">—</h1>
-				<p class="meta" id="p-meta">内测版</p>
-				<p class="desc" id="p-desc"></p>
-
-				<div class="card">
-					<div class="row">
-						<div class="row-label">
-							<p class="row-title">比例</p>
-							<p class="row-sub">默认是它本来的大小</p>
-						</div>
-						<div class="slider">
-							<span class="slider-end">小</span>
-							<div class="slider-track">
-								<span class="slider-notch"></span>
-								<input
-									id="p-scale"
-									class="slider-input"
-									type="range"
-									min="0"
-									max="100"
-									step="1"
-									value="50"
-									aria-label="比例"
-								/>
-							</div>
-							<span class="slider-end">大</span>
-						</div>
-					</div>
-
-					<div class="rule"></div>
-
-					<div class="row">
-						<div class="row-label">
-							<p class="row-title">开机自启</p>
-							<p class="row-sub" id="p-autostart-sub">开机后自己出现</p>
-						</div>
-						<button id="p-autostart" class="toggle" type="button" role="switch" aria-label="开机自启" aria-checked="false">
-							<span></span>
-						</button>
-					</div>
-				</div>
-
-				<div class="now">
-					<span class="now-label">正在播</span>
-					<span class="now-value" id="p-now">—</span>
-				</div>
-
-				<div class="tiles tiles-4">
-					<button class="tile" type="button" data-go="library">
-						<svg class="i i-16 tile-icon"><use href="#i-library" /></svg>
-						<span class="tile-text">
-							<span class="tile-label">角色库</span>
-							<span class="tile-note" id="p-count">1 个角色</span>
-						</span>
-						<svg class="i i-14 tile-chevron"><use href="#i-right" /></svg>
-					</button>
-					<button class="tile" type="button" data-go="scenes">
-						<svg class="i i-16 tile-icon"><use href="#i-scene" /></svg>
-						<span class="tile-text">
-							<span class="tile-label">场景动作</span>
-							<span class="tile-note" id="p-scenes">—</span>
-						</span>
-						<svg class="i i-14 tile-chevron"><use href="#i-right" /></svg>
-					</button>
-					<button class="tile" type="button" data-go="plugins">
-						<svg class="i i-16 tile-icon"><use href="#i-puzzle" /></svg>
-						<span class="tile-text">
-							<span class="tile-label">插件</span>
-							<span class="tile-note">即将开放</span>
-						</span>
-						<svg class="i i-14 tile-chevron"><use href="#i-right" /></svg>
-					</button>
-					<button class="tile" type="button" data-go="settings">
-						<svg class="i i-16 tile-icon"><use href="#i-sliders" /></svg>
-						<span class="tile-text">
-							<span class="tile-label">设置</span>
-							<span class="tile-note" id="p-settings-note">外观与调试</span>
-						</span>
-						<span class="tile-dot" id="p-update-dot" hidden></span>
-						<svg class="i i-14 tile-chevron"><use href="#i-right" /></svg>
-					</button>
-				</div>
-			</section>
-
-			<!-- ── 角色库 ───────────────────────────────────── -->
-			<section class="view" data-view="library" hidden>
-				<header class="head">
-					<div class="head-main">
-						<h1 class="title">角色库</h1>
-						<span class="head-note" id="l-count">—</span>
-					</div>
-					<button class="back" type="button" data-go="panel">
-						<svg class="i i-14"><use href="#i-left" /></svg>
-						面板
-					</button>
-				</header>
-
-				<div class="list" id="l-list"></div>
-
-				<p class="foot-note">
-					导入的包优先于内置角色；导入失败不会改变当前正在用的角色。
-				</p>
-			</section>
-
-			<!-- ── 场景动作 ───────────────────────────────────── -->
-			<section class="view" data-view="scenes" hidden>
-				<header class="head">
-					<div class="head-main">
-						<h1 class="title">场景动作</h1>
-						<span class="head-note" id="sc-count">—</span>
-					</div>
-					<button class="back" type="button" data-go="panel">
-						<svg class="i i-14"><use href="#i-left" /></svg>
-						面板
-					</button>
-				</header>
-
-				<div class="scene-list" id="sc-list"></div>
-
-				<p class="foot-note">
-					四个基础场景会随包提供；某个场景没有动作时，会自动回落到待机。一个场景可以挂多段动作，运行时从中挑一段播放。
-				</p>
-			</section>
-
-			<!-- ── 插件 ─────────────────────────────────────── -->
-			<section class="view" data-view="plugins" hidden>
-				<header class="head">
-					<div class="head-main">
-						<h1 class="title">插件</h1>
-						<span class="head-note">0 个</span>
-					</div>
-					<button class="back" type="button" data-go="panel">
-						<svg class="i i-14"><use href="#i-left" /></svg>
-						面板
-					</button>
-				</header>
-
-				<div class="void">
-					<svg class="i i-24 void-icon"><use href="#i-puzzle" /></svg>
-					<p class="void-title">还没有插件</p>
-					<p class="void-note">
-						暂时没有插件。接入 Agent 之后，可以在这里管理你的插件。
-					</p>
-				</div>
-
-				<p class="foot-note">插件功能还未开放，现在不需要配置。</p>
-			</section>
-
-			<!-- ── 设置 ─────────────────────────────────────── -->
-			<section class="view" data-view="settings" hidden>
-				<header class="head">
-					<div class="head-main">
-						<h1 class="title">设置</h1>
-					</div>
-					<button class="back" type="button" data-go="panel">
-						<svg class="i i-14"><use href="#i-left" /></svg>
-						面板
-					</button>
-				</header>
-
-				<div class="card">
-					<div class="row row-tall">
-						<div class="row-label">
-							<p class="row-title">外观</p>
-							<p class="row-sub">跟随系统时，随系统深浅自动切换</p>
-						</div>
-						<div class="seg" id="s-theme" role="group" aria-label="外观">
-							<span class="seg-thumb"></span>
-							<button type="button" data-theme="auto">
-								<svg class="i i-14"><use href="#i-monitor" /></svg>跟随
-							</button>
-							<button type="button" data-theme="light">
-								<svg class="i i-14"><use href="#i-sun" /></svg>亮
-							</button>
-							<button type="button" data-theme="dark">
-								<svg class="i i-14"><use href="#i-moon" /></svg>暗
-							</button>
-						</div>
-					</div>
-
-					<div class="rule"></div>
-
-					<div class="row row-tall">
-						<div class="row-label">
-							<p class="row-title">比例</p>
-							<p class="row-sub">默认是它本来的大小</p>
-						</div>
-						<div class="slider">
-							<span class="slider-end">小</span>
-							<div class="slider-track">
-								<span class="slider-notch"></span>
-								<input
-									id="s-scale"
-									class="slider-input"
-									type="range"
-									min="0"
-									max="100"
-									step="1"
-									value="50"
-									aria-label="比例"
-								/>
-							</div>
-							<span class="slider-end">大</span>
-						</div>
-					</div>
-
-					<div class="rule"></div>
-
-					<div class="row row-tall">
-						<div class="row-label">
-							<p class="row-title">开机自启</p>
-							<p class="row-sub" id="s-autostart-sub">开机后自己出现</p>
-						</div>
-						<button
-							id="s-autostart"
-							class="toggle"
-							type="button"
-							role="switch"
-							aria-label="开机自启"
-							aria-checked="false"
-						>
-							<span></span>
-						</button>
-					</div>
-
-					<div class="rule"></div>
-
-					<div class="row">
-						<div class="row-label">
-							<p class="row-title">软件更新</p>
-							<p class="row-sub" id="s-update-dir">—</p>
-						</div>
-						<button class="update-action" id="s-update-action" type="button">
-							<span class="update-dot" id="s-update-dot" hidden></span>
-							<span id="s-update-action-label">打开目录</span>
-						</button>
-					</div>
-
-					<div class="rule"></div>
-
-					<button class="row row-link" type="button" data-go="debug">
-						<div class="row-label">
-							<p class="row-title">调试视图</p>
-							<p class="row-sub">回落链 · 事件</p>
-						</div>
-						<svg class="i i-14 tick"><use href="#i-right" /></svg>
-					</button>
-				</div>
-
-				<footer class="foot">
-					<span class="mono quiet" id="version">内测版</span>
-					<button id="s-quit" class="link" type="button">退出</button>
-				</footer>
-			</section>
-
-			<!-- ── 调试视图 ─────────────────────────────────── -->
-			<section class="view" data-view="debug" hidden>
-				<header class="head">
-					<div class="head-main">
-						<h1 class="title">调试</h1>
-						<span class="head-note" id="d-groups">—</span>
-					</div>
-					<button class="back" type="button" data-go="settings">
-						<svg class="i i-14"><use href="#i-left" /></svg>
-						设置
-					</button>
-				</header>
-
-				<div class="debug-body">
-					<div class="ladder-col">
-						<p class="micro">点一格就灌一个状态</p>
-						<div class="ladder" id="d-ladder"></div>
-					</div>
-
-					<div class="debug-side">
-						<div>
-							<p class="micro">为什么播这个</p>
-							<div class="chain" id="d-chain"></div>
-							<p class="chain-note" id="d-note"></p>
-						</div>
-						<div class="kv" id="d-kv"></div>
-					</div>
-				</div>
-
-				<div class="events">
-					<div class="events-head">
-						<p class="micro">事件</p>
-						<span class="mono micro" id="d-log-count">0 / 30</span>
-					</div>
-					<div class="log" id="d-log"></div>
-				</div>
-			</section>
-
-			<!-- ── 还没有角色 ───────────────────────────────── -->
-			<section class="view" data-view="empty" hidden>
-				<div class="status">
-					<span class="dot"></span>
-					<span class="status-name muted">没有角色</span>
-				</div>
-
-				<h1 class="title title-lead">桌面上还什么都没有</h1>
-
-				<p class="desc">
-					正常的安装包里会自带一只，不该看到这一屏。
-					<br />
-					如果你是自己跑起来的，先导入一个角色包试试。
-				</p>
-
-				<button id="e-import" class="wide-btn" type="button">
-					<span class="wide-main">
-						<svg class="i i-16 accent"><use href="#i-archive" /></svg>
-						<span>导入角色包</span>
-					</span>
-					<span class="wide-hint">选一个 .zip</span>
+		<div class="app-shell">
+			<!-- 无系统标题栏：这条带子只负责拖拽与关闭。 -->
+			<header class="titlebar">
+				<span id="preview-chip" class="preview-chip" hidden></span>
+				<button id="win-close" class="win-close" type="button" aria-label="关闭面板">
+					<svg class="i i-14"><use href="#i-x" /></svg>
 				</button>
+			</header>
 
-				<p class="foot-note">包坏了也不会留下半只——导入是原子的，失败就什么都不变。</p>
-			</section>
-		</main>
+			<!-- 图标 sprite：同文档引用，file:// 下也不会被 CSP 挡。 -->
+			<svg class="sprite" aria-hidden="true">
+				<defs>
+					<g id="i-paw">
+						<circle cx="11" cy="4" r="2" />
+						<circle cx="18" cy="8" r="2" />
+						<circle cx="20" cy="16" r="2" />
+						<path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" />
+					</g>
+					<g id="i-library">
+						<path d="m16 6 4 14" />
+						<path d="M12 6v14" />
+						<path d="M8 8v12" />
+						<path d="M4 4v16" />
+					</g>
+					<g id="i-puzzle">
+						<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z" />
+					</g>
+					<g id="i-sliders">
+						<line x1="21" y1="4" x2="14" y2="4" />
+						<line x1="10" y1="4" x2="3" y2="4" />
+						<line x1="21" y1="12" x2="12" y2="12" />
+						<line x1="8" y1="12" x2="3" y2="12" />
+						<line x1="21" y1="20" x2="16" y2="20" />
+						<line x1="12" y1="20" x2="3" y2="20" />
+						<line x1="14" y1="2" x2="14" y2="6" />
+						<line x1="8" y1="10" x2="8" y2="14" />
+						<line x1="16" y1="18" x2="16" y2="22" />
+					</g>
+					<g id="i-right"><path d="m9 18 6-6-6-6" /></g>
+					<g id="i-left"><path d="m15 18-6-6 6-6" /></g>
+					<g id="i-archive">
+						<rect x="2" y="3" width="20" height="5" rx="1" />
+						<path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+						<path d="M10 12h4" />
+					</g>
+					<g id="i-monitor">
+						<rect x="2" y="3" width="20" height="14" rx="2" />
+						<line x1="8" y1="21" x2="16" y2="21" />
+						<line x1="12" y1="17" x2="12" y2="21" />
+					</g>
+					<g id="i-sun">
+						<circle cx="12" cy="12" r="4" />
+						<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+					</g>
+					<g id="i-moon"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></g>
+					<g id="i-repeat">
+						<path d="m17 2 4 4-4 4" />
+						<path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+						<path d="m7 22-4-4 4-4" />
+						<path d="M21 13v1a4 4 0 0 1-4 4H3" />
+					</g>
+					<g id="i-scene">
+						<rect x="3" y="4" width="18" height="16" rx="2" />
+						<circle cx="9" cy="10" r="2" />
+						<path d="M3 17l5-4 4 3 4-5 5 6" />
+					</g>
+					<g id="i-plus"><path d="M5 12h14M12 5v14" /></g>
+					<g id="i-x"><path d="M18 6 6 18M6 6l12 12" /></g>
+					<g id="i-download">
+						<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+						<polyline points="7 10 12 15 17 10" />
+						<line x1="12" y1="15" x2="12" y2="3" />
+					</g>
+					<g id="i-chevron-down"><path d="m6 9 6 6 6-6" /></g>
+				</defs>
+			</svg>
+
+			<aside class="stage" id="stage">
+				<div class="stage-art">
+					<div class="stage-light"></div>
+					<div class="stage-back"></div>
+					<div class="stage-floor"></div>
+					<div class="stage-vignette"></div>
+					<div class="stage-body">
+						<img id="portrait" class="portrait" alt="" hidden />
+						<div id="stage-empty" class="stage-empty" hidden>
+							<svg class="i i-28"><use href="#i-paw" /></svg>
+							<p class="stage-empty-title">还没有角色</p>
+							<p class="stage-empty-note">导入一个角色包，它会站到这里</p>
+						</div>
+					</div>
+				</div>
+				<footer class="stage-caption">
+					<span id="stage-name" class="stage-name">—</span>
+					<span id="stage-meta" class="stage-meta">等待一个角色</span>
+				</footer>
+			</aside>
+
+			<main class="workbench">
+				<div class="update-bar" id="update-bar" hidden>
+					<div class="update-line">
+						<svg class="i i-14 update-icon"><use href="#i-download" /></svg>
+						<span class="update-text" id="update-text">有新版本</span>
+					</div>
+					<div class="update-notes" id="update-notes" hidden></div>
+				</div>
+				<div class="view-root" id="view-root"></div>
+			</main>
+
+			<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+		</div>
 
 		<script src="debug.js"></script>
 	</body>
