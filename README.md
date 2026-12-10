@@ -4,7 +4,9 @@
 定位与人群见 [产品定位分析](docs/产品定位分析.md)。**当前只做一阶段，发未签名内测包；打包脚本已就绪，不做签名/公证。**
 
 - Windows + macOS 同一份代码；**开发机为 macOS，面板/窗口已做真窗口验证；Windows 侧保留 CI 与单测，真机待复测**
-- 角色包认两种格式：`character-forge/1`（`character.json`）与 `pet-pack-state/1`（`states.json`）；**内测版内置 1 个官方角色（大肥鱼），开箱即用**
+- 角色包认三种清单：`homeport-pack/2`（`id/version`，支持原地更新）、`character-forge/1`（`character.json`）与 `pet-pack-state/1`（`states.json`）；**内测版内置 1 个官方角色（大肥鱼），开箱即用**
+- 角色包可以**手动导入覆盖**，也可以**配置远程更新地址**（提醒 / 自动下载 / 自动安装）
+- **多端同步（实验性）**：GitHub 私库同步设置与角色包；令牌只存本机钥匙串
 - 状态一律由调试面板灌入 —— "没有 Agent 也能验证渲染"是项目的第一条设计约束
 - **互动层只做了地基**：拖动（≥4px 才算拖）、右键菜单、点击穿透的区域判定、位置记忆。悬停、双击、自主行为、托盘未做，见 [MVP方案](docs/MVP方案.md) 第三节 S4
 
@@ -25,7 +27,7 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 86 项：core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 29 + 启动哨兵 7
+npm test             # 108 项：core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 29 + 启动哨兵 7 + v2/远程/同步/GitHub 22
 npm run typecheck
 ```
 
@@ -129,6 +131,10 @@ apps/desktop/
     character-store.ts  角色包导入与恢复
     state-host.ts       状态宿主（唯一写入点）
     update.ts           本地热更新：发现/应用/回滚（不 import electron，可单测）
+    remote-update.ts    角色远程更新：清单/semver/下载/校验/决策
+    github.ts           GitHub API 与 Device Flow
+    github-sync.ts      多端同步：Contents + Releases
+    sync-merge.ts       设置字段级合并
     dev-panel.ts        调试面板窗口
   src/preload/          contextBridge 白名单
   src/renderer/pet/     桌宠页（无框架，两个 <video> 交叉淡化）
@@ -136,6 +142,7 @@ apps/desktop/
   src/shared/ipc.ts     两端共用的契约
   scripts/smoke.mjs     真窗口冒烟 + 截图
   scripts/build-update.mjs  打本地热更新包（可复现、带 sha256）
+  scripts/pack-validate.mjs 角色包校验器（v2 规范）
   scripts/smoke-update.mjs  更新链路冒烟：好包热更 + 坏包回滚
   test/                 导入链路单测
 ```
@@ -209,6 +216,8 @@ npm run typecheck && npm test    # 合并前必须全绿
 - [产品定位分析](docs/产品定位分析.md) —— 人群、两阶段定位、平台策略、取舍与风险（**定方向先读这份**）
 - [MVP方案](docs/MVP方案.md) —— 范围、阶段、验收、工作量
 - [运行时更新方案](docs/design/运行时更新方案.md) —— 本地热更新的边界、磁盘格式、回滚与验收
+- [角色包标准 v2](docs/spec/homeport-pack-2.md) —— 公开包格式、字段与校验
+- [远程更新与多端同步](docs/design/远程更新与多端同步方案.md) —— 两条更新通道、GitHub 同步、安全边界
 - [RELEASING.md](RELEASING.md) —— 双平台打包、签名现状、发布检查清单
 - `docs/design/` —— 表现层方案、架构设计、可行性评估等上游设计文档（接入类文档属于二阶段）
 
@@ -231,6 +240,9 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 主题切换不挪布局 | 过 | 切亮/暗只换 CSS 变量，两屏叠图无位移 |
 | 设置文件的容错 | 过 | 6 项单测：缺文件 / 坏 JSON / 非法值 / 落盘读回 / 三档单调 |
 | 热更新：发现 / 应用 / 版本比较 / 路径穿越 / zip 炸弹 / 角色随包 / 阶段与补查 / 产物自检 | 过 | 29 项单测（`test/update.test.mjs` + `test/update-artifact.test.mjs`） |
+| 角色包 v2：id/version、同 id 原子更新、回退、重名/大小写折叠、非媒体跳过 | 过 | 6 项单测（`test/character-store-v2.test.mjs`） |
+| 角色远程更新：semver、清单校验、sha256、更新决策 | 过 | 6 项单测（`test/remote-update.test.mjs`） |
+| GitHub 同步：字段级合并 / Device Flow / Contents API | 过 | 10 项单测（`test/sync-merge.test.mjs` + `test/github.test.mjs`） |
 | 热更新：好包真机热更（窗口不退出、位置比例不丢） | 过 | `smoke:update` 第 1 趟：`phase: applied`，生效版本 0.1.1 |
 | 热更新：坏渲染层自动回滚 | 过 | `smoke:update` 第 2 趟：故意抛错的 `debug.js` → 回滚，版本回到 0.1.0 |
 | 打包态动了主进程只报"换安装包" | 过 | 单测 + 代码路径：`packaged` 时不写任何文件 |
@@ -250,7 +262,10 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 热更新的 Windows 侧（`fs.watch` 抖动、路径大小写冲突） | 全链路已在 macOS 跑通（18 项单测 + 真窗口冒烟）；Windows 真机尚未复测 |
 | 主进程 / preload 热替换 | **不做**。Electron 无此能力；打包态遇到这类包只提示换安装包 |
 | 更新签名与验签 | 不做（内测不签名）；给了 `sha256` 就校验，没给只记日志 |
-| 联网自动更新 | 不做。一阶段只内测，装 updater 只会换来"更新失败后打不开" |
+| 应用本体联网自动更新 | 不做。角色包支持远程更新；主程序仍走本地热更或换安装包 |
+| 角色远程更新签名 | 只强制 sha256；Ed25519 可选（未内置公钥时只校验哈希） |
+| GitHub 多端同步 | 实验性：私库 Contents + Releases；单文件 100MB / 资产 2GB / 5000 请求/小时；删除不传播 |
+| 角色远程更新/同步的网络 | 只有配置了更新地址或开启 GitHub 同步才会联网；没有配置就不发请求 |
 | Windows 独占全屏（DirectX exclusive）之上不显示 | 技术无解，如实标注 |
 | 签名与公证产物 | 必须在 macOS 上构建，且需 Apple Developer 账号；**内测阶段不做** |
 | 多宠物并存 | 架构已留位（一宠一窗），MVP 只跑一只 |

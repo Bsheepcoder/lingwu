@@ -52,6 +52,22 @@ const visible = (el) => {
   return r.width > 0 && r.height > 0;
 };
 
+/** 元素是否只是"在纵向滚动区里暂时看不见"——那是可滚到的，不算溢出。 */
+const belowScrollFold = (el) => {
+  let n = el.parentElement;
+  while (n && n !== document.body) {
+    const st = getComputedStyle(n);
+    if (
+      (st.overflowY === "auto" || st.overflowY === "scroll") &&
+      n.scrollHeight > n.clientHeight + 1
+    ) {
+      return true;
+    }
+    n = n.parentElement;
+  }
+  return false;
+};
+
 /** 只取"元素自己的文本"：整块容器的 textContent 会把子元素也算进去。 */
 const ownText = (el) => {
   let s = "";
@@ -159,7 +175,11 @@ for (const el of all) {
   }
 
   if (r.width > 0 && (r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.left < -1 || r.top < -1)) {
-    outOfView.push({ el: label(el), right: Math.round(r.right), bottom: Math.round(r.bottom) });
+    // 横向溢出仍然要报；纵向在滚动区里的元素是可达的，跳过
+    const onlyBelow = r.right <= innerWidth + 1 && r.left >= -1 && r.top >= -1;
+    if (!(onlyBelow && belowScrollFold(el))) {
+      outOfView.push({ el: label(el), right: Math.round(r.right), bottom: Math.round(r.bottom) });
+    }
   }
 }
 

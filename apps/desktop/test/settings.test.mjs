@@ -25,7 +25,13 @@ test("没有文件时用默认值：跟随系统、中点、不自启", async ()
   await withTmp(async (dir) => {
     const s = new SettingsStore(path.join(dir, "settings.json"));
     const all = await s.load();
-    assert.deepEqual(all, { theme: "auto", scale: SCALE_DEFAULT, autostart: false, showPet: true });
+    assert.equal(all.theme, "auto");
+    assert.equal(all.scale, SCALE_DEFAULT);
+    assert.equal(all.autostart, false);
+    assert.equal(all.showPet, true);
+    assert.equal(all.updateCheck, true);
+    assert.equal(all.updateBehavior, "download");
+    assert.ok(all.deviceId, "首次加载应生成本机设备 id");
     assert.equal(s.edge(), BASE_EDGE);
   });
 });

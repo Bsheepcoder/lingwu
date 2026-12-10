@@ -619,3 +619,46 @@
 		width: 220px;
 	}
 }
+
+/* 文本输入：设置里的更新源、GitHub 仓库与令牌 */
+.text-input {
+	width: 180px;
+	max-width: 100%;
+	height: 30px;
+	padding: 0 10px;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+	color: var(--fg);
+	font: var(--text-body) / 1.2 var(--font-sans);
+	outline: none;
+	transition: border-color var(--dur-fast) ease;
+}
+
+.text-input::placeholder {
+	color: var(--quiet);
+}
+
+.text-input:focus-visible {
+	border-color: var(--primary);
+}
+
+/* 一个 block 里多个输入时均分整行，不要把标题挤成竖排 */
+.field-row .text-input {
+	flex: 1 1 160px;
+	width: auto;
+	min-width: 0;
+}
+
+.setting-block {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 0;
+}
+
+/* 中文标签较长的分段控件：放宽最小格宽，保持单行 */
+.segmented-fit .segmented-option {
+	min-width: 74px;
+	white-space: nowrap;
+}

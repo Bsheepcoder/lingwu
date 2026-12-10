@@ -4,7 +4,7 @@
 
 ## 验证（没有 linter/formatter）
 
-- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`。
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 108 项）。
 - 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
 - 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
 
@@ -16,6 +16,15 @@
   `npm run build -w @desktop-pet/desktop` 然后 `node --test apps/desktop/test/update.test.mjs`
 - 渲染层 `src/renderer/**/*.js`（`pet.js`、`debug.js`）是 esbuild 产物、gitignore。**只改 `.ts`**，由 `scripts/build-renderer.mjs` 现打（IIFE，因为 `file://` 下 `type=module` 被 CORS 挡）。提交里不应出现这两个 `.js`。
 - 打包产物在 `apps/desktop/release/`（相对 app 目录，不是仓库根），gitignore。
+
+## 角色包/远程更新/同步（新）
+
+- 角色包 v2（`homeport-pack/2`）靠 `id + version` 才能原地更新/同步；没有这两个字段的旧包按一次性角色导入。标准与校验：`docs/spec/`、`npm run pack:validate -- <zip>`。
+- 安装是原子的：`characters/<id>/`，旧版在 `characters/.previous/<id>`，可回退一格。别绕过 `character-store` 直接写目录。
+- 远程更新在 `remote-update.ts`：只允许 HTTPS、强制 sha256、Ed25519 签名可选；下载/安装复用同一条落盘管线。
+- GitHub 同步在 `github.ts` / `github-sync.ts` / `sync-merge.ts`：令牌存 `safeStorage`，设置走 Contents API、角色包走 Releases，字段级合并，窗口位置与令牌不同步。
+- Device Flow 需要 `HOMEPORT_GITHUB_CLIENT_ID`（公开 client id）；没有就用设置页的 PAT 兜底。
+- 改了设置页（新增卡片）后 `npm run audit:ui -- --strict` 仍要过；纵向滚动区里的元素不算溢出。
 
 ## 热更新的隐藏陷阱（真踩过）
 

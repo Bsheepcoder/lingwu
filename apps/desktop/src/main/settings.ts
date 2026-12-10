@@ -12,9 +12,15 @@
  */
 
 import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import type { PanelSettings, ThemePref } from "../shared/ipc";
+import type {
+  CharacterUpdateBehavior,
+  GitHubSyncConfig,
+  PanelSettings,
+  ThemePref,
+} from "../shared/ipc";
 
 /** 100% 的基准：技术底线的测量口径（7.2 待机 CPU <2% 就是这个尺寸下量的）。 */
 export const BASE_EDGE = 320;
@@ -26,6 +32,24 @@ const THEMES: readonly ThemePref[] = ["auto", "light", "dark"];
 
 export function isThemePref(v: unknown): v is ThemePref {
   return typeof v === "string" && (THEMES as readonly string[]).includes(v);
+}
+
+const UPDATE_BEHAVIORS: readonly CharacterUpdateBehavior[] = ["notify", "download", "auto"];
+
+export function isUpdateBehavior(v: unknown): v is CharacterUpdateBehavior {
+  return typeof v === "string" && (UPDATE_BEHAVIORS as readonly string[]).includes(v);
+}
+
+function isSyncConfig(v: unknown): v is GitHubSyncConfig {
+  if (!v || typeof v !== "object") return false;
+  const c = v as Partial<GitHubSyncConfig>;
+  return (
+    typeof c.enabled === "boolean" &&
+    typeof c.owner === "string" &&
+    typeof c.repo === "string" &&
+    typeof c.branch === "string" &&
+    typeof c.deviceName === "string"
+  );
 }
 
 /**
@@ -44,6 +68,8 @@ const DEFAULTS: PanelSettings = {
   scale: SCALE_DEFAULT,
   autostart: false,
   showPet: true,
+  updateCheck: true,
+  updateBehavior: "download",
 };
 
 export class SettingsStore {
@@ -55,6 +81,7 @@ export class SettingsStore {
   async load(): Promise<PanelSettings> {
     try {
       const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<PanelSettings>;
+      const deviceId = typeof raw.deviceId === "string" && raw.deviceId ? raw.deviceId : randomUUID();
       this.data = {
         theme: isThemePref(raw.theme) ? raw.theme : DEFAULTS.theme,
         scale: isScale(raw.scale) ? raw.scale : DEFAULTS.scale,
@@ -62,10 +89,23 @@ export class SettingsStore {
         showPet: typeof raw.showPet === "boolean" ? raw.showPet : DEFAULTS.showPet,
         position: isPoint(raw.position) ? raw.position : undefined,
         characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
+        updateCheck: typeof raw.updateCheck === "boolean" ? raw.updateCheck : DEFAULTS.updateCheck,
+        updateBehavior: isUpdateBehavior(raw.updateBehavior)
+          ? raw.updateBehavior
+          : DEFAULTS.updateBehavior,
+        updateSourceUrl:
+          typeof raw.updateSourceUrl === "string" && raw.updateSourceUrl.trim()
+            ? raw.updateSourceUrl.trim()
+            : undefined,
+        sync: isSyncConfig(raw.sync) ? raw.sync : undefined,
+        deviceId,
       };
+      // 首次生成设备 id 要落盘：多端同步靠它区分设备
+      if (raw.deviceId !== deviceId) this.schedule();
     } catch {
       // 首次启动 / 文件损坏 / 无权限：都当默认值
-      this.data = { ...DEFAULTS };
+      this.data = { ...DEFAULTS, deviceId: randomUUID() };
+      this.schedule();
     }
     return this.all();
   }
@@ -110,6 +150,33 @@ export class SettingsStore {
   setCharacterId(id: string): void {
     this.data.characterId = id;
     this.schedule();
+  }
+
+  /** 角色更新偏好；`updateSourceUrl` 传空字符串表示清除。 */
+  setUpdatePrefs(patch: {
+    updateCheck?: boolean;
+    updateBehavior?: CharacterUpdateBehavior;
+    updateSourceUrl?: string;
+  }): PanelSettings {
+    if (typeof patch.updateCheck === "boolean") this.data.updateCheck = patch.updateCheck;
+    if (isUpdateBehavior(patch.updateBehavior)) this.data.updateBehavior = patch.updateBehavior;
+    if (typeof patch.updateSourceUrl === "string") {
+      const url = patch.updateSourceUrl.trim();
+      this.data.updateSourceUrl = url || undefined;
+    }
+    this.schedule();
+    return this.all();
+  }
+
+  setSync(config: GitHubSyncConfig | undefined): PanelSettings {
+    this.data.sync = config ? { ...config } : undefined;
+    this.schedule();
+    return this.all();
+  }
+
+  getDeviceId(): string {
+    if (!this.data.deviceId) this.data.deviceId = randomUUID();
+    return this.data.deviceId;
   }
 
   /** 退出前调一次，保证没被 debounce 吞掉。 */

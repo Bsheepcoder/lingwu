@@ -270,6 +270,34 @@ export function slider(opts: {
   return { el: input, set };
 }
 
+/** 一段文本/密码输入。`change` 时才提交，避免每敲一个字就发 IPC。 */
+export function textField(opts: {
+  id?: string;
+  label: string;
+  placeholder?: string;
+  value?: string;
+  type?: "text" | "password";
+  onCommit?: (value: string) => void;
+}): { el: HTMLInputElement; set: (value: string) => void } {
+  const input = h("input", {
+    id: opts.id,
+    class: "text-input",
+    type: opts.type ?? "text",
+    ariaLabel: opts.label,
+  });
+  input.placeholder = opts.placeholder ?? "";
+  input.value = opts.value ?? "";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.addEventListener("change", () => opts.onCommit?.(input.value.trim()));
+  return {
+    el: input,
+    set(value: string): void {
+      if (document.activeElement !== input) input.value = value;
+    },
+  };
+}
+
 export function segmented<T extends string>(opts: {
   value: T;
   ariaLabel: string;

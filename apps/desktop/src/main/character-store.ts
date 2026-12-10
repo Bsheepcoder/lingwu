@@ -1,22 +1,23 @@
 /**
  * 角色包加载。
  *
- * 认两种格式：
- *  - `character-forge/1`（清单 `character.json`）：本项目的旧格式，动作平铺 + `group_name`；
- *  - `pet-pack-state/1`（清单 `states.json`）：`character-generator-v1` 导出的产品包，
- *    按状态目录分组，动作放在 `idle/act_xxx.webm` 这种子路径下。
+ * 认三种清单：
+ *  - `homeport-pack/2`：带 id/version/update 的标准包（`states` 或 `actions` 皆可）；
+ *  - `character-forge/1`（`character.json`）：旧格式，动作平铺 + `group_name`；
+ *  - `pet-pack-state/1`（`states.json`）：`character-generator-v1` 导出的产品包。
  *
  * 设计要点：
  *  - **导入是复制，不是引用**。包解开到 userData/characters/<id>/，之后即使原 zip 被删也能用。
  *    内置角色例外：它本来就在磁盘上，原地引用，不复制（省一次 3MB 拷贝）。
  *  - **不信任包内容**。条目名可能带 `../`、可能是绝对路径、可能是 NFD 与实际字节不符——全部拦。
  *  - **动作组是数据**。这里只负责把组名带出来，不做语义判断（那是 core 的事）。
- *    唯一的例外是产品包的状态词表：必须翻译成 core 认的组名，否则除 idle 外全部回落。
+ *  - **安装是原子的**。先写 staging，再换目录；旧版落到 `.previous/<id>`，失败可回退。
  */
 
-import { mkdir, readFile, rm, writeFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile, readdir, rename } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { zipSync } from "fflate";
 
 import {
   DEFAULT_GROUP_MAPPING,
@@ -28,22 +29,36 @@ import {
 
 import { mediaUrl } from "./media-url";
 import { readZipSafely } from "./zip-safe";
-import type { ActionView, CharacterView, SceneView } from "../shared/ipc";
+import type {
+  ActionView,
+  CharacterSummary,
+  CharacterView,
+  ImportResult,
+  PackMeta,
+  PackSource,
+  SceneView,
+} from "../shared/ipc";
 
 export const PACK_FORMAT = "character-forge/1";
 export const STATE_PACK_FORMAT = "pet-pack-state/1";
+export const V2_PREFIX = "homeport-pack/";
 export const MANIFEST = "character.json";
 export const STATE_MANIFEST = "states.json";
+
+/** 单包动作数上限：防止清单重复引用同一文件把磁盘放大。 */
+export const MAX_ACTIONS = 500;
+
+/** 动作只接受这些媒体类型；其他条目即使被清单引用也跳过。 */
+const ACTION_MEDIA = /\.(webm|mp4|png|jpe?g|webp|svg|gif)$/i;
+const PORTRAIT_RE = /^(portrait|master)\.(png|jpe?g|webp)$/i;
+const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 /**
  * 产品包的状态词表 → core 认的组名。
  *
  * `pickGroup` 只认 `idle / think / work / alert / done / error / rest`，
  * 产品包写的是 `working / resting / feedback`，不翻译就全部回落成 idle。
- *  `fallback`：
- *   - `resting`（抱腿坐着打盹）→ `rest`，接到 `paused` 的回落链上；
- *   - `feedback`（放大镜 / 跳跳举手）→ `alert`，接到 `waiting` 上（优先级 7，最该被看见）。
- * 这张表是数据：换词表只改这里，不动代码。
+ * 这张表是数据：换词表只改 core，不动代码。
  */
 /** 兼容旧调用方：从 core 的唯一真相推导，不再本地维护一份。 */
 export const STATE_GROUP_MAP: Readonly<Record<string, string>> = Object.fromEntries(
@@ -63,6 +78,12 @@ interface Manifest {
   name?: string;
   description?: string;
   actions?: ManifestAction[];
+  // v2 元数据
+  id?: string;
+  update?: { url?: string };
+  update_url?: string;
+  license?: string;
+  channel?: string;
 }
 
 interface StatePackAction {
@@ -77,10 +98,21 @@ interface StatePack {
   character?: string;
   description?: string;
   states?: Record<string, { label_zh?: string; actions?: StatePackAction[] }>;
+  // v2 元数据
+  id?: string;
+  version?: string;
+  update?: { url?: string };
+  update_url?: string;
+  license?: string;
+  channel?: string;
 }
 
 export class PackError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** 给程序判断的稳定错误码；面板/CLI 用它决定下一步。 */
+    readonly code: string = "PACK_ERROR",
+  ) {
     super(message);
     this.name = "PackError";
   }
@@ -88,15 +120,23 @@ export class PackError extends Error {
 
 export interface ImportedCharacter {
   view: CharacterView;
-  /** 动作名 → 磁盘绝对路径，供状态机选源。 */
+  /** 动作 id → 磁盘绝对路径，供状态机选源。 */
   files: Map<string, string>;
   /** 角色文件所在目录，用于找头像。 */
   dir: string;
   /** 面板用的头像 URL（`pet-media://`），没图就是 undefined。 */
   portrait: string | undefined;
+  /** 包身份、版本与来源。 */
+  meta: PackMeta;
+  /** 导入时收集的、给用户看的提示（缺场景、跳过文件等）。 */
+  warnings: string[];
+  /** 这次安装是否覆盖了同 id 的旧版。 */
+  updated: boolean;
+  /** 覆盖前的版本（有的话）。 */
+  previousVersion: string | undefined;
 }
 
-/** 解析后的中间形态：两种格式统一成这一份，后面的落盘/引用逻辑就不用分叉。 */
+/** 解析后的中间形态：三种格式统一成这一份。 */
 interface RawAction {
   /** 显示名；缺省时用文件名兜底。 */
   name?: string;
@@ -113,12 +153,21 @@ interface RawScene {
   required: boolean;
 }
 
+interface RawMeta {
+  packId?: string;
+  version?: string;
+  channel?: string;
+  updateUrl?: string;
+  license?: string;
+}
+
 interface RawPack {
   name: string;
   description: string;
   actions: RawAction[];
-  /** 包里声明过的完整场景列表（含空场景）。 */
   scenes: RawScene[];
+  meta: RawMeta;
+  warnings: string[];
 }
 
 /** 包内一个条目的真名与字节。 */
@@ -147,6 +196,16 @@ function safeEntry(name: string): string | undefined {
 
 function newId(): string {
   return `char_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+}
+
+function cleanId(v: unknown): string | undefined {
+  const s = typeof v === "string" ? v.trim() : "";
+  return ID_RE.test(s) ? s : undefined;
+}
+
+function cleanVersion(v: unknown): string | undefined {
+  const s = typeof v === "string" ? v.trim() : "";
+  return /^[0-9]+(\.[0-9]+){0,3}(-[0-9A-Za-z.-]+)?$/.test(s) ? s : undefined;
 }
 
 /**
@@ -196,22 +255,51 @@ async function readManifest(dir: string): Promise<Map<string, Entry>> {
 
 function parseJson<T>(entry: Entry, label: string): T {
   try {
-    return JSON.parse(new TextDecoder().decode(entry.bytes)) as T;
+    let text = new TextDecoder().decode(entry.bytes);
+    // UTF-8 BOM 会让 JSON.parse 直接失败；剥掉它比让用户猜"为什么不是合法 JSON"好
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    return JSON.parse(text) as T;
   } catch {
-    throw new PackError(`${label} 不是合法 JSON`);
+    throw new PackError(`${label} 不是合法 JSON`, "BAD_JSON");
   }
 }
 
-function parseForge(entry: Entry): RawPack {
-  const m = parseJson<Manifest>(entry, MANIFEST);
-  if (!String(m.format ?? "").startsWith("character-forge/")) {
-    throw new PackError(`不认识的角色包格式 ${JSON.stringify(m.format)}`);
+function readMeta(json: Record<string, unknown>, warnings: string[]): RawMeta {
+  const packId = cleanId(json.id);
+  const version = cleanVersion(json.version);
+  const channel = typeof json.channel === "string" ? json.channel.trim().slice(0, 32) : undefined;
+  const update =
+    json.update && typeof json.update === "object"
+      ? (json.update as { url?: unknown }).url
+      : undefined;
+  const rawUrl =
+    typeof update === "string" ? update : typeof json.update_url === "string" ? json.update_url : undefined;
+  const updateUrl = rawUrl?.trim().slice(0, 2048) || undefined;
+  const license = typeof json.license === "string" ? json.license.trim().slice(0, 80) : undefined;
+
+  if (json.id !== undefined && !packId) warnings.push("包里的 id 非法，已按一次性角色处理");
+  // 旧格式的 version 是格式版本号（数字），不是包版本；只对字符串版本告警
+  if (typeof json.version === "string" && json.version.trim() && !version) {
+    warnings.push("包里的 version 非法，已忽略");
   }
+  return { packId, version, channel, updateUrl, license };
+}
+
+/** 必须在"补空场景"之前调用，否则永远看不出缺了哪个。 */
+function missingScenesWarning(present: Iterable<string>): string[] {
+  const set = new Set(present);
+  const missing = REQUIRED_SCENES.filter((s) => !set.has(s.key)).map((s) => s.key);
+  return missing.length ? [`缺少场景：${missing.join("、")}（相关状态会按回落链播放）`] : [];
+}
+
+function parseForgeShape(json: Manifest, meta: RawMeta): RawPack {
+  const warnings: string[] = [];
+  if (!meta.packId) warnings.push("旧格式包没有 id/version，按一次性角色导入");
   const actions: RawAction[] = [];
   // core 组名 → 包场景 key。旧格式只有 group_name，没有场景目录，按这张反推。
   const groupToKey = new Map(REQUIRED_SCENES.map((s) => [s.group, s.key]));
   const sceneMap = new Map<string, RawScene>();
-  for (const spec of m.actions ?? []) {
+  for (const spec of json.actions ?? []) {
     if (!spec.file) continue;
     const group = spec.group_name ?? "idle";
     actions.push({
@@ -222,10 +310,10 @@ function parseForge(entry: Entry): RawPack {
     });
     if (!sceneMap.has(group)) {
       const known = REQUIRED_SCENES.find((s) => s.group === group);
-      const key = groupToKey.get(group) ?? group;
+      const k = groupToKey.get(group) ?? group;
       sceneMap.set(group, {
-        key,
-        label: known?.label ?? key,
+        key: k,
+        label: known?.label ?? k,
         group,
         required: Boolean(known),
       });
@@ -237,22 +325,25 @@ function parseForge(entry: Entry): RawPack {
       sceneMap.set(s.group, { key: s.key, label: s.label, group: s.group, required: true });
     }
   }
+  warnings.push(...missingScenesWarning([...sceneMap.values()].map((s) => s.key)));
+  const scenes = [...sceneMap.values()];
   return {
-    name: m.name?.trim() || "未命名角色",
-    description: m.description ?? "",
+    name: json.name?.trim() || "未命名角色",
+    description: json.description ?? "",
     actions,
-    scenes: [...sceneMap.values()],
+    scenes,
+    meta,
+    warnings,
   };
 }
 
-function parseStatePack(entry: Entry): RawPack {
-  const m = parseJson<StatePack>(entry, STATE_MANIFEST);
-  if (!String(m.format ?? "").startsWith(STATE_PACK_FORMAT)) {
-    throw new PackError(`不认识的角色包格式 ${JSON.stringify(m.format)}`);
-  }
+function parseStateShape(json: StatePack, meta: RawMeta): RawPack {
+  const warnings: string[] = [];
+  if (!meta.packId) warnings.push("包里没有 id，无法原地更新；导入后将按一次性角色处理");
+  if (!meta.version) warnings.push("包里没有 version，无法参与自动更新");
   const actions: RawAction[] = [];
   const scenes: RawScene[] = [];
-  for (const [state, bucket] of Object.entries(m.states ?? {})) {
+  for (const [state, bucket] of Object.entries(json.states ?? {})) {
     // 词表外的键不猜语义：group 就用原 key，场景页能显示，但状态机不会选中它
     const group = sceneGroupOf(state) ?? state;
     const required = isRequiredSceneKey(state);
@@ -273,7 +364,8 @@ function parseStatePack(entry: Entry): RawPack {
       });
     }
   }
-  // 四个必备场景缺哪个就补哪个——导入校验只警告不拒绝（推荐 A），空容器让页面画得齐。
+  // 缺哪个必备场景：先按"包里声明过的"记警告，再补空容器。
+  warnings.push(...missingScenesWarning(scenes.map((s) => s.key)));
   for (const s of REQUIRED_SCENES) {
     if (!scenes.some((x) => x.key === s.key)) {
       scenes.push({ key: s.key, label: s.label, group: s.group, required: true });
@@ -283,24 +375,50 @@ function parseStatePack(entry: Entry): RawPack {
   scenes.sort((a, b) => {
     if (a.required !== b.required) return a.required ? -1 : 1;
     if (a.required && b.required) {
-      return REQUIRED_SCENES.findIndex((s) => s.key === a.key) - REQUIRED_SCENES.findIndex((s) => s.key === b.key);
+      return (
+        REQUIRED_SCENES.findIndex((s) => s.key === a.key) -
+        REQUIRED_SCENES.findIndex((s) => s.key === b.key)
+      );
     }
     return 0;
   });
   return {
-    name: m.character?.trim() || "未命名角色",
-    description: m.description ?? "",
+    name: json.character?.trim() || "未命名角色",
+    description: json.description ?? "",
     actions,
     scenes,
+    meta,
+    warnings,
   };
 }
 
 function parsePack(entries: Map<string, Entry>): RawPack {
   const forge = entries.get(key(MANIFEST));
-  if (forge) return parseForge(forge);
-  const statePack = entries.get(key(STATE_MANIFEST));
-  if (statePack) return parseStatePack(statePack);
-  throw new PackError(`不是角色包：缺 ${MANIFEST} 或 ${STATE_MANIFEST}`);
+  const state = entries.get(key(STATE_MANIFEST));
+  const entry = forge ?? state;
+  if (!entry) {
+    throw new PackError(`不是角色包：缺 ${MANIFEST} 或 ${STATE_MANIFEST}`, "NOT_A_PACK");
+  }
+
+  const json = parseJson<Record<string, unknown>>(entry, entry.name);
+  const format = String(json.format ?? "");
+  const isV2 = format.startsWith(V2_PREFIX);
+  const isLegacy =
+    format.startsWith("character-forge/") || format.startsWith(STATE_PACK_FORMAT);
+  if (!isV2 && !isLegacy) {
+    throw new PackError(`不认识的角色包格式 ${JSON.stringify(format)}`, "BAD_FORMAT");
+  }
+
+  const warnings: string[] = [];
+  const meta = readMeta(json, warnings);
+  if (isV2 && !meta.packId) warnings.push("v2 包缺少合法 id，按一次性角色处理");
+  if (isV2 && !meta.version) warnings.push("v2 包缺少合法 version，无法参与自动更新");
+
+  const stateShape = Boolean(json.states) || entry.name.endsWith(STATE_MANIFEST);
+  const pack = stateShape
+    ? parseStateShape(json as StatePack, meta)
+    : parseForgeShape(json as Manifest, meta);
+  return { ...pack, warnings: [...warnings, ...pack.warnings] };
 }
 
 type Mode =
@@ -308,6 +426,19 @@ type Mode =
   | { kind: "copy"; dest: string }
   /** 原地引用（内置角色，本来就在磁盘上）。 */
   | { kind: "in-place"; dir: string };
+
+function metaOf(raw: RawPack, id: string, source: PackSource): PackMeta {
+  return {
+    id,
+    packId: raw.meta.packId,
+    version: raw.meta.version,
+    channel: raw.meta.channel,
+    source,
+    updateUrl: raw.meta.updateUrl,
+    license: raw.meta.license,
+    legacy: !raw.meta.packId,
+  };
+}
 
 /**
  * 把 RawPack 变成可用的角色视图。
@@ -318,29 +449,55 @@ async function materialize(
   entries: Map<string, Entry>,
   mode: Mode,
   id: string,
+  source: PackSource,
 ): Promise<ImportedCharacter> {
   const actions: ActionView[] = [];
   const actionFiles = new Map<string, string>();
-  const used = new Set<string>();
+  const used = new Set<string>(["index.json", "portrait.png", "portrait.jpg", "portrait.jpeg", "portrait.webp"]);
+
+  if (raw.actions.length > MAX_ACTIONS) {
+    throw new PackError(`动作过多（${raw.actions.length} > ${MAX_ACTIONS}）`, "TOO_MANY_ACTIONS");
+  }
+
+  const warnings = [...raw.warnings];
+  let skipped = 0;
 
   for (const spec of raw.actions) {
     const safe = safeEntry(spec.file);
-    if (!safe) continue;
+    if (!safe) {
+      skipped += 1;
+      continue;
+    }
+    if (!ACTION_MEDIA.test(safe)) {
+      skipped += 1;
+      continue;
+    }
 
     const entry = entries.get(key(safe));
-    if (!entry) continue;
+    if (!entry) {
+      skipped += 1;
+      continue;
+    }
 
     // 落盘名必须取自**条目真名**，而不是清单里写的名字：
     // 两者可能在 NFD/NFC 上不一致（mac 上很常见），用清单名会导致"写完读不到"。
     const realName = path.basename(entry.name.replace(/\\/g, "/"));
     let out: string;
     if (mode.kind === "copy") {
-      // 复制模式会把子目录拍平，重名时用组名加前缀，避免互相覆盖
-      const fileName = used.has(realName) ? `${spec.group}_${realName}` : realName;
-      used.add(fileName);
+      // 拍平 + 大小写折叠去重：macOS/Windows 的文件系统不区分大小写，
+      // 同名不存在时直接冲突，必须换一个唯一名。
+      let fileName = realName;
+      let n = 2;
+      while (used.has(fileName.toLowerCase())) {
+        fileName = `${spec.group}_${n}_${realName}`;
+        n += 1;
+      }
+      used.add(fileName.toLowerCase());
       out = path.join(mode.dest, fileName);
-      // 再挡一次：basename 后仍要确认落在 dest 内
-      if (path.relative(mode.dest, out).startsWith("..")) continue;
+      if (path.relative(mode.dest, out).startsWith("..")) {
+        skipped += 1;
+        continue;
+      }
       await writeFile(out, entry.bytes);
     } else {
       out = path.join(mode.dir, safe);
@@ -362,8 +519,9 @@ async function materialize(
   }
 
   if (actions.length === 0) {
-    throw new PackError("角色包里没有任何可用动作");
+    throw new PackError("角色包里没有任何可用动作", "NO_ACTIONS");
   }
+  if (skipped > 0) warnings.push(`跳过了 ${skipped} 个无法识别的动作文件`);
 
   // 导入时把头像/母图一起复制到目标目录。以前只复制动作文件，
   // 结果面板找不到 portrait.png，明明导入成功却显示“等待一个角色包”。
@@ -395,21 +553,127 @@ async function materialize(
 
   const dir = mode.kind === "copy" ? mode.dest : mode.dir;
 
-  if (mode.kind === "copy") {
-    await writeFile(
-      path.join(mode.dest, "index.json"),
-      JSON.stringify({ view, actionFiles: Object.fromEntries(actionFiles) }, null, 2),
-      "utf8",
-    );
-  }
+  return {
+    view,
+    files: actionFiles,
+    dir,
+    portrait: findPortrait(dir),
+    meta: metaOf(raw, id, source),
+    warnings,
+    updated: false,
+    previousVersion: undefined,
+  };
+}
 
-  return { view, files: actionFiles, dir, portrait: findPortrait(dir) };
+/** 把安装目录里的路径/URL 从 staging 重写到最终目录。 */
+function rebase(imported: ImportedCharacter, dir: string): ImportedCharacter {
+  const files = new Map<string, string>();
+  for (const [aid, p] of imported.files) {
+    files.set(aid, path.join(dir, path.basename(p)));
+  }
+  const actions = imported.view.actions.map((a) => {
+    const f = files.get(a.id);
+    return f ? { ...a, url: mediaUrl(f) } : a;
+  });
+  return {
+    ...imported,
+    view: { ...imported.view, actions },
+    files,
+    dir,
+    portrait: findPortrait(dir),
+  };
+}
+
+async function writeIndex(dir: string, imported: ImportedCharacter): Promise<void> {
+  await writeFile(
+    path.join(dir, "index.json"),
+    JSON.stringify(
+      {
+        view: imported.view,
+        actionFiles: Object.fromEntries(imported.files),
+        meta: imported.meta,
+        installedAt: Date.now(),
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+}
+
+function previousDir(root: string, id: string): string {
+  return path.join(root, ".previous", id);
 }
 
 /**
- * 从"已经在内存里的角色目录"安装（热更新用）。
+ * 留一份原始包（`pack.zip`），给多端同步上传用。
+ * 失败只影响同步，不影响角色本身，所以吞掉错误并留日志。
+ */
+async function writePackArchive(dest: string, entries: Map<string, Entry>): Promise<void> {
+  try {
+    const files: Record<string, Uint8Array> = {};
+    for (const e of entries.values()) files[e.name.replace(/\\/g, "/")] = e.bytes;
+    await writeFile(path.join(dest, "pack.zip"), Buffer.from(zipSync(files, { level: 6 })));
+  } catch (e) {
+    console.error(`[pack] 写入 pack.zip 失败（不影响使用，只影响多端同步）：${String(e)}`);
+  }
+}
+
+/** 原子安装：先写 staging，再换目录；旧版保留在 `.previous/<id>`。 */
+async function installCopy(
+  raw: RawPack,
+  entries: Map<string, Entry>,
+  root: string,
+  id: string,
+  source: PackSource,
+): Promise<ImportedCharacter> {
+  const dest = path.join(root, id);
+  if (path.relative(root, dest).startsWith("..")) {
+    throw new PackError(`角色 id 越界：${id}`, "BAD_ID");
+  }
+
+  let previousVersion: string | undefined;
+  const existing = await readIndex(root, id).catch(() => undefined);
+  if (existing) previousVersion = existing.meta.version;
+
+  const staging = path.join(root, `.staging-${id}-${Date.now()}`);
+  const previous = previousDir(root, id);
+  await mkdir(staging, { recursive: true });
+
+  try {
+    const built = await materialize(raw, entries, { kind: "copy", dest: staging }, id, source);
+
+    await mkdir(path.dirname(previous), { recursive: true });
+    let movedOld = false;
+    if (existsSync(dest)) {
+      await rm(previous, { recursive: true, force: true });
+      await rename(dest, previous);
+      movedOld = true;
+    }
+    try {
+      await rename(staging, dest);
+    } catch (e) {
+      // 新目录没换上去：把旧版放回去，保证桌面上那只不消失
+      if (movedOld) await rename(previous, dest).catch(() => undefined);
+      throw e;
+    }
+
+    const fixed = rebase(built, dest);
+    fixed.updated = Boolean(existing);
+    fixed.previousVersion = previousVersion;
+    await writeIndex(dest, fixed);
+    await writePackArchive(dest, entries);
+    return fixed;
+  } catch (e) {
+    await rm(staging, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+/**
+ * 从"已经在内存里的角色目录"安装（热更新/远程更新用）。
  *
- * 与 `importPack` 共用同一套解析与落盘逻辑，唯一的区别是 **id 由调用方给定**：
+ * 与 `importPack` 共用同一套解析与落盘逻辑；`id` 由调用方给定：
  * 同一个角色更新两次是覆盖，不会在角色库里越攒越多。
  */
 export async function installEntries(
@@ -417,26 +681,10 @@ export async function installEntries(
   charactersRoot: string,
   id: string,
 ): Promise<ImportedCharacter> {
-  if (!id || /[\\/]/.test(id) || id.includes("..")) {
-    throw new PackError(`角色 id 非法：${id}`);
-  }
-  const dest = path.join(charactersRoot, id);
-  if (path.relative(charactersRoot, dest).startsWith("..")) {
-    throw new PackError(`角色 id 越界：${id}`);
-  }
-
+  if (!cleanId(id)) throw new PackError(`角色 id 非法：${id}`, "BAD_ID");
   const entries = indexEntries(files);
   const raw = parsePack(entries);
-
-  // 覆盖前先删干净：否则上一版留下的旧动作文件会被 loadInstalled 读到
-  await rm(dest, { recursive: true, force: true });
-  await mkdir(dest, { recursive: true });
-  try {
-    return await materialize(raw, entries, { kind: "copy", dest }, id);
-  } catch (e) {
-    await rm(dest, { recursive: true, force: true });
-    throw e;
-  }
+  return installCopy(raw, entries, charactersRoot, id, "remote");
 }
 
 /**
@@ -463,8 +711,6 @@ function findPortrait(dir: string): string | undefined {
   }
   return undefined;
 }
-
-const PORTRAIT_RE = /^(portrait|master)\.(png|jpe?g|webp)$/i;
 
 /**
  * 把包里的 portrait.* / master.* 复制到角色目录根部。
@@ -493,40 +739,84 @@ async function copyPortrait(entries: Map<string, Entry>, dest: string): Promise<
   await writeFile(out, picked.bytes);
 }
 
+export interface ImportOptions {
+  /** 远程更新时校验清单声明的 id，防止装错包。 */
+  expectedPackId?: string;
+  /** 强制安装身份（内置角色热更 `hot_*` 用）。 */
+  targetId?: string;
+  source?: Exclude<PackSource, "builtin">;
+}
+
 /**
  * 从 zip 字节导入。返回已落盘的角色视图。
+ *
+ * - 有 `id` 的包会装到 `characters/<id>/`；同 id 已存在则原子更新并保留旧版。
+ * - 没有 `id` 的旧包装到随机 `char_xxx/`，行为与以前一致。
  */
 export async function importPack(
   zipBytes: Uint8Array,
   charactersRoot: string,
+  opts: ImportOptions = {},
 ): Promise<ImportedCharacter> {
   let files: Record<string, Uint8Array>;
   try {
     files = readZipSafely(zipBytes);
   } catch (e) {
-    throw new PackError(e instanceof Error ? e.message : "不是有效的 zip 文件");
+    throw new PackError(e instanceof Error ? e.message : "不是有效的 zip 文件", "BAD_ZIP");
   }
 
   const entries = indexEntries(files);
   const raw = parsePack(entries);
 
-  const id = newId();
-  const dest = path.join(charactersRoot, id);
-  await mkdir(dest, { recursive: true });
-
-  try {
-    return await materialize(raw, entries, { kind: "copy", dest }, id);
-  } catch (e) {
-    // 失败不能留下半截目录，否则 loadInstalled 会去读它
-    await rm(dest, { recursive: true, force: true });
-    throw e;
+  if (opts.expectedPackId && raw.meta.packId !== opts.expectedPackId) {
+    throw new PackError(
+      `更新包与目标角色不匹配（期望 ${opts.expectedPackId}，实际 ${raw.meta.packId ?? "无 id"}）`,
+      "PACK_ID_MISMATCH",
+    );
   }
+
+  const id = opts.targetId ?? raw.meta.packId ?? newId();
+  if (!cleanId(id)) throw new PackError(`角色 id 非法：${id}`, "BAD_ID");
+  const source = opts.source ?? "imported";
+  return installCopy(raw, entries, charactersRoot, id, source);
 }
 
-/** 原地加载一个已经解开的角色目录（内置角色用）。 */
-export async function loadPackDir(dir: string, id?: string): Promise<ImportedCharacter> {
+/** 从已解开的目录原地加载（内置角色用）。 */
+export async function loadPackDir(
+  dir: string,
+  id?: string,
+  source: PackSource = "builtin",
+): Promise<ImportedCharacter> {
   const entries = await walk(dir);
-  return materialize(parsePack(entries), entries, { kind: "in-place", dir }, id ?? `builtin_${path.basename(dir)}`);
+  const raw = parsePack(entries);
+  const installedId = id ?? `builtin_${path.basename(dir)}`;
+  return materialize(raw, entries, { kind: "in-place", dir }, installedId, source);
+}
+
+/** 回退到 `.previous/<id>`；没有上一版返回 undefined。 */
+export async function rollbackInstalled(
+  charactersRoot: string,
+  id: string,
+): Promise<ImportedCharacter | undefined> {
+  if (!cleanId(id)) return undefined;
+  const dest = path.join(charactersRoot, id);
+  const previous = previousDir(charactersRoot, id);
+  if (!existsSync(previous)) return undefined;
+
+  const trash = path.join(charactersRoot, `.trash-${id}-${Date.now()}`);
+  if (existsSync(dest)) await rename(dest, trash);
+  try {
+    await rename(previous, dest);
+  } catch (e) {
+    if (existsSync(trash)) await rename(trash, dest).catch(() => undefined);
+    throw e;
+  }
+  await rm(trash, { recursive: true, force: true });
+  return readIndex(charactersRoot, id);
+}
+
+export function hasPrevious(charactersRoot: string, id: string): boolean {
+  return cleanId(id) !== undefined && existsSync(previousDir(charactersRoot, id));
 }
 
 /**
@@ -554,6 +844,7 @@ async function readIndex(
     const raw = JSON.parse(await readFile(indexPath, "utf8")) as {
       view: CharacterView;
       actionFiles: Record<string, string>;
+      meta?: PackMeta;
     };
     // 重新生成 url：userData 路径可能在两台机器上不同。
     // 旧 index.json 的 actionFiles 键是 `group\0name`，新格式是动作 id；
@@ -576,11 +867,20 @@ async function readIndex(
       required: true,
       actions: actions.filter((a) => a.group === sc.group),
     }));
+    const meta: PackMeta = raw.meta ?? {
+      id: raw.view.id,
+      source: "imported",
+      legacy: true,
+    };
     return {
       view: { ...raw.view, actions, scenes },
       files,
       dir: path.join(charactersRoot, dir),
       portrait: findPortrait(path.join(charactersRoot, dir)),
+      meta: { ...meta, id: raw.view.id },
+      warnings: [],
+      updated: false,
+      previousVersion: undefined,
     };
   } catch {
     return undefined;
@@ -594,31 +894,42 @@ export async function loadInstalledAt(
 ): Promise<ImportedCharacter | undefined> {
   if (!existsSync(charactersRoot)) return undefined;
   // id 来自面板，当路径用前先挡一次上跳
-  if (id.includes("/") || id.includes("\\") || id.includes("..")) return undefined;
+  if (!cleanId(id)) return undefined;
   return readIndex(charactersRoot, id);
 }
 
 /** 已安装的角色清单（不加载动作文件，只读 index.json 的摘要）。 */
-export async function listInstalled(charactersRoot: string): Promise<
-  { id: string; name: string; description: string; groups: string[]; sceneCount: number; actions: number }[]
-> {
+export async function listInstalled(
+  charactersRoot: string,
+): Promise<CharacterSummary[]> {
   if (!existsSync(charactersRoot)) return [];
   const entries = await readdir(charactersRoot, { withFileTypes: true });
-  const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  const dirs = entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+    .map((e) => e.name)
+    .sort();
 
-  const out: { id: string; name: string; description: string; groups: string[]; sceneCount: number; actions: number }[] = [];
+  const out: CharacterSummary[] = [];
   for (const dir of dirs) {
     const indexPath = path.join(charactersRoot, dir, "index.json");
     if (!existsSync(indexPath)) continue;
     try {
-      const raw = JSON.parse(await readFile(indexPath, "utf8")) as { view: CharacterView };
+      const raw = JSON.parse(await readFile(indexPath, "utf8")) as {
+        view: CharacterView;
+        meta?: PackMeta;
+      };
+      const meta: PackMeta = raw.meta ?? { id: raw.view.id, source: "imported", legacy: true };
       out.push({
         id: raw.view.id,
         name: raw.view.name,
-        description: raw.view.description,
         groups: raw.view.groups,
         sceneCount: raw.view.scenes?.length ?? raw.view.groups.length,
         actions: raw.view.actions.length,
+        builtin: false,
+        active: false,
+        portrait: findPortrait(path.join(charactersRoot, dir)),
+        meta: { ...meta, id: raw.view.id },
+        canRollback: hasPrevious(charactersRoot, raw.view.id),
       });
     } catch {
       continue;
@@ -645,21 +956,16 @@ export async function loadBuiltinCharacter(
 export async function listBuiltin(
   root: string,
 ): Promise<
-  { id: string; name: string; description: string; groups: string[]; sceneCount: number; actions: number; load: () => Promise<ImportedCharacter> }[]
+  (CharacterSummary & { load: () => Promise<ImportedCharacter> })[]
 > {
   if (!existsSync(root)) return [];
   const entries = await readdir(root, { withFileTypes: true });
-  const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  const dirs = entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+    .map((e) => e.name)
+    .sort();
 
-  const out: {
-    id: string;
-    name: string;
-    description: string;
-    groups: string[];
-    sceneCount: number;
-    actions: number;
-    load: () => Promise<ImportedCharacter>;
-  }[] = [];
+  const out: (CharacterSummary & { load: () => Promise<ImportedCharacter> })[] = [];
 
   for (const dir of dirs) {
     const abs = path.join(root, dir);
@@ -675,16 +981,67 @@ export async function listBuiltin(
       continue;
     }
 
+    const id = `builtin_${dir}`;
+    const meta = metaOf(raw, id, "builtin");
     out.push({
-      id: `builtin_${dir}`,
+      id,
       name: raw.name,
-      description: raw.description,
-      // 这里只能算"清单声明了多少"，不能保证每个文件都在——真值等 load 之后
       groups: [...new Set(raw.actions.map((a) => a.group))].sort(),
       sceneCount: raw.scenes.length,
       actions: raw.actions.length,
-      load: () => loadPackDir(abs, `builtin_${dir}`),
+      builtin: true,
+      active: false,
+      portrait: findPortrait(abs),
+      meta,
+      canRollback: false,
+      // 这里只能算"清单声明了多少"，不能保证每个文件都在——真值等 load 之后
+      load: () => loadPackDir(abs, id, "builtin"),
     });
   }
   return out;
+}
+
+/**
+ * 只校验、不落盘：给 CLI 校验器和面板"包诊断"用。
+ * 返回解析后的清单摘要与提示；不读媒体文件内容。
+ */
+export function inspectEntries(files: Record<string, Uint8Array>): {
+  meta: RawMeta;
+  name: string;
+  description: string;
+  actions: number;
+  scenes: { key: string; label: string; required: boolean; actions: number }[];
+  warnings: string[];
+} {
+  const entries = indexEntries(files);
+  const raw = parsePack(entries);
+  const present = new Set([...entries.keys()]);
+  const warnings = [...raw.warnings];
+  let missing = 0;
+  for (const a of raw.actions) {
+    if (!safeEntry(a.file) || !present.has(key(a.file))) missing += 1;
+  }
+  if (missing > 0) warnings.push(`有 ${missing} 个动作在包内找不到文件`);
+  return {
+    meta: raw.meta,
+    name: raw.name,
+    description: raw.description,
+    actions: raw.actions.length,
+    scenes: raw.scenes.map((s) => ({
+      key: s.key,
+      label: s.label,
+      required: s.required,
+      actions: raw.actions.filter((a) => a.group === s.group).length,
+    })),
+    warnings,
+  };
+}
+
+/** 把内部错误统一成导入回执（主进程/patch 共用）。 */
+export function toImportResult(e: unknown): ImportResult {
+  if (e instanceof PackError) {
+    return { ok: false, code: e.code, message: e.message, warnings: [] };
+  }
+  const message = e instanceof Error ? e.message : String(e);
+  return { ok: false, code: "IMPORT_FAILED", message, warnings: [] };
 }

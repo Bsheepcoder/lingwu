@@ -99,6 +99,91 @@ export interface CharacterView {
   scenes: SceneView[];
 }
 
+/** 角色包的来源。 */
+export type PackSource = "builtin" | "imported" | "remote" | "sync";
+
+/**
+ * 一个已安装角色包的元数据。
+ *
+ * `id` 是安装身份（目录名），`packId` 是清单里声明的稳定身份；
+ * 两者在导入包里通常相同，内置/热更角色会加 `builtin_` / `hot_` 前缀。
+ */
+export interface PackMeta {
+  id: string;
+  packId?: string;
+  version?: string;
+  channel?: string;
+  source: PackSource;
+  updateUrl?: string;
+  license?: string;
+  legacy: boolean;
+}
+
+/** 导入/更新的统一回执。`code` 给程序判断，`message` 给人看。 */
+export interface ImportResult {
+  ok: boolean;
+  code: string;
+  message: string;
+  meta?: PackMeta;
+  warnings: string[];
+  /** 是否原地更新了已安装的同 id 角色。 */
+  updated?: boolean;
+  previousVersion?: string;
+}
+
+/** 角色更新状态：一个角色一条。 */
+export type CharacterUpdatePhase =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "applying"
+  | "error";
+
+export interface CharacterUpdateEntry {
+  /** 已安装身份（PackMeta.id）。 */
+  id: string;
+  name: string;
+  currentVersion: string | undefined;
+  version: string;
+  phase: CharacterUpdatePhase;
+  notes: string[];
+  sourceUrl?: string;
+  error?: string;
+}
+
+export type CharacterUpdateBehavior = "notify" | "download" | "auto";
+
+export interface CharacterUpdateStatus {
+  enabled: boolean;
+  behavior: CharacterUpdateBehavior;
+  lastCheckAt: number | undefined;
+  entries: CharacterUpdateEntry[];
+}
+
+/** GitHub 同步配置。令牌不在这里，只存在本机加密文件里。 */
+export interface GitHubSyncConfig {
+  enabled: boolean;
+  owner: string;
+  repo: string;
+  branch: string;
+  deviceName: string;
+}
+
+export interface GitHubSyncStatus {
+  configured: boolean;
+  connected: boolean;
+  user?: string;
+  /** 未授权时的设备码；面板据此引导用户。 */
+  pending?: { userCode: string; verificationUri: string; expiresIn: number };
+  lastSyncAt?: number;
+  syncing: boolean;
+  error?: string;
+  /** 最近一次同步做了什么（给人看的短句）。 */
+  summary?: string;
+}
+
 /** 面板的视图。左栏的角色不随它变。 */
 export type PanelView =
   | "panel"
@@ -127,6 +212,16 @@ export interface PanelSettings {
   position?: { x: number; y: number };
   /** 上次在用哪个角色；没有就按"导入的优先、内置兜底"的顺序找。 */
   characterId?: string;
+  /** 启动/定时检查角色更新。 */
+  updateCheck: boolean;
+  /** 发现更新后的默认行为。 */
+  updateBehavior: CharacterUpdateBehavior;
+  /** 全局更新源（registry 或单角色清单）；角色自带的 update.url 优先。 */
+  updateSourceUrl?: string;
+  /** 多端同步配置（不含令牌）。 */
+  sync?: GitHubSyncConfig;
+  /** 本机设备标识，首次生成后固定。 */
+  deviceId?: string;
 }
 
 /** 角色库里的一行。 */
@@ -142,6 +237,10 @@ export interface CharacterSummary {
   active: boolean;
   /** 面板母图（`pet-media://`），没有就是 undefined。 */
   portrait: string | undefined;
+  /** 包元数据（版本/来源/更新地址）。 */
+  meta: PackMeta;
+  /** 是否有一版可回退。 */
+  canRollback: boolean;
 }
 
 export interface CharacterRef {
@@ -259,6 +358,10 @@ export interface DebugStatus extends HostStatus {
   appVersion?: string;
   /** 当前实际生效的版本（可能被本地热更新抬高）。 */
   effectiveVersion?: string;
+  /** 角色更新状态。 */
+  characterUpdates: CharacterUpdateStatus;
+  /** GitHub 多端同步状态。 */
+  sync: GitHubSyncStatus;
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
@@ -275,13 +378,41 @@ export interface DebugBridge {
   setAutostart(on: boolean): Promise<DebugStatus>;
   setShowPet(on: boolean): Promise<DebugStatus>;
   useCharacter(id: string): Promise<DebugStatus>;
-  importPack(): Promise<{ ok: boolean; message: string }>;
+  importPack(): Promise<ImportResult>;
+  /** 按 URL 导入角色包（HTTPS）。 */
+  importPackFromUrl(url: string): Promise<ImportResult>;
   /** 重新扫一次更新目录。 */
   checkUpdate(): Promise<DebugStatus>;
   /** 应用已发现的更新；返回是否需要重启。 */
   applyUpdate(): Promise<ApplyResult>;
   /** 打开投递目录，让用户知道包该放哪儿。 */
   openUpdateFolder(): void;
+  /** 用系统浏览器打开一个 HTTPS 链接（GitHub 授权页）。 */
+  openExternal(url: string): void;
+  /** 检查所有已安装角色的远程更新。 */
+  checkCharacterUpdates(): Promise<CharacterUpdateStatus>;
+  /** 应用某个角色的更新（下载好的或现下的）。 */
+  applyCharacterUpdate(id: string): Promise<ImportResult>;
+  /** 回退角色到上一版。 */
+  rollbackCharacter(id: string): Promise<ImportResult>;
+  /** 修改角色更新偏好。 */
+  setUpdatePrefs(patch: {
+    updateCheck?: boolean;
+    updateBehavior?: CharacterUpdateBehavior;
+    updateSourceUrl?: string;
+  }): Promise<DebugStatus>;
+  /** 开始 GitHub Device Flow，返回设备码。 */
+  syncConnect(): Promise<GitHubSyncStatus>;
+  /** PAT 兜底：直接粘贴 GitHub Token（只存本机）。 */
+  syncSetToken(token: string): Promise<GitHubSyncStatus>;
+  /** 轮询授权结果。 */
+  syncPoll(): Promise<GitHubSyncStatus>;
+  /** 保存/断开仓库配置。 */
+  setSyncConfig(config: GitHubSyncConfig): Promise<DebugStatus>;
+  /** 立即同步。 */
+  syncNow(): Promise<GitHubSyncStatus>;
+  /** 断开 GitHub（本机令牌与配置）。 */
+  syncDisconnect(): Promise<DebugStatus>;
   /**
    * 回到上一版。
    *

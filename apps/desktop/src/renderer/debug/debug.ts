@@ -84,8 +84,12 @@ function toast(text: string, kind: "ok" | "error" = "ok"): void {
 
 async function importPack(): Promise<void> {
   const result = await bridge.importPack();
-  if (result.ok) toast(result.message);
-  else if (!/已取消/.test(result.message)) toast(result.message, "error");
+  if (result.ok) {
+    toast(result.warnings[0] ? `${result.message} · ${result.warnings[0]}` : result.message);
+  } else if (!/已取消/.test(result.message)) {
+    toast(result.message, "error");
+  }
+  render(await bridge.getStatus());
 }
 
 async function runUpdate(): Promise<void> {

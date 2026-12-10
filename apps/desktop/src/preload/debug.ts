@@ -6,8 +6,13 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type {
   ApplyResult,
+  CharacterUpdateBehavior,
+  CharacterUpdateStatus,
   DebugBridge,
   DebugStatus,
+  GitHubSyncConfig,
+  GitHubSyncStatus,
+  ImportResult,
   PanelView,
   ThemePref,
   UnifiedState,
@@ -34,11 +39,33 @@ const bridge: DebugBridge = {
   setShowPet: (on: boolean) =>
     ipcRenderer.invoke("settings:show-pet", on) as Promise<DebugStatus>,
   useCharacter: (id: string) => ipcRenderer.invoke("characters:use", id) as Promise<DebugStatus>,
-  importPack: () => ipcRenderer.invoke("debug:import") as Promise<{ ok: boolean; message: string }>,
+  importPack: () => ipcRenderer.invoke("debug:import") as Promise<ImportResult>,
+  importPackFromUrl: (url: string) =>
+    ipcRenderer.invoke("import:url", url) as Promise<ImportResult>,
   checkUpdate: () => ipcRenderer.invoke("update:check") as Promise<DebugStatus>,
   applyUpdate: () => ipcRenderer.invoke("update:apply") as Promise<ApplyResult>,
   openUpdateFolder: () => ipcRenderer.send("update:open-folder"),
+  openExternal: (url: string) => ipcRenderer.send("shell:open-external", url),
   rollbackUpdate: () => ipcRenderer.invoke("update:rollback") as Promise<ApplyResult>,
+  checkCharacterUpdates: () =>
+    ipcRenderer.invoke("characters:check-updates") as Promise<CharacterUpdateStatus>,
+  applyCharacterUpdate: (id: string) =>
+    ipcRenderer.invoke("characters:apply-update", id) as Promise<ImportResult>,
+  rollbackCharacter: (id: string) =>
+    ipcRenderer.invoke("characters:rollback", id) as Promise<ImportResult>,
+  setUpdatePrefs: (patch: {
+    updateCheck?: boolean;
+    updateBehavior?: CharacterUpdateBehavior;
+    updateSourceUrl?: string;
+  }) => ipcRenderer.invoke("settings:update-prefs", patch) as Promise<DebugStatus>,
+  syncConnect: () => ipcRenderer.invoke("sync:connect") as Promise<GitHubSyncStatus>,
+  syncSetToken: (token: string) =>
+    ipcRenderer.invoke("sync:set-token", token) as Promise<GitHubSyncStatus>,
+  syncPoll: () => ipcRenderer.invoke("sync:poll") as Promise<GitHubSyncStatus>,
+  setSyncConfig: (config: GitHubSyncConfig) =>
+    ipcRenderer.invoke("sync:config", config) as Promise<DebugStatus>,
+  syncNow: () => ipcRenderer.invoke("sync:now") as Promise<GitHubSyncStatus>,
+  syncDisconnect: () => ipcRenderer.invoke("sync:disconnect") as Promise<DebugStatus>,
   onToast: (cb) => {
     ipcRenderer.on("panel:toast", (_e, t: { text: string; kind: "ok" | "error" }) => cb(t));
   },

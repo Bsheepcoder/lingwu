@@ -1,0 +1,122 @@
+# 角色包标准 v2（`homeport-pack/2`）
+
+Homeport 认三种清单，优先级从高到低：
+
+1. `homeport-pack/2`（本规范，推荐）
+2. `pet-pack-state/1`（`states.json`，产品包旧格式）
+3. `character-forge/1`（`character.json`，旧格式）
+
+v2 只是在旧结构上增加了**身份与版本**，动作/场景结构与 `pet-pack-state/1` 相同；因此旧的 `states.json` 只要补上 `id`/`version` 就是 v2。
+
+## 最小示例
+
+```jsonc
+{
+  "format": "homeport-pack/2",
+  "id": "dafiyu",
+  "version": "1.2.0",
+  "channel": "stable",
+  "name": "大肥鱼",
+  "description": "一条住在桌面右下角的大肥鱼。",
+  "author": "husile",
+  "license": "CC-BY-NC-4.0",
+  "homepage": "https://example.com/dafiyu",
+  "minApp": "0.2.0",
+  "update": { "url": "https://example.com/dafiyu.update.json" },
+  "states": {
+    "idle": {
+      "label_zh": "待机",
+      "actions": [
+        { "scene": "东张西望", "animation": "idle/a.webm", "loop": true }
+      ]
+    },
+    "working": { "label_zh": "工作", "actions": [] },
+    "resting": { "label_zh": "休息", "actions": [] },
+    "feedback": { "label_zh": "反馈", "actions": [] }
+  },
+  "portrait": "portrait.png"
+}
+```
+
+## 字段
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `format` | 是 | 固定 `homeport-pack/2` |
+| `id` | 是（想要原地更新/同步时） | `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`；安装目录就是它 |
+| `version` | 是（想要自动更新时） | semver，如 `1.2.0` / `1.2.0-beta.1` |
+| `channel` | 否 | `stable` / `beta`（目前只展示，不参与筛选） |
+| `name` | 否 | 显示名，缺省「未命名角色」 |
+| `description` | 否 | 一句话介绍 |
+| `author` / `license` / `homepage` | 否 | 展示与合规用 |
+| `minApp` | 否 | 低于此版本的应用不装（远程更新时校验） |
+| `update.url` | 否 | 远程更新清单地址（HTTPS） |
+| `states` | 是 | 场景 → 动作列表，见下 |
+| `portrait` | 否 | 面板头像；也认根目录的 `portrait.png` / `master.png` |
+
+## 场景与动作
+
+- 四个基础场景：`idle`（等待）、`working`（工作）、`resting`（休息）、`feedback`（反馈）。
+  它们分别映射到状态机的 `idle / work / rest / alert` 组。
+- 缺少基础场景**只警告不拒绝**；相关状态会按回落链播放。
+- 自定义场景 key 原样保留，状态机不会选中它，但场景页会展示。
+- 每个动作：
+  ```jsonc
+  { "scene": "显示名", "animation": "idle/a.webm", "loop": true }
+  ```
+  `animation` 必须是包内相对路径，扩展名仅限
+  `.webm / .mp4 / .png / .jpg / .jpeg / .webp / .svg / .gif`。
+- 同目录/不同目录下的同名文件会被安全重命名，不会互相覆盖。
+- 单个动作找不到或格式不支持会被跳过，不会让整只角色导入失败。
+
+## 旧格式兼容
+
+- `character-forge/1`：`actions[]` + `group_name`；没有 `id/version`，按一次性角色导入（不能原地更新）。
+- `pet-pack-state/1`：`states` 结构；补上 `id/version/format` 即升级为 v2。
+
+## 安装与更新语义
+
+- 有 `id` 的包装到 `characters/<id>/`；同 id 再导入是**原子覆盖更新**，旧版保留一格可回退。
+- 没有 `id` 的包装到随机目录，不参与更新/同步。
+- 导入时会在角色目录留一份 `pack.zip`，供多端同步上传。
+
+## 远程更新清单
+
+`update.url` 指向：
+
+```jsonc
+{
+  "schema": "homeport-update/1",
+  "id": "dafiyu",
+  "version": "1.2.0",
+  "channel": "stable",
+  "minApp": "0.2.0",
+  "releasedAt": "2026-12-11",
+  "notes": ["修好尾巴"],
+  "asset": {
+    "url": "https://example.com/dafiyu-1.2.0.petpkg",
+    "size": 123456,
+    "sha256": "64 位十六进制",
+    "signature": "ed25519:base64（可选）"
+  }
+}
+```
+
+也可以提供一个 registry：
+
+```jsonc
+{
+  "characters": {
+    "dafiyu": "https://example.com/dafiyu.update.json"
+  }
+}
+```
+
+## 校验
+
+```bash
+npm run pack:validate -- path/to/pack.zip
+npm run pack:validate -- path/to/pack.zip --strict --json
+```
+
+校验器只读、不落盘；第三方产线可以直接接它做发布前检查。

@@ -19,7 +19,8 @@
     "audit:ui": "npm run build && node scripts/audit-ui.mjs",
     "update:pack": "npm run build && node scripts/build-update.mjs",
     "dist:win": "npm run build && electron-builder --win --x64",
-    "dist:mac": "npm run build && electron-builder --mac --arm64 --x64"
+    "dist:mac": "npm run build && electron-builder --mac --arm64 --x64",
+    "pack:validate": "npm run build && node scripts/pack-validate.mjs"
   },
   "dependencies": {
     "@desktop-pet/core": "0.1.0",

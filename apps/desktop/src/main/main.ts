@@ -5,24 +5,26 @@
  * 具体逻辑都在 pet-window.ts / state-host.ts / character-store.ts 里。
  */
 
-import { app, BrowserWindow, ipcMain, Menu, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, net, Notification, shell } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 import { UNIFIED_STATES, type UnifiedState } from "@desktop-pet/core";
 
 import {
+  importPack,
   listBuiltin,
   listInstalled,
   loadBuiltinCharacter,
   loadInstalled,
   loadInstalledAt,
-  portraitUrl,
+  rollbackInstalled,
+  toImportResult,
   type ImportedCharacter,
 } from "./character-store";
 import { DevPanel } from "./dev-panel";
 import { PetWindow } from "./pet-window";
-import { SettingsStore, isThemePref } from "./settings";
+import { SettingsStore, isThemePref, isUpdateBehavior } from "./settings";
 import {
   allowMediaRoot,
   defaultCharacterRoot,
@@ -31,7 +33,16 @@ import {
 } from "./media-protocol";
 import { StateHost } from "./state-host";
 import { APP_VERSION, UpdateService } from "./update";
-import type { ApplyResult, CharacterSummary, DebugStatus, PanelView } from "../shared/ipc";
+import { GitHubSyncService } from "./github-sync";
+import { CharacterUpdateService, fetchBytes, type FetchLike, type FetchResponse } from "./remote-update";
+import type {
+  ApplyResult,
+  CharacterSummary,
+  DebugStatus,
+  GitHubSyncConfig,
+  ImportResult,
+  PanelView,
+} from "../shared/ipc";
 
 /**
  * 测试/冒烟用的数据目录覆盖。必须在任何 `app.getPath("userData")` 之前设置——
@@ -153,30 +164,12 @@ function boot(): void {
     const out: CharacterSummary[] = [];
 
     for (const b of await listBuiltin(builtinRoot)) {
-      const dir = b.id.slice("builtin_".length);
-      out.push({
-        id: b.id,
-        name: b.name,
-        groups: b.groups,
-        sceneCount: b.sceneCount,
-        actions: b.actions,
-        builtin: true,
-        active: active?.id === b.id,
-        portrait: portraitUrl(path.join(builtinRoot, dir)),
-      });
+      const { load: _load, ...summary } = b;
+      out.push({ ...summary, active: active?.id === b.id });
     }
 
     for (const i of await listInstalled(charactersRoot)) {
-      out.push({
-        id: i.id,
-        name: i.name,
-        groups: i.groups,
-        sceneCount: i.sceneCount,
-        actions: i.actions,
-        builtin: false,
-        active: active?.id === i.id,
-        portrait: portraitUrl(path.join(charactersRoot, i.id)),
-      });
+      out.push({ ...i, active: active?.id === i.id });
     }
 
     return out;
@@ -189,6 +182,83 @@ function boot(): void {
       return hit ? hit.load() : undefined;
     }
     return loadInstalledAt(charactersRoot, id);
+  };
+
+  /** Electron 的 net.fetch 走系统代理/证书；类型对齐成可注入的 FetchLike。 */
+  const netFetch: FetchLike = (url, init) =>
+    net.fetch(url, init as unknown as RequestInit) as unknown as Promise<FetchResponse>;
+
+  const characterUpdates = new CharacterUpdateService({
+    settings: () => settings.all(),
+    appVersion: APP_VERSION,
+    cacheDir: path.join(userData, "character-updates"),
+    installed: listCharacters,
+    install: (bytes, expectedPackId, targetId) =>
+      importPack(bytes, charactersRoot, { expectedPackId, targetId, source: "remote" }),
+    fetchImpl: netFetch,
+    // 内置公钥留空：当前只强制 sha256；将来加签名时在这里放 PEM
+    trustedKeys: [],
+    notify: (title, body) => {
+      if (Notification.isSupported()) new Notification({ title, body }).show();
+      panel?.toast(`${title}：${body}`);
+    },
+    onChange: () => void panel?.pushStatus(),
+  });
+
+  const sync = new GitHubSyncService({
+    clientId: process.env.HOMEPORT_GITHUB_CLIENT_ID ?? "",
+    fetchImpl: netFetch,
+    stateFile: path.join(userData, "sync-state.json"),
+    tokenFile: path.join(userData, "sync-token.bin"),
+    charactersRoot,
+    getSettings: () => settings.all(),
+    applySettings: (patch) => {
+      if (patch.theme && isThemePref(patch.theme)) settings.setTheme(patch.theme);
+      if (typeof patch.scale === "number") settings.setScale(patch.scale);
+      if (typeof patch.autostart === "boolean") settings.setAutostart(patch.autostart);
+      if (typeof patch.showPet === "boolean") settings.setShowPet(patch.showPet);
+      pet?.send({ type: "set-theme", theme: settings.all().theme });
+      pet?.send({ type: "set-scale", maxEdge: settings.edge() });
+      pet?.setVisible(settings.all().showPet);
+      void panel?.pushStatus();
+    },
+    applyCharacterId: async (id) => {
+      const next = await loadById(id);
+      if (!next) return false;
+      host.setCharacter(next);
+      settings.setCharacterId(next.view.id);
+      await panel?.pushStatus();
+      return true;
+    },
+    setSyncConfig: (config) => settings.setSync(config),
+    listInstalled: () => listInstalled(charactersRoot),
+    importPack: (bytes, opts) => importPack(bytes, charactersRoot, opts),
+    onChange: () => void panel?.pushStatus(),
+  });
+
+  /** 按 URL 导入：先下载，再走同一套校验/落盘。 */
+  const importFromUrl = async (url: string): Promise<ImportResult> => {
+    try {
+      const bytes = await fetchBytes(url, netFetch);
+      const character = await importPack(bytes, charactersRoot);
+      host.setCharacter(character);
+      settings.setCharacterId(character.view.id);
+      pet?.send({ type: "set-playback", playing: true });
+      panel?.invalidateCharacters();
+      await panel?.pushStatus();
+      const version = character.meta.version ? ` ${character.meta.version}` : "";
+      return {
+        ok: true,
+        code: character.updated ? "UPDATED" : "IMPORTED",
+        message: `${character.updated ? "已更新" : "已导入"}：${character.view.name}${version}（${character.view.actions.length} 个动作）`,
+        meta: character.meta,
+        warnings: character.warnings,
+        updated: character.updated,
+        previousVersion: character.previousVersion,
+      };
+    } catch (e) {
+      return toImportResult(e);
+    }
   };
 
   /**
@@ -230,6 +300,8 @@ function boot(): void {
       ...base,
       appVersion: APP_VERSION,
       effectiveVersion: updates.get().current,
+      characterUpdates: characterUpdates.status(),
+      sync: sync.getStatus(),
     };
   };
 
@@ -346,6 +418,9 @@ function boot(): void {
         pet?.send({ type: "set-playback", playing: true });
       },
       listCharacters,
+      characterUpdates: () => characterUpdates.status(),
+      sync: () => sync.getStatus(),
+      importUrl: importFromUrl,
       versionInfo: () => ({
         appVersion: APP_VERSION,
         effectiveVersion: updates.get().current,
@@ -398,6 +473,9 @@ function boot(): void {
 
     host.start();
 
+    await sync.init();
+    if (settings.all().updateCheck) characterUpdates.start();
+
     // 真的没有角色才开面板引导导入（内置角色在，就不弹）。
     // `--panel` 是开发入口：不点托盘也能直接看到面板。
     if (!current || !settings.all().showPet || process.argv.includes("--panel")) {
@@ -405,9 +483,20 @@ function boot(): void {
     }
 
     // 命令行指定的包（win/linux）与 Finder 双击（mac）走同一条导入路径
-    const fromArgv = process.argv.find((a) => /\.(zip|petpkg)$/i.test(a));
+    const fromArgv = process.argv.find(
+      (a) => !/^https?:\/\//i.test(a) && /\.(zip|petpkg)$/i.test(a),
+    );
     await importPaths([...(fromArgv ? [fromArgv] : []), ...pendingOpen]);
     pendingOpen.length = 0;
+
+    // CLI：--import-url <https://...>；适合脚本/CI 直接投递
+    const urlIndex = process.argv.indexOf("--import-url");
+    const urlArg = urlIndex >= 0 ? process.argv[urlIndex + 1] : undefined;
+    if (urlArg && /^https:\/\//i.test(urlArg)) {
+      const r = await importFromUrl(urlArg);
+      panel.open("library");
+      panel.toast(r.message, r.ok ? "ok" : "error");
+    }
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) panel?.open("panel");
@@ -499,6 +588,148 @@ function boot(): void {
     return status();
   });
 
+  ipcMain.handle("settings:update-prefs", async (_e, patch: unknown) => {
+    if (patch && typeof patch === "object") {
+      const p = patch as Record<string, unknown>;
+      settings.setUpdatePrefs({
+        updateCheck: typeof p.updateCheck === "boolean" ? p.updateCheck : undefined,
+        updateBehavior: isUpdateBehavior(p.updateBehavior) ? p.updateBehavior : undefined,
+        updateSourceUrl: typeof p.updateSourceUrl === "string" ? p.updateSourceUrl : undefined,
+      });
+      if (settings.all().updateCheck) characterUpdates.start();
+      else characterUpdates.stop();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("import:url", async (_e, url: unknown): Promise<ImportResult> => {
+    if (typeof url !== "string" || !url.trim()) {
+      return { ok: false, code: "BAD_URL", message: "地址为空", warnings: [] };
+    }
+    const r = await importFromUrl(url.trim());
+    panel?.open("library");
+    panel?.toast(r.message, r.ok ? "ok" : "error");
+    return r;
+  });
+
+  ipcMain.handle("characters:check-updates", async () => {
+    const s = await characterUpdates.check(true);
+    await panel?.pushStatus();
+    return s;
+  });
+
+  ipcMain.handle("characters:apply-update", async (_e, id: unknown): Promise<ImportResult> => {
+    if (typeof id !== "string") {
+      return { ok: false, code: "BAD_ID", message: "角色 id 非法", warnings: [] };
+    }
+    const before = host.getView();
+    const r = await characterUpdates.apply(id);
+    if (r.ok && r.meta) {
+      const target = r.meta.id;
+      const wasCurrent =
+        before?.id === target ||
+        (before?.id?.startsWith("builtin_") && target.startsWith("hot_"));
+      if (wasCurrent) {
+        const next = await loadById(target);
+        if (next) {
+          host.setCharacter(next);
+          settings.setCharacterId(next.view.id);
+        }
+      }
+      panel?.invalidateCharacters();
+    }
+    await panel?.pushStatus();
+    return r;
+  });
+
+  ipcMain.handle("characters:rollback", async (_e, id: unknown): Promise<ImportResult> => {
+    if (typeof id !== "string") {
+      return { ok: false, code: "BAD_ID", message: "角色 id 非法", warnings: [] };
+    }
+    try {
+      const restored = await rollbackInstalled(charactersRoot, id);
+      if (!restored) {
+        return { ok: false, code: "NO_PREVIOUS", message: "没有可回退的上一版", warnings: [] };
+      }
+      if (host.getView()?.id === id) {
+        host.setCharacter(restored);
+        settings.setCharacterId(restored.view.id);
+      }
+      panel?.invalidateCharacters();
+      await panel?.pushStatus();
+      return {
+        ok: true,
+        code: "ROLLED_BACK",
+        message: `已回退到 ${restored.meta.version ?? "上一版"}`,
+        meta: restored.meta,
+        warnings: restored.warnings,
+      };
+    } catch (e) {
+      return toImportResult(e);
+    }
+  });
+
+  // ── GitHub 多端同步 ──────────────────────────────────────
+  const syncConfigOf = (v: unknown): GitHubSyncConfig | undefined => {
+    if (!v || typeof v !== "object") return undefined;
+    const c = v as Record<string, unknown>;
+    if (
+      typeof c.owner !== "string" ||
+      typeof c.repo !== "string" ||
+      typeof c.branch !== "string" ||
+      typeof c.deviceName !== "string"
+    ) {
+      return undefined;
+    }
+    return {
+      enabled: typeof c.enabled === "boolean" ? c.enabled : true,
+      owner: c.owner.trim(),
+      repo: c.repo.trim(),
+      branch: c.branch.trim() || "main",
+      deviceName: c.deviceName.trim().slice(0, 64) || "My Mac",
+    };
+  };
+
+  ipcMain.handle("sync:connect", async () => {
+    const s = await sync.connect();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:poll", async () => {
+    const s = await sync.poll();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:set-token", async (_e, token: unknown) => {
+    const s = typeof token === "string" ? await sync.setToken(token) : sync.getStatus();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:config", async (_e, cfg: unknown) => {
+    const parsed = syncConfigOf(cfg);
+    if (parsed) await sync.configure(parsed);
+    await panel?.pushStatus();
+    return status();
+  });
+  ipcMain.handle("sync:now", async () => {
+    const s = await sync.syncNow();
+    // 同步可能更新了当前角色的包：从磁盘重载一次，避免画面还停在旧资源
+    const current = host.getView();
+    if (current) {
+      const next = await loadById(current.id);
+      if (next) host.setCharacter(next);
+    }
+    panel?.invalidateCharacters();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:disconnect", async () => {
+    await sync.disconnect();
+    await panel?.pushStatus();
+    return status();
+  });
+
   ipcMain.handle("action:play", async (_e, actionId: unknown) => {
     if (typeof actionId === "string") host.playAction(actionId);
     await panel?.pushStatus();
@@ -538,6 +769,10 @@ function boot(): void {
 
   ipcMain.on("update:open-folder", () => {
     void shell.openPath(updates.get().inboxDir);
+  });
+
+  ipcMain.on("shell:open-external", (_e, url: unknown) => {
+    if (typeof url === "string" && /^https:\/\//i.test(url)) void shell.openExternal(url);
   });
 
   /**

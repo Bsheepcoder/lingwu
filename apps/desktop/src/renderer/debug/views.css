@@ -772,3 +772,65 @@
 .log-row[data-fresh="1"] .log-move {
 	color: var(--primary);
 }
+
+/* 设置页变长后必须内滚；窗口尺寸不变 */
+.settings-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding-right: 2px;
+}
+
+.field-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.char-update-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.char-update-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.char-update-copy {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.char-update-name {
+	color: var(--fg);
+	font-size: var(--text-base);
+}
+
+.char-update-note,
+.char-update-phase {
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.sync-device {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.sync-code {
+	padding: 2px 8px;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+	color: var(--fg);
+	font: 600 var(--text-title) / 1 var(--mono);
+	letter-spacing: 2px;
+}

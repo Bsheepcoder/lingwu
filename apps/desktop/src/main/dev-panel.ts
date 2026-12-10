@@ -11,14 +11,21 @@
  */
 
 import { BrowserWindow, dialog } from "electron";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import { capturePngWithTimeout, waitForFlag } from "./boot-wait";
-import { PackError, importPack } from "./character-store";
+import { PackError, importPack, toImportResult } from "./character-store";
 import { wireDevTools } from "./devtools";
 import type { StateHost } from "./state-host";
-import type { CharacterSummary, DebugStatus, PanelView } from "../shared/ipc";
+import type {
+  CharacterSummary,
+  CharacterUpdateStatus,
+  DebugStatus,
+  GitHubSyncStatus,
+  ImportResult,
+  PanelView,
+} from "../shared/ipc";
 
 const WIDTH = 900;
 const HEIGHT = 560;
@@ -40,6 +47,12 @@ export class DevPanel {
       listCharacters: () => Promise<CharacterSummary[]>;
       /** 设置页底部的版本号；热更后要显示实际生效版本。 */
       versionInfo?: () => { appVersion: string; effectiveVersion: string };
+      /** 角色更新状态（服务在 main 里）。 */
+      characterUpdates: () => CharacterUpdateStatus;
+      /** GitHub 同步状态（服务在 main 里）。 */
+      sync: () => GitHubSyncStatus;
+      /** 按 URL 导入（网络实现在 main 里，面板只负责回执）。 */
+      importUrl: (url: string) => Promise<ImportResult>;
     },
   ) {
     this.htmlPath = opts.htmlPath;
@@ -219,7 +232,7 @@ export class DevPanel {
   }
 
   /** 弹出文件选择 → 导入 → 通知主流程。 */
-  async pickAndImport(): Promise<{ ok: boolean; message: string }> {
+  async pickAndImport(): Promise<ImportResult> {
     const picked = await dialog.showOpenDialog({
       title: "选择角色包",
       filters: [{ name: "角色包", extensions: ["zip", "petpkg"] }],
@@ -227,30 +240,45 @@ export class DevPanel {
     });
 
     if (picked.canceled || picked.filePaths.length === 0) {
-      return { ok: false, message: "已取消" };
+      return { ok: false, code: "CANCELED", message: "已取消", warnings: [] };
     }
     const first = picked.filePaths[0];
-    if (!first) return { ok: false, message: "已取消" };
+    if (!first) return { ok: false, code: "CANCELED", message: "已取消", warnings: [] };
     return this.importFromPath(first);
   }
 
-  async importFromPath(file: string): Promise<{ ok: boolean; message: string }> {
+  async importFromPath(file: string): Promise<ImportResult> {
     try {
+      // 先 stat 再读：超大文件不应该先吃满内存
+      const info = await stat(file);
+      if (info.size > 300 * 1024 * 1024) {
+        throw new PackError("角色包超过 300MB，已拒绝", "TOO_LARGE");
+      }
       const bytes = await readFile(file);
       const character = await importPack(new Uint8Array(bytes), this.opts.charactersRoot);
       this.opts.host.setCharacter(character);
       this.invalidateCharacters();
       this.opts.onCharacterImported();
       void this.pushStatus();
+      const version = character.meta.version ? ` ${character.meta.version}` : "";
       return {
         ok: true,
-        message: `已导入：${character.view.name}（${character.view.actions.length} 个动作，组：${character.view.groups.join(" / ")}）`,
+        code: character.updated ? "UPDATED" : "IMPORTED",
+        message: `${character.updated ? "已更新" : "已导入"}：${character.view.name}${version}（${character.view.actions.length} 个动作）`,
+        meta: character.meta,
+        warnings: character.warnings,
+        updated: character.updated,
+        previousVersion: character.previousVersion,
       };
     } catch (e) {
-      const message = e instanceof PackError ? e.message : `导入失败：${String(e)}`;
       void this.pushStatus();
-      return { ok: false, message };
+      return toImportResult(e);
     }
+  }
+
+  /** 按 URL 导入；网络与校验在 main 里，这里只回执。 */
+  importFromUrl(url: string): Promise<ImportResult> {
+    return this.opts.importUrl(url);
   }
 
   /**
@@ -270,6 +298,8 @@ export class DevPanel {
       ...this.opts.host.status(),
       view: this.view,
       characters: this.cache.list,
+      characterUpdates: this.opts.characterUpdates(),
+      sync: this.opts.sync(),
       ...(this.opts.versionInfo?.() ?? {}),
     };
   }

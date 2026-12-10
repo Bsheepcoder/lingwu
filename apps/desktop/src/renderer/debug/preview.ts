@@ -82,6 +82,14 @@ const SUMMARY: CharacterSummary = {
   builtin: true,
   active: true,
   portrait: "assets/dafiyu.png",
+  meta: {
+    id: "builtin_dafiyu",
+    packId: "dafiyu",
+    version: "0.0.0",
+    source: "builtin",
+    legacy: false,
+  },
+  canRollback: false,
 };
 
 const STATE_TO_GROUP: Record<UnifiedState, string> = {
@@ -124,7 +132,15 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
       actionFile: ACTIONS.idle![0]!.name,
       actionId: ACTIONS.idle![0]!.id,
     },
-    settings: { theme, scale: 50, autostart: false, showPet: true },
+    settings: {
+      theme,
+      scale: 50,
+      autostart: false,
+      showPet: true,
+      updateCheck: true,
+      updateBehavior: "download",
+      deviceId: "preview",
+    },
     autostartEffective: false,
     update: {
       phase: "idle",
@@ -150,6 +166,8 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
     characters: [SUMMARY],
     appVersion: "0.1.1",
     effectiveVersion: "0.1.1",
+    characterUpdates: { enabled: true, behavior: "download", lastCheckAt: undefined, entries: [] },
+    sync: { configured: false, connected: false, syncing: false },
   };
 }
 
@@ -273,9 +291,23 @@ export function createPreviewBridge(): PreviewBridge {
       if (hit) toast(`预览模式：继续用「${hit.name}」`);
       return snapshot();
     },
-    async importPack(): Promise<{ ok: boolean; message: string }> {
+    async importPack() {
       await delay(260);
-      return { ok: false, message: "预览模式不支持导入；桌面版里选一个 zip 或 petpkg" };
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式不支持导入；桌面版里选一个 zip 或 petpkg",
+        warnings: [],
+      };
+    },
+    async importPackFromUrl() {
+      await delay(200);
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式不支持网络导入",
+        warnings: [],
+      };
     },
     async checkUpdate(): Promise<DebugStatus> {
       toast("预览模式没有更新通道");
@@ -286,6 +318,76 @@ export function createPreviewBridge(): PreviewBridge {
     },
     openUpdateFolder(): void {
       toast("预览模式：桌面版会打开更新目录");
+    },
+    openExternal(): void {
+      toast("预览模式：不会打开浏览器");
+    },
+    async checkCharacterUpdates() {
+      toast("预览模式没有角色更新通道");
+      return snapshot().characterUpdates;
+    },
+    async applyCharacterUpdate() {
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式没有角色更新通道",
+        warnings: [],
+      };
+    },
+    async rollbackCharacter() {
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式没有可回退的角色",
+        warnings: [],
+      };
+    },
+    async setUpdatePrefs(patch) {
+      status = {
+        ...status,
+        settings: { ...status.settings, ...patch },
+        characterUpdates: {
+          ...status.characterUpdates,
+          enabled: patch.updateCheck ?? status.characterUpdates.enabled,
+          behavior: patch.updateBehavior ?? status.characterUpdates.behavior,
+        },
+      };
+      toast("预览模式：偏好不会写入");
+      emit();
+      return snapshot();
+    },
+    async syncConnect() {
+      toast("预览模式不连接 GitHub");
+      return {
+        configured: false,
+        connected: false,
+        syncing: false,
+        error: "预览模式不连接 GitHub",
+      };
+    },
+    async syncPoll() {
+      return status.sync;
+    },
+    async syncSetToken() {
+      toast("预览模式不连接 GitHub");
+      return {
+        configured: false,
+        connected: false,
+        syncing: false,
+        error: "预览模式不连接 GitHub",
+      };
+    },
+    async setSyncConfig() {
+      toast("预览模式不保存同步配置");
+      return snapshot();
+    },
+    async syncNow() {
+      toast("预览模式不同步");
+      return status.sync;
+    },
+    async syncDisconnect() {
+      toast("预览模式不同步");
+      return snapshot();
     },
     async rollbackUpdate() {
       return {

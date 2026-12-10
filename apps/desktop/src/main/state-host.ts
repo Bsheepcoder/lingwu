@@ -58,7 +58,15 @@ export class StateHost {
       disableDecay: options.disableDecay ?? true,
     });
     this.readSettings =
-      options.settings ?? (() => ({ theme: "auto", scale: 50, autostart: false, showPet: true }));
+      options.settings ??
+      (() => ({
+        theme: "auto",
+        scale: 50,
+        autostart: false,
+        showPet: true,
+        updateCheck: true,
+        updateBehavior: "download" as const,
+      }));
     this.autostartEffective = options.autostartEffective ?? true;
     this.readUpdate = options.update ?? (() => NO_UPDATE);
   }
