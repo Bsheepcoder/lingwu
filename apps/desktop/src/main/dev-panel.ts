@@ -14,6 +14,7 @@ import { BrowserWindow, dialog } from "electron";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { capturePngWithTimeout, waitForFlag } from "./boot-wait";
 import { PackError, importPack } from "./character-store";
 import { wireDevTools } from "./devtools";
 import type { StateHost } from "./state-host";
@@ -127,19 +128,11 @@ export class DevPanel {
    * 等渲染层自己报告启动完成。
    *
    * 不用 `did-fail-load`：语法错、运行时异常、缺资源导致的黑屏都不会触发它。
+   * 每轮探测自己带超时（见 boot-wait.ts）——否则脚本抛错时
+   * `executeJavaScript` 会挂住，这里就永远不会返回 false，回滚也不会发生。
    */
   async waitBooted(expr: string, timeoutMs = 2500): Promise<boolean> {
-    if (!this.win || this.win.isDestroyed()) return true;
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      try {
-        if (await this.win.webContents.executeJavaScript(expr)) return true;
-      } catch {
-        /* 页面还在导航，下一轮再试 */
-      }
-      await new Promise((r) => setTimeout(r, 120));
-    }
-    return false;
+    return waitForFlag(this.win, expr, timeoutMs);
   }
 
   /**
@@ -212,9 +205,8 @@ export class DevPanel {
 
   /** 冒烟用：截当前面板（热更新后能直接看到横幅处于哪个阶段）。 */
   async capturePng(): Promise<Buffer | undefined> {
-    if (!this.win || this.win.isDestroyed()) return undefined;
-    const shot = await this.win.webContents.capturePage();
-    return shot.toPNG();
+    // 渲染层坏掉时 capturePage 会挂住，报告就永远写不出来——带超时。
+    return capturePngWithTimeout(this.win);
   }
 
   close(): void {
