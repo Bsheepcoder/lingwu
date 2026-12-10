@@ -1,0 +1,57 @@
+# AGENTS.md
+
+宠坞 · Homeport — 桌宠表现层（Electron + 纯 TS core 的 monorepo）。深度约定见 `CONTRIBUTING.md`，产品/架构见 `README.md` 与 `docs/`。本文件只记容易踩错、且不读多个文件就看不出来的事。
+
+## 验证（没有 linter/formatter）
+
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`。
+- 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
+- 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
+
+## 构建顺序与产物（最容易错）
+
+- 必须**先构建 `@desktop-pet/core`**，desktop 才能 typecheck/test：core 的 `types` 指向 `dist/index.d.ts`，而 `dist/` 被 gitignore。干净工作树单独跑 `npm run typecheck` 会 TS2307。
+  - `npm run build` / `npm run dev` / `npm test` 会自动先建 core；`npm ci` 靠 core 的 `prepare` 钩子建。唯独裸跑 `npm run typecheck` 不会建，先 `npm run build -w @desktop-pet/core`。
+- 单测 import 的是 `../dist/main/*.js`，不是源码 `.ts`。要跑单个文件先构建目标包：
+  `npm run build -w @desktop-pet/desktop` 然后 `node --test apps/desktop/test/update.test.mjs`
+- 渲染层 `src/renderer/**/*.js`（`pet.js`、`debug.js`）是 esbuild 产物、gitignore。**只改 `.ts`**，由 `scripts/build-renderer.mjs` 现打（IIFE，因为 `file://` 下 `type=module` 被 CORS 挡）。提交里不应出现这两个 `.js`。
+- 打包产物在 `apps/desktop/release/`（相对 app 目录，不是仓库根），gitignore。
+
+## 热更新的隐藏陷阱（真踩过）
+
+- 开发态渲染层根由 `updates.rendererRoot()` 决定：**只要 `userData/update/applied/` 里 4 个文件齐全，就优先用它，源码目录被无视**。陈旧 applied 会让"最新源码"跑成旧界面，且版本号没变时不会自动更新。
+- 排障：删 `~/Library/Application Support/@desktop-pet/desktop/update/applied/` 与 `state.json` 即回落到源码渲染层（别动 `settings.json`，那是用户主题/比例/坐标）。
+- 隔离验证用 `PET_USER_DATA=/tmp/xxx npm run dev`，不污染真实 userData。
+
+## 版本号有两个来源，改版必须同步
+
+- `apps/desktop/package.json` 的 `version` 与 `apps/desktop/src/main/update.ts` 的 `APP_VERSION` 常量。
+- 发布 tag `v*` 时 `release.yml` 强制 `package.json.version === tag`；不一致直接失败。
+- `npm run update:pack -- --version x.y.z` 若与 `package.json` 相同会警告"判定为无更新"——升一版再出包。
+
+## 命令要点（根脚本已带 `--` 转发到 workspace）
+
+- `npm run dev` 构建并启动；加 `-- --panel` 直接开面板（否则右键宠物 → 打开面板）。
+- `npm run smoke -- <角色包.zip>` 需要参数；`npm run update:pack -- --version x.y.z [--notes file]`。
+- `npm run audit:ui -- --strict` / `--banner`。
+- **Apple Silicon 交叉打 Windows 包会失败**（electron-builder 自带 wine 只有 x86，`bad CPU type`）。Windows 包在 windows runner 上打，见 `.github/workflows/release.yml`。
+
+## 架构与分层约束
+
+- `packages/core/`：纯 TS、**零运行时依赖**，状态机/映射/场景。时钟由调用方注入，故可脱离 Electron 单测。
+- `apps/desktop/src/main/`：窗口、媒体协议 `pet-media://`、状态宿主 `state-host.ts`（唯一写入点）、热更新 `update.ts`。
+- 状态权属在主进程；渲染层只画收到的指令，不持有"当前状态"。
+- 动作组是**数据不是类型**：新增素材改 `states.json`/`character.json`，不改代码。
+- 平台相关的窗口/透明/穿透/拖动逻辑集中在 `src/main/pet-window.ts`，别把新的 `process.platform` 分支散到别的模块。
+- 禁用 `setIgnoreMouseEvents(true, { forward: true })`；切动作必须用双 `<video>` 交叉淡化（单 video 换 `src` 会黑一帧）。
+
+## 素材与许可
+
+- 代码 Apache-2.0，文档 CC BY 4.0，**内置角色「大肥鱼」是 CC BY-NC 4.0（禁商用）**。
+- 提交角色素材必须自带 `LICENSE-ZH.txt`/`LICENSE-EN.txt` 声明，来路不明的素材不合并。
+- 换行由 `.gitattributes` 全仓固定 LF（含 Windows 检出），别引入 CRLF 制造假 diff。
+
+## 环境
+
+- Node ≥ 20（CI 用 22），Electron 固定 `34.5.8`。
+- `.npmrc` 被 gitignore（本机镜像源选择），仓库只提交 `npmrc.example`；锁文件指向官方 registry。
