@@ -88,7 +88,12 @@ npm run audit:ui -- --banner  # 额外把更新横幅撑出来，量它带来的
 # → apps/desktop/.ui-audit/{panel,library,plugins,scenes,settings,debug}.png + report.json
 ```
 
-样式债扫五条：`:root` 以外的颜色字面量、非档位的圆角与字号、手写滚动条、`transition: all`。当前为 **0**。
+样式债扫六项：`:root` 以外的颜色字面量、非档位的圆角与字号、手写滚动条、`transition: all`。当前为 **0**。
+
+样式按层拆在 `apps/desktop/src/renderer/debug/`，加载顺序固定为
+`tokens.css`（令牌）→ `base.css`（骨架与图标）→ `chrome.css`（窗口 chrome）→
+`stage.css`（左栏舞台）→ `components.css`（通用组件）→ `views.css`（各视图）。
+新增样式按层归位，视图样式不要反向覆盖组件。
 
 打包与发布（两个平台分开打，产物由 CI 挂到同一个 Release）：
 

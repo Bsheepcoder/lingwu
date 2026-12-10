@@ -140,7 +140,11 @@ function characterEntry(summary: CharacterSummary, ctx: ViewContext): HTMLButton
   return row;
 }
 
-function sceneCard(scene: SceneView, activeId: string | undefined): HTMLElement {
+function sceneCard(
+  scene: SceneView,
+  activeId: string | undefined,
+  onPlay: (actionId: string) => void,
+): HTMLElement {
   const el = h("section", { class: `scene-card${scene.required ? "" : " custom"}` });
   const head = h("header", { class: "scene-head" });
   head.append(h("h2", { class: "scene-title", text: scene.label }));
@@ -163,10 +167,18 @@ function sceneCard(scene: SceneView, activeId: string | undefined): HTMLElement 
 
   const list = h("div", { class: "scene-actions" });
   for (const action of scene.actions) {
-    const row = h("div", { class: "scene-action" });
+    const playing = activeId === action.id;
+    const row = h("button", {
+      class: `scene-action${playing ? " active" : ""}`,
+      type: "button",
+      ariaLabel: `试播「${action.name}」`,
+      title: "点击试播，面板与桌面角色一起切换",
+    });
+    row.addEventListener("click", () => onPlay(action.id));
+    row.append(icon("play", 12));
     const name = h("span", { class: "scene-action-name", text: action.name });
     row.append(name);
-    if (activeId === action.id) {
+    if (playing) {
       const live = h("span", { class: "scene-live" });
       live.append(dot("live"));
       live.append(h("span", { text: "正在播" }));
@@ -195,48 +207,6 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   hero.append(h("p", { id: "p-meta", class: "hero-meta", text: "内测版" }));
   hero.append(h("p", { id: "p-desc", class: "hero-desc", text: "" }));
   body.append(hero);
-
-  let last: DebugStatus | undefined;
-  const scale = slider({
-    id: "p-scale",
-    label: "角色比例",
-    value: 50,
-    // 拖动时实时缩放（看得到才叫“调”）；松手再确认一次，
-    // 保证快速拖拽期间丢掉的中间值不会让富物停在半途
-    onInput: (value) => void ctx.bridge.setScale(value),
-    onCommit: (value) => void ctx.bridge.setScale(value),
-  });
-  const scaleControl = h("div", { class: "range-control" });
-  scaleControl.append(h("span", { class: "range-end", text: "小" }), scale.el, h("span", { class: "range-end", text: "大" }));
-
-  let autostart!: { el: HTMLButtonElement; set: (on: boolean) => void };
-  autostart = toggle({
-    id: "p-autostart",
-    label: "开机自启",
-    onChange: (on) => {
-      if (!last?.autostartEffective) {
-        autostart.set(!on);
-        ctx.toast("安装版才能设置开机自启", "error");
-        return;
-      }
-      void ctx.bridge.setAutostart(on);
-    },
-  });
-  const autostartSub = h("p", { id: "p-autostart-sub", class: "setting-sub", text: "安装版可用" });
-  const autostartControl = h("div", { class: "setting-control" }, autostart.el);
-  const autostartRow = settingRow({
-    title: "开机自启",
-    control: autostartControl,
-  });
-  autostartRow.querySelector(".setting-copy")!.append(autostartSub);
-
-  const settings = card(
-    "settings-card",
-    settingRow({ title: "比例", sub: "默认是它原来的大小", control: scaleControl }),
-    divider(),
-    autostartRow,
-  );
-  body.append(settings);
 
   const now = h("section", { class: "now-strip" });
   const nowLive = dot("live");
@@ -285,7 +255,6 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   return {
     el,
     update(status: DebugStatus) {
-      last = status;
       const label = STATE_LABEL[status.state];
       statusDot.classList.toggle("live", status.state !== "offline");
       $text("p-state", label.name);
@@ -308,10 +277,6 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       );
       $text("p-now", character ? status.actionFile ?? "—" : "—");
       $text("p-now-group", status.group ? groupLabel(status.group) : "");
-
-      scale.set(status.settings.scale);
-      autostart.set(status.settings.autostart);
-      autostartSub.textContent = status.autostartEffective ? "开机后自己出现" : "安装版可用";
 
       library.setNote(`${status.characters.length} 个角色`);
       scenes.setNote(character ? `${character.scenes.length} 个场景` : "先导入角色");
@@ -398,7 +363,9 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
       }
       header.setNote(`${character.scenes.length} 个场景 · ${character.actions.length} 段动作`);
       list.textContent = "";
-      for (const scene of character.scenes) list.append(sceneCard(scene, status.actionId));
+      for (const scene of character.scenes) {
+        list.append(sceneCard(scene, status.actionId, (id) => void ctx.bridge.playAction(id)));
+      }
     },
   };
 }
@@ -507,11 +474,26 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const autostartRow = settingRow({ title: "开机自启", control: autostart.el });
   autostartRow.querySelector(".setting-copy")!.append(autostartSub);
 
+  const showPet = toggle({
+    id: "s-show-pet",
+    label: "在桌面显示",
+    onChange: (on) => void ctx.bridge.setShowPet(on),
+  });
+  const showPetSub = h("p", {
+    id: "s-show-pet-sub",
+    class: "setting-sub",
+    text: "关闭后桌面上不显示，面板里照常播放",
+  });
+  const showPetRow = settingRow({ title: "在桌面显示", control: showPet.el });
+  showPetRow.querySelector(".setting-copy")!.append(showPetSub);
+
   const appearance = card(
     "settings-group",
     themeRow,
     divider(),
     settingRow({ title: "比例", sub: "默认是它原来的大小", control: scaleControl }),
+    divider(),
+    showPetRow,
     divider(),
     autostartRow,
   );
@@ -571,6 +553,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       last = status;
       theme.set(status.settings.theme);
       scale.set(status.settings.scale);
+      showPet.set(status.settings.showPet);
       autostart.set(status.settings.autostart);
       autostartSub.textContent = status.autostartEffective ? "开机后自己出现" : "安装版可用";
 

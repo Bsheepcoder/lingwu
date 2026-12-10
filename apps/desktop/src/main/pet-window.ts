@@ -17,6 +17,8 @@ const POLL_NEAR_MS = 50;
 const POLL_FAR_MS = 100;
 /** 距窗口多少 DIP 内算"近"。 */
 const NEAR_RADIUS = 240;
+/** 角色四周的透明留白（悬停菜单用），必须与 pet.css 的 --ring-pad 一致。 */
+const RING_PAD = 52;
 
 export class PetWindow {
   readonly win: BrowserWindow;
@@ -98,6 +100,7 @@ export class PetWindow {
     await this.win.loadFile(pageFile);
     // 页面已 load 完就是可以显示了——不要等那一个可能永远不来的事件，
     // 否则桌面上的结果是：进程在跑、窗口存在、但 invisble。
+    this.ready = true;
     this.show();
   }
 
@@ -117,12 +120,41 @@ export class PetWindow {
   }
 
   private shown = false;
+  private ready = false;
+  /** 用户设置里的“在桌面显示角色”。隐藏时只停窗口，不销毁。 */
+  private visible = true;
 
   private show(): void {
-    if (this.shown || this.win.isDestroyed()) return;
+    if (!this.ready || !this.visible || this.shown || this.win.isDestroyed()) return;
     this.shown = true;
+    // 隐藏期间命中框可能已经变了；先按穿透显示，再由 syncPassthrough 校正，
+    // 避免重新出现时整块透明窗把鼠标吃掉。
+    this.inside = false;
+    this.win.setIgnoreMouseEvents(true);
     this.win.showInactive(); // 不抢焦点
+    // 窗口隐藏期间首次 play() 可能被自动播放策略拒绝，画面会停在第一帧。
+    // 每次真正显示时补一条播放指令，桌宠才会继续动。
+    this.send({ type: "set-playback", playing: true });
+    this.send({ type: "set-ring", open: false });
     this.startPolling();
+    this.syncPassthrough();
+  }
+
+  /** 显示/隐藏桌面上的角色。隐藏不销毁窗口，动作与状态都还在。 */
+  setVisible(visible: boolean): void {
+    if (this.win.isDestroyed()) return;
+    this.visible = visible;
+    if (!visible) {
+      this.shown = false;
+      this.dragOffset = undefined;
+      this.stopPolling();
+      // 隐藏期间不空转解码，也避免下次出现时菜单还停在上次的状态。
+      this.send({ type: "set-playback", playing: false });
+      this.send({ type: "set-ring", open: false });
+      this.win.hide();
+      return;
+    }
+    this.show();
   }
 
   send(cmd: PetCommand): void {
@@ -138,7 +170,16 @@ export class PetWindow {
     const h = Math.max(64, Math.round(size.height));
     const b = this.win.getBounds();
     if (b.width === w && b.height === h) return;
-    this.win.setBounds({ x: b.x, y: b.y, width: w, height: h });
+    // 以中心为锚点缩放：角色不会因为窗口变大而整体往右下角跳。
+    const next = this.clampToWorkArea(
+      {
+        x: b.x - Math.round((w - b.width) / 2),
+        y: b.y - Math.round((h - b.height) / 2),
+      },
+      w,
+      h,
+    );
+    this.win.setBounds({ ...next, width: w, height: h });
   }
 
   /** 恢复到上次记住的位置（已夹进 workArea，屏幕拔了也不会飞出去）。 */
@@ -210,6 +251,8 @@ export class PetWindow {
     // 绝对不要用 { forward: true }：它会把 mousemove 送进透明区，
     // 把下层的鼠标样式抢成 cursor-move / cursor-pointer。
     this.win.setIgnoreMouseEvents(!inside);
+    // 渲染层自己看不到“系统什么时候把鼠标移出窗口”，由主进程告诉它。
+    this.win.webContents.send("pet:command", { type: "set-hover", inside });
   }
 
   // ── 拖动 ────────────────────────────────────────────────
@@ -243,10 +286,12 @@ export class PetWindow {
     height: number,
   ): { x: number; y: number } {
     const area = screen.getDisplayMatching({ ...pos, width, height }).workArea;
-    const minX = area.x - Math.round(width * 0.5);
-    const maxX = area.x + area.width - Math.round(width * 0.5);
-    const minY = area.y;
-    const maxY = area.y + area.height - Math.round(height * 0.5);
+    // 允许透明留白出屏，但角色本体必须完整留在工作区内——
+    // 否则贴边缩放后，脚会被任务栏/屏幕边缘切掉。
+    const minX = area.x - RING_PAD;
+    const maxX = area.x + area.width - width + RING_PAD;
+    const minY = area.y - RING_PAD;
+    const maxY = area.y + area.height - height + RING_PAD;
     return {
       x: Math.min(Math.max(pos.x, minX), maxX),
       y: Math.min(Math.max(pos.y, minY), maxY),

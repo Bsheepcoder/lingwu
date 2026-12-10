@@ -7,7 +7,7 @@
  *  3. 提供 toast / 导入 / 更新这三个跨视图动作。
  */
 
-import type { DebugStatus, PanelView, ThemePref } from "../../shared/ipc";
+import type { ActionView, DebugStatus, PanelView, ThemePref } from "../../shared/ipc";
 import { getDebugBridge } from "./preview";
 import {
   createDebugView,
@@ -24,6 +24,7 @@ import {
 const { bridge, preview } = getDebugBridge();
 
 const stageImage = must<HTMLImageElement>("portrait");
+const stageVideo = must<HTMLVideoElement>("stage-video");
 const stageEmpty = must("stage-empty");
 const stageName = must("stage-name");
 const stageMeta = must("stage-meta");
@@ -39,6 +40,8 @@ let shown: PanelView | "empty" | undefined;
 let toastTimer: number | undefined;
 let previousUpdatePhase: DebugStatus["update"]["phase"] | undefined;
 let suppressUpdateToast = false;
+/** 哪一段视频加载失败过；失败时退回静态母图，不让舞台空掉。 */
+let videoFailedFor: string | undefined;
 
 const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
 
@@ -175,19 +178,60 @@ function show(next: PanelView | "empty"): void {
   emptyView.el.hidden = next !== "empty";
 }
 
+function actionFor(character: NonNullable<DebugStatus["character"]>): ActionView | undefined {
+  if (character.actionId) {
+    const hit = character.actions.find((a) => a.id === character.actionId);
+    if (hit) return hit;
+  }
+  if (character.actionFile) {
+    const hit = character.actions.find((a) => a.name === character.actionFile);
+    if (hit) return hit;
+  }
+  return character.actions.find((a) => a.group === "idle") ?? character.actions[0];
+}
+
 function renderStage(status: DebugStatus): void {
   const character = status.character;
-  if (character?.portrait) {
-    if (stageImage.getAttribute("src") !== character.portrait) stageImage.src = character.portrait;
-    stageImage.hidden = false;
-    stageImage.alt = character.name;
-    stageEmpty.hidden = true;
-  } else {
+  if (!character) {
+    stageVideo.pause();
+    stageVideo.hidden = true;
     stageImage.hidden = true;
     stageEmpty.hidden = false;
+    stageName.textContent = "没有角色";
+    stageMeta.textContent = "等待一个角色包";
+    return;
   }
-  stageName.textContent = character?.name ?? "没有角色";
-  stageMeta.textContent = character ? "桌面常驻 · 右下角" : "等待一个角色包";
+
+  stageEmpty.hidden = true;
+  stageName.textContent = character.name;
+  stageImage.alt = character.name;
+  stageMeta.textContent = status.settings.showPet ? "桌面常驻 · 右下角" : "桌面已隐藏 · 只在面板里";
+
+  const action = actionFor(character);
+  const videoUrl = action?.url ?? "";
+  const canPlay = videoUrl.length > 0 && videoFailedFor !== videoUrl;
+
+  if (canPlay) {
+    if (stageVideo.getAttribute("src") !== videoUrl) {
+      // 先换 poster 再换 src：新视频首帧到达前不会闪一块黑。
+      stageVideo.poster = character.portrait ?? "";
+      stageVideo.src = videoUrl;
+      stageVideo.loop = action?.loop ?? true;
+    }
+    stageVideo.hidden = false;
+    stageImage.hidden = true;
+    if (stageVideo.paused) void stageVideo.play().catch(() => undefined);
+    return;
+  }
+
+  stageVideo.pause();
+  stageVideo.hidden = true;
+  stageImage.hidden = false;
+  if (character.portrait) {
+    if (stageImage.getAttribute("src") !== character.portrait) stageImage.src = character.portrait;
+  } else {
+    stageImage.removeAttribute("src");
+  }
 }
 
 function renderUpdate(status: DebugStatus): void {
@@ -270,12 +314,25 @@ function render(status: DebugStatus): void {
 }
 
 function wire(): void {
+  must<HTMLButtonElement>("win-minimize").addEventListener("click", () => bridge.minimizePanel());
   must<HTMLButtonElement>("win-close").addEventListener("click", () => bridge.closePanel());
   previewChip.hidden = !preview;
   if (preview) {
     previewChip.textContent = "浏览器预览 · 交互为模拟";
     document.documentElement.dataset.preview = "1";
   }
+  stageVideo.addEventListener("error", () => {
+    const failed = stageVideo.getAttribute("src") ?? "";
+    if (!failed) return;
+    videoFailedFor = failed;
+    stageVideo.pause();
+    stageVideo.hidden = true;
+    const character = latest?.character;
+    if (character?.portrait && stageImage.getAttribute("src") !== character.portrait) {
+      stageImage.src = character.portrait;
+    }
+    stageImage.hidden = false;
+  });
 }
 
 async function boot(): Promise<void> {

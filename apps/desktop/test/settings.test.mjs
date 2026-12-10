@@ -25,7 +25,7 @@ test("没有文件时用默认值：跟随系统、中点、不自启", async ()
   await withTmp(async (dir) => {
     const s = new SettingsStore(path.join(dir, "settings.json"));
     const all = await s.load();
-    assert.deepEqual(all, { theme: "auto", scale: SCALE_DEFAULT, autostart: false });
+    assert.deepEqual(all, { theme: "auto", scale: SCALE_DEFAULT, autostart: false, showPet: true });
     assert.equal(s.edge(), BASE_EDGE);
   });
 });
@@ -39,6 +39,7 @@ test("文件坏了也不抛，回落默认值", async () => {
     assert.equal(all.theme, "auto");
     assert.equal(all.scale, SCALE_DEFAULT);
     assert.equal(all.autostart, false);
+    assert.equal(all.showPet, true);
   });
 });
 
@@ -47,7 +48,13 @@ test("不认识的值被忽略，不会把宠物缩成 0", async () => {
     const file = path.join(dir, "settings.json");
     await writeFile(
       file,
-      JSON.stringify({ theme: "sepia", scale: 900, autostart: "yes", position: { x: "a" } }),
+      JSON.stringify({
+        theme: "sepia",
+        scale: 900,
+        autostart: "yes",
+        showPet: "no",
+        position: { x: "a" },
+      }),
       "utf8",
     );
     const s = new SettingsStore(file);
@@ -55,6 +62,7 @@ test("不认识的值被忽略，不会把宠物缩成 0", async () => {
     assert.equal(all.theme, "auto");
     assert.equal(all.scale, SCALE_DEFAULT);
     assert.equal(all.autostart, false);
+    assert.equal(all.showPet, true);
     assert.equal(all.position, undefined);
   });
 });
@@ -67,6 +75,7 @@ test("改完能落盘并再读回（含位置与在用角色）", async () => {
     s.setTheme("light");
     s.setScale(100);
     s.setAutostart(true);
+    s.setShowPet(false);
     s.setPosition({ x: 120, y: 340 });
     s.setCharacterId("builtin_dafiyu");
     await s.flush();
@@ -75,12 +84,14 @@ test("改完能落盘并再读回（含位置与在用角色）", async () => {
     assert.equal(raw.theme, "light");
     assert.equal(raw.scale, 100);
     assert.equal(raw.autostart, true);
+    assert.equal(raw.showPet, false);
     assert.deepEqual(raw.position, { x: 120, y: 340 });
     assert.equal(raw.characterId, "builtin_dafiyu");
 
     const again = new SettingsStore(file);
     const all = await again.load();
     assert.equal(all.theme, "light");
+    assert.equal(all.showPet, false);
     assert.equal(again.edge(), 480);
   });
 });

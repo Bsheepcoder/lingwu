@@ -69,11 +69,13 @@ export type IconName =
   | "plus"
   | "x"
   | "download"
-  | "chevron-down";
+  | "chevron-down"
+  | "play";
 
 export function icon(name: IconName, size: 12 | 14 | 16 | 24 | 28 = 16): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", `i i-${size}`);
+  svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   const use = document.createElementNS(SVG_NS, "use");
   use.setAttribute("href", `#i-${name}`);

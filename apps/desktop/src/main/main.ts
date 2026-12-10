@@ -322,6 +322,8 @@ function boot(): void {
     await updates.check();
 
     pet = new PetWindow(path.join(preloadDir, "pet.js"));
+    // 先按上次设置决定是否显示，再 load；否则隐藏状态会先闪一下。
+    pet.setVisible(settings.all().showPet);
 
     // 渲染层根：热更新过就用 userData 里那份，否则用安装目录
     const rendererRoot = await updates.rendererRoot(path.join(appRoot, "src", "renderer"));
@@ -395,8 +397,11 @@ function boot(): void {
 
     host.start();
 
-    // 真的没有角色才开面板引导导入（内置角色在，就不弹）
-    if (!current) panel.open("panel");
+    // 真的没有角色才开面板引导导入（内置角色在，就不弹）。
+    // `--panel` 是开发入口：不点托盘也能直接看到面板。
+    if (!current || !settings.all().showPet || process.argv.includes("--panel")) {
+      panel.open("panel");
+    }
 
     // 命令行指定的包（win/linux）与 Finder 双击（mac）走同一条导入路径
     const fromArgv = process.argv.find((a) => /\.(zip|petpkg)$/i.test(a));
@@ -480,6 +485,21 @@ function boot(): void {
     return status();
   });
 
+  ipcMain.handle("settings:show-pet", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setShowPet(on);
+      pet?.setVisible(on);
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("action:play", async (_e, actionId: unknown) => {
+    if (typeof actionId === "string") host.playAction(actionId);
+    await panel?.pushStatus();
+    return status();
+  });
+
   ipcMain.handle("characters:use", async (_e, id: unknown) => {
     if (typeof id === "string") {
       const loaded = await loadById(id);
@@ -543,6 +563,7 @@ function boot(): void {
     };
   });
 
+  ipcMain.on("panel:minimize", () => panel?.minimize());
   ipcMain.on("panel:close", () => panel?.close());
 
   ipcMain.on("app:quit", () => {
@@ -573,6 +594,10 @@ function boot(): void {
       { label: "打开面板…", click: () => panel?.open("panel") },
       { label: "角色库…", click: () => panel?.open("library") },
       {
+        label: "隐藏桌宠",
+        click: () => hidePet(true),
+      },
+      {
         label: "导入角色包…",
         click: () => {
           void (async () => {
@@ -593,6 +618,20 @@ function boot(): void {
   });
 
   ipcMain.on("pet:open-debug", () => panel?.open("debug"));
+
+  ipcMain.on("pet:open-panel", (_e, view: unknown) => {
+    if (isPanelView(view)) panel?.open(view);
+  });
+
+  ipcMain.on("pet:hide", () => hidePet(false));
+
+  function hidePet(openSettings: boolean): void {
+    settings.setShowPet(false);
+    pet?.setVisible(false);
+    if (openSettings) panel?.open("settings");
+    panel?.toast("桌宠已隐藏，可在「设置 → 在桌面显示」重新打开");
+    void panel?.pushStatus();
+  }
 
   ipcMain.handle("pet:character", () => host.getView());
 

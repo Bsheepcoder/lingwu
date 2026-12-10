@@ -19,6 +19,12 @@ const videos: [HTMLVideoElement, HTMLVideoElement] = [
   document.getElementById("a") as HTMLVideoElement,
   document.getElementById("b") as HTMLVideoElement,
 ];
+const ring = document.getElementById("pet-ring") as HTMLDivElement;
+const ringButtons = [...ring.querySelectorAll<HTMLButtonElement>(".ring-btn")];
+
+/** 角色四周留给悬停菜单的透明边距；必须与 pet.css 的 --ring-pad 一致。 */
+const RING_PAD = 52;
+const RING_BTN = 34;
 
 let active = 0;
 let actions: ActionView[] = [];
@@ -30,6 +36,10 @@ let userHoldUntil = 0;
 /** 拖动期间到达的最新动作，等 hold 结束后补播，不能直接丢。 */
 let pendingAction: ActionView | undefined;
 let pendingTimer: number | undefined;
+let ringOpen = false;
+let ringOpenTimer: number | undefined;
+/** 按下/拖动期间不弹菜单，避免手势打架。 */
+let interacting = false;
 const USER_HOLD_MS = 1000;
 /** 超过这个位移才算拖。小于它的抖动是“点了一下”。 */
 const DRAG_THRESHOLD = 4;
@@ -40,6 +50,7 @@ const spare = (): HTMLVideoElement => videos[1 - active]!;
 async function boot(): Promise<void> {
   // 先装监听再拉首次数据：角色可能在页面加载后才导入，那时靠 push 到达
   bridge.onCommand((cmd) => handle(cmd));
+  wireRing();
   wireInteractions();
 
   const character = await bridge.getCharacter();
@@ -48,6 +59,7 @@ async function boot(): Promise<void> {
 
 /** 接管一个角色：清空在播内容，重新从 idle 开始。 */
 function adoptCharacter(character: CharacterView): void {
+  closeRing();
   actions = character.actions;
   pendingAction = undefined;
   if (pendingTimer !== undefined) window.clearTimeout(pendingTimer);
@@ -96,12 +108,27 @@ function handle(cmd: PetCommand): void {
     maxEdge = Math.max(64, Math.round(cmd.maxEdge));
     // 立刻按新尺寸重报，主进程会马上改窗口大小
     const v = current();
-    if (v.src) reportGeometry(v);
+    if (v.src) {
+      if (ringOpen) layoutRing(v);
+      reportGeometry(v);
+    }
+    return;
+  }
+  if (cmd.type === "set-ring") {
+    if (!cmd.open) closeRing();
+    return;
+  }
+  if (cmd.type === "set-hover") {
+    if (cmd.inside) scheduleRingOpen();
+    else closeRing();
     return;
   }
   if (cmd.type === "set-playback") {
     if (cmd.playing) void current().play().catch(() => {});
-    else current().pause();
+    else {
+      closeRing();
+      current().pause();
+    }
     return;
   }
   if (cmd.type === "set-debug-frame") {
@@ -171,8 +198,38 @@ function schedulePending(): void {
 
 function reportGeometry(v: HTMLVideoElement): void {
   const size = computeDisplaySize(v);
-  bridge.reportContentSize(size);
-  bridge.reportVideoHitbox(computeHitbox(v, size));
+  bridge.reportContentSize({
+    width: size.width + RING_PAD * 2,
+    height: size.height + RING_PAD * 2,
+  });
+  bridge.reportVideoHitbox(hitboxWithRing(v, size));
+}
+
+/** 菜单展开时把按钮也算进命中框，否则鼠标移出角色就点不到按钮。 */
+function hitboxWithRing(
+  v: HTMLVideoElement,
+  size: { width: number; height: number },
+): Rect {
+  const base = computeHitbox(v, size);
+  if (!ringOpen) return base;
+
+  let left = base.x;
+  let top = base.y;
+  let right = base.x + base.width;
+  let bottom = base.y + base.height;
+  for (const button of ringButtons) {
+    const rect = button.getBoundingClientRect();
+    left = Math.min(left, rect.left);
+    top = Math.min(top, rect.top);
+    right = Math.max(right, rect.right);
+    bottom = Math.max(bottom, rect.bottom);
+  }
+  return {
+    x: Math.round(left),
+    y: Math.round(top),
+    width: Math.round(right - left),
+    height: Math.round(bottom - top),
+  };
 }
 
 /** 按最长边缩放到窗口内，保持比例（不裁切）。 */
@@ -215,6 +272,101 @@ function computeHitbox(v: HTMLVideoElement, size: { width: number; height: numbe
   };
 }
 
+// ── 悬停菜单 ──────────────────────────────────────────────
+
+function pointIn(x: number, y: number, rect: DOMRect): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+const clamp = (value: number, min: number, max: number): number =>
+  Math.min(Math.max(value, min), max);
+
+/**
+ * 菜单开在空间更大的一侧。桌宠常驻右下角，默认会落到左边；
+ * 拖到屏幕左缘时再翻到右边。
+ */
+function ringSide(): 1 | -1 {
+  const spaceRight = window.screen.availWidth - (window.screenX + window.innerWidth);
+  const spaceLeft = window.screenX;
+  return spaceRight >= 80 || spaceRight >= spaceLeft ? 1 : -1;
+}
+
+/** 四个按钮沿角色外圈排成一段弧，位置随角色尺寸变化。 */
+function layoutRing(v: HTMLVideoElement): void {
+  const rect = v.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const radius = Math.min(rect.width, rect.height) / 2 + 28;
+  const side = ringSide();
+  const angles = [62, 24, -24, -62];
+
+  ringButtons.forEach((button, index) => {
+    const angle = ((angles[index] ?? 0) * Math.PI) / 180;
+    const x = cx + side * Math.cos(angle) * radius;
+    const y = cy - Math.sin(angle) * radius;
+    button.style.left = `${Math.round(
+      clamp(x - RING_BTN / 2, 2, window.innerWidth - RING_BTN - 2),
+    )}px`;
+    button.style.top = `${Math.round(
+      clamp(y - RING_BTN / 2, 2, window.innerHeight - RING_BTN - 2),
+    )}px`;
+  });
+}
+
+function openRing(): void {
+  if (ringOpen || interacting || Date.now() < userHoldUntil) return;
+  const v = current();
+  if (!v.src || !v.classList.contains("visible")) return;
+
+  layoutRing(v);
+  ringOpen = true;
+  ring.dataset.open = "1";
+  ring.setAttribute("aria-hidden", "false");
+  reportGeometry(v);
+}
+
+function closeRing(): void {
+  if (ringOpenTimer !== undefined) {
+    window.clearTimeout(ringOpenTimer);
+    ringOpenTimer = undefined;
+  }
+  if (!ringOpen) return;
+
+  ringOpen = false;
+  ring.dataset.open = "0";
+  ring.setAttribute("aria-hidden", "true");
+  const v = current();
+  if (v.src) reportGeometry(v);
+}
+
+function scheduleRingOpen(): void {
+  if (ringOpen || ringOpenTimer !== undefined || interacting) return;
+  // 180ms 的悬停意图：鼠标只是路过角色时不会闪出一圈按钮。
+  ringOpenTimer = window.setTimeout(() => {
+    ringOpenTimer = undefined;
+    openRing();
+  }, 180);
+}
+
+function wireRing(): void {
+  for (const button of ringButtons) {
+    button.addEventListener("pointerdown", (event) => event.stopPropagation());
+    button.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const action = button.dataset.action;
+      closeRing();
+      if (action === "panel") bridge.openPanel("panel");
+      else if (action === "library") bridge.openPanel("library");
+      else if (action === "scenes") bridge.openPanel("scenes");
+      else if (action === "hide") bridge.hidePet();
+    });
+  }
+}
+
 function wireInteractions(): void {
   /** 按下但还没确定是“点”还是“拖”：先记起点，移动超过 4px 才算拖。 */
   let pending: { x: number; y: number } | undefined;
@@ -222,6 +374,10 @@ function wireInteractions(): void {
 
   stage.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
+    const v = current();
+    if (!v.src || !pointIn(e.clientX, e.clientY, v.getBoundingClientRect())) return;
+    interacting = true;
+    closeRing();
     pending = { x: e.clientX, y: e.clientY };
     dragging = false;
     stage.setPointerCapture(e.pointerId);
@@ -251,6 +407,7 @@ function wireInteractions(): void {
     }
     dragging = false;
     pending = undefined;
+    interacting = false;
     if (stage.hasPointerCapture(e.pointerId)) stage.releasePointerCapture(e.pointerId);
   };
 
@@ -275,7 +432,10 @@ function wireInteractions(): void {
 
   window.addEventListener("resize", () => {
     const v = current();
-    if (v.src) reportGeometry(v);
+    if (v.src) {
+      if (ringOpen) layoutRing(v);
+      reportGeometry(v);
+    }
   });
 }
 

@@ -17,6 +17,8 @@ const bridge: DebugBridge = {
   setState: (state: UnifiedState) => {
     void ipcRenderer.invoke("state:apply", state);
   },
+  playAction: (actionId: string) =>
+    ipcRenderer.invoke("action:play", actionId) as Promise<DebugStatus>,
   flood: (count: number) => {
     void ipcRenderer.invoke("debug:flood", count);
   },
@@ -29,6 +31,8 @@ const bridge: DebugBridge = {
   setScale: (pos: number) => ipcRenderer.invoke("settings:scale", pos) as Promise<DebugStatus>,
   setAutostart: (on: boolean) =>
     ipcRenderer.invoke("settings:autostart", on) as Promise<DebugStatus>,
+  setShowPet: (on: boolean) =>
+    ipcRenderer.invoke("settings:show-pet", on) as Promise<DebugStatus>,
   useCharacter: (id: string) => ipcRenderer.invoke("characters:use", id) as Promise<DebugStatus>,
   importPack: () => ipcRenderer.invoke("debug:import") as Promise<{ ok: boolean; message: string }>,
   checkUpdate: () => ipcRenderer.invoke("update:check") as Promise<DebugStatus>,
@@ -38,6 +42,7 @@ const bridge: DebugBridge = {
   onToast: (cb) => {
     ipcRenderer.on("panel:toast", (_e, t: { text: string; kind: "ok" | "error" }) => cb(t));
   },
+  minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),
 };

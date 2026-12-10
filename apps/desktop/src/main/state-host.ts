@@ -57,7 +57,8 @@ export class StateHost {
     this.machine = new StateMachine(Date.now(), {
       disableDecay: options.disableDecay ?? true,
     });
-    this.readSettings = options.settings ?? (() => ({ theme: "auto", scale: 50, autostart: false }));
+    this.readSettings =
+      options.settings ?? (() => ({ theme: "auto", scale: 50, autostart: false, showPet: true }));
     this.autostartEffective = options.autostartEffective ?? true;
     this.readUpdate = options.update ?? (() => NO_UPDATE);
   }
@@ -103,6 +104,24 @@ export class StateHost {
   /** 桌宠页要的是完整视图（含 actions），面板只要摘要——两个方法不合并。 */
   getView(): CharacterView | undefined {
     return this.character?.view;
+  }
+
+  /**
+   * 手动试播一段动作。
+   *
+   * 直接落到 actionId 上，不伪造 Agent 状态——这样「场景动作」页可以当试听台用，
+   * 下一次真实状态变化会照常把画面路由回去。
+   */
+  playAction(actionId: string): boolean {
+    const action = this.character?.view.actions.find((a) => a.id === actionId);
+    if (!action) return false;
+    this.group = action.group;
+    this.actionFile = action.name;
+    this.actionId = action.id;
+    this.tried = [action.group];
+    this.emit(this.machine.snapshot().state, this.group, this.actionFile, this.actionId);
+    this.events.onStatus();
+    return true;
   }
 
   /**

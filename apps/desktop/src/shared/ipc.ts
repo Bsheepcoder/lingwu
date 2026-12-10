@@ -23,6 +23,10 @@ export type PetCommand =
       actionId?: string;
     }
   | { type: "set-playback"; playing: boolean }
+  /** 悬停菜单的开关；窗口隐藏时主进程会强制收起。 */
+  | { type: "set-ring"; open: boolean }
+  /** 主进程按真实光标位置判定的“鼠标是否在角色/菜单上”。 */
+  | { type: "set-hover"; inside: boolean }
   /** 缩放：最长边的像素上限。比例 0–100 → 160–480px，50 = 320（本来的大小）。 */
   | { type: "set-scale"; maxEdge: number }
   | { type: "set-debug-frame"; enabled: boolean };
@@ -36,6 +40,10 @@ export interface PetBridge {
   endWindowMove(): void;
   openMenu(): void;
   openDebugPanel(): void;
+  /** 悬停菜单：打开某个面板视图。 */
+  openPanel(view: PanelView): void;
+  /** 悬停菜单：隐藏桌面角色（仍可从设置重新打开）。 */
+  hidePet(): void;
   onCommand(cb: (cmd: PetCommand) => void): void;
   /** 当前已导入角色的动作清单（页面初始化时拉一次）。 */
   getCharacter(): Promise<CharacterView | undefined>;
@@ -112,6 +120,8 @@ export interface PanelSettings {
   theme: ThemePref;
   scale: number;
   autostart: boolean;
+  /** 是否在桌面上显示角色。关闭后只保留面板里的预览。 */
+  showPet: boolean;
   position?: { x: number; y: number };
   /** 上次在用哪个角色；没有就按"导入的优先、内置兜底"的顺序找。 */
   characterId?: string;
@@ -252,6 +262,8 @@ export interface DebugStatus extends HostStatus {
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
 export interface DebugBridge {
   setState(state: UnifiedState): void;
+  /** 手动试播某段动作：面板预览与桌面角色一起换，直到下一次状态变化。 */
+  playAction(actionId: string): Promise<DebugStatus>;
   flood(count: number): void;
   getStatus(): Promise<DebugStatus>;
   onStatus(cb: (s: DebugStatus) => void): void;
@@ -259,6 +271,7 @@ export interface DebugBridge {
   setTheme(theme: ThemePref): Promise<DebugStatus>;
   setScale(pos: number): Promise<DebugStatus>;
   setAutostart(on: boolean): Promise<DebugStatus>;
+  setShowPet(on: boolean): Promise<DebugStatus>;
   useCharacter(id: string): Promise<DebugStatus>;
   importPack(): Promise<{ ok: boolean; message: string }>;
   /** 重新扫一次更新目录。 */
@@ -276,6 +289,7 @@ export interface DebugBridge {
   rollbackUpdate(): Promise<ApplyResult>;
   /** 主进程发来的一句回执（双击坏包、切换失败之类，界面上必须有解释）。 */
   onToast(cb: (t: { text: string; kind: ToastKind }) => void): void;
+  minimizePanel(): void;
   closePanel(): void;
   quit(): void;
 }

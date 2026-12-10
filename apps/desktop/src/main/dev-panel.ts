@@ -15,6 +15,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { PackError, importPack } from "./character-store";
+import { wireDevTools } from "./devtools";
 import type { StateHost } from "./state-host";
 import type { CharacterSummary, DebugStatus, PanelView } from "../shared/ipc";
 
@@ -75,6 +76,7 @@ export class DevPanel {
     });
 
     this.win.setMenuBarVisibility(false);
+    wireDevTools(this.win);
     // 和桌宠窗同一个坑：`ready-to-show` 不保证会来。两条路都铺。
     this.win.once("ready-to-show", () => this.show());
     void this.win.loadFile(this.htmlPath);
@@ -201,7 +203,9 @@ export class DevPanel {
     if (!this.win || this.win.isDestroyed()) return undefined;
     try {
       return await this.win.webContents.executeJavaScript(expr);
-    } catch {
+    } catch (e) {
+      // 探针失败时必须留下原因，否则报告只会写“没有数据”，没法修。
+      console.error(`[panel] evaluate failed: ${String(e)}`);
       return undefined;
     }
   }
@@ -215,6 +219,11 @@ export class DevPanel {
 
   close(): void {
     if (this.win && !this.win.isDestroyed()) this.win.close();
+  }
+
+  minimize(): void {
+    if (!this.win || this.win.isDestroyed()) return;
+    this.win.minimize();
   }
 
   /** 弹出文件选择 → 导入 → 通知主流程。 */

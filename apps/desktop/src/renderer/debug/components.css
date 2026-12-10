@@ -1,0 +1,621 @@
+/*
+ * 通用组件：卡片、按钮、设置行、开关、滑条、空态、更新横幅、回执。
+ * 视图专属样式放 views.css。
+ */
+/* ── 通用组件 ─────────────────────────────────────────── */
+
+.card {
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.divider {
+	height: 1px;
+	margin-left: 16px;
+	background: var(--line);
+}
+
+.badge {
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
+	padding: 0 7px;
+	border-radius: var(--radius-full);
+	font-size: var(--text-caption);
+	line-height: 1;
+	white-space: nowrap;
+}
+
+.badge.default {
+	background: var(--panel-3);
+	color: var(--muted);
+}
+
+.badge.accent {
+	background: var(--primary-weak);
+	color: var(--primary);
+}
+
+.badge.muted {
+	background: var(--panel-2);
+	color: var(--quiet);
+}
+
+.dot {
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--tick);
+}
+
+.dot.live {
+	background: var(--primary);
+	box-shadow: 0 0 0 3px var(--primary-weak);
+}
+
+.icon-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--quiet);
+	cursor: pointer;
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease,
+		color var(--dur-fast) ease;
+}
+
+.icon-button:hover {
+	background: var(--panel-2);
+	color: var(--fg);
+}
+
+/* 有底的那一种：跟自己旁边的字段同一个皮 */
+.icon-button.field {
+	border-color: var(--line);
+	background: var(--panel-2);
+	color: var(--muted);
+}
+
+.icon-button.field:hover {
+	border-color: var(--line-strong);
+	color: var(--fg);
+}
+
+.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 7px;
+	min-height: 32px;
+	padding: 0 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+	color: var(--fg);
+	font-size: var(--text-body);
+	font-weight: 500;
+	white-space: nowrap;
+	cursor: pointer;
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease,
+		color var(--dur-fast) ease,
+		transform var(--dur-fast) ease;
+}
+
+/* 按下下沉 1px：最便宜、也最像“按到了”的反馈 */
+.button:active:not(:disabled) {
+	transform: translateY(1px);
+}
+
+.button:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: 1px;
+}
+
+.button:hover {
+	border-color: var(--line-strong);
+	background: var(--panel-3);
+}
+
+.button.primary {
+	border-color: transparent;
+	background: var(--primary);
+	color: var(--on-primary);
+}
+
+.button.primary:hover {
+	background: var(--primary-strong);
+}
+
+/* 设置行右侧的操作：与滑条/分段控件同一个皮，不描边 */
+.button.field {
+	min-height: 28px;
+	padding: 0 10px;
+	border-color: transparent;
+	background: var(--panel-3);
+	color: var(--muted);
+}
+
+.button.field:hover {
+	background: var(--line-strong);
+	color: var(--fg);
+}
+
+
+.button.link {
+	min-height: 28px;
+	padding: 0 6px;
+	border-color: transparent;
+	background: transparent;
+	color: var(--muted);
+}
+
+.button.link:hover {
+	background: var(--panel-2);
+	color: var(--fg);
+}
+
+.button:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+
+.page-header {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	min-height: 42px;
+	padding: 2px 2px 0;
+}
+
+.page-heading {
+	min-width: 0;
+}
+
+.page-title-row {
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+	min-width: 0;
+}
+
+.page-title {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: var(--text-title);
+	font-weight: 600;
+	line-height: 1.2;
+	letter-spacing: -0.025em;
+}
+
+.page-note {
+	overflow: hidden;
+	color: var(--quiet);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.page-tools {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 8px;
+}
+
+.back-button {
+	font-size: var(--text-body);
+}
+
+.section-label {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	letter-spacing: 0.02em;
+}
+
+.empty-state {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 26px 30px;
+	text-align: center;
+}
+
+.empty-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 56px;
+	height: 56px;
+	border-radius: var(--radius-lg);
+	background: var(--panel-2);
+	color: var(--primary);
+}
+
+.empty-title {
+	margin: 4px 0 0;
+	font-family: var(--font-display);
+	font-size: var(--text-lead);
+	font-weight: 600;
+	letter-spacing: -0.02em;
+}
+
+.empty-note {
+	max-width: 330px;
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.65;
+}
+
+/* ── 设置行 / 开关 / 滑条 / 分段 ───────────────────────── */
+
+.setting-row {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	height: var(--row-h);
+	padding: 0 16px;
+}
+
+.setting-button {
+	width: 100%;
+	border: 0;
+	background: transparent;
+	text-align: left;
+	cursor: pointer;
+}
+
+.setting-button:hover {
+	background: var(--panel-2);
+}
+
+.setting-copy {
+	flex: 1;
+	min-width: 0;
+}
+
+.setting-title {
+	margin: 0;
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 500;
+}
+
+.setting-sub {
+	margin: 4px 0 0;
+	overflow: hidden;
+	color: var(--quiet);
+	font-size: var(--text-body);
+	line-height: 1.45;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.setting-action {
+	flex: none;
+	color: var(--muted);
+	font-size: var(--text-body);
+}
+
+/* 右侧控件固定宽且右对齐：比例滑条与分段控件的右边缘才会在同一条线上 */
+.setting-control {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: flex-end;
+	min-width: 180px;
+	gap: 10px;
+}
+
+/*
+ * 开关：视觉轨道 34×20，但**元素本身就是热区** 38×28（由尺寸撑开）。
+ * 不用 `::after` 向外扩——那种扩法能点，但 DOM 尺寸不变，
+ * 审计量不到，键盘焦点环也对不上。
+ */
+.switch {
+	position: relative;
+	width: 38px;
+	height: 28px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+}
+
+/* 真正的轨道：描边与底色都在这一层 */
+.switch::before {
+	content: "";
+	position: absolute;
+	top: 4px;
+	left: 2px;
+	width: 34px;
+	height: 20px;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-full);
+	background: var(--panel-3);
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease;
+}
+
+.switch-thumb {
+	position: absolute;
+	top: 6px;
+	left: 4px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: var(--quiet);
+	transition:
+		transform var(--dur-move) var(--ease-move),
+		background-color var(--dur-fast) ease;
+}
+
+.switch[aria-checked="true"]::before {
+	border-color: transparent;
+	background: var(--primary);
+}
+
+.switch[aria-checked="true"] .switch-thumb {
+	transform: translateX(14px);
+	background: var(--on-primary);
+}
+
+.switch:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: 2px;
+	border-radius: var(--radius-full);
+}
+
+.range-control {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 236px;
+}
+
+.range-end {
+	flex: none;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.range {
+	appearance: none;
+	width: 100%;
+	height: 24px;
+	margin: 0;
+	background: transparent;
+	cursor: pointer;
+}
+
+/* 轨道：平时 3px，拖动时加粗到 5px——“我在动它”最便宜的反馈 */
+.range::-webkit-slider-runnable-track {
+	height: 3px;
+	border-radius: var(--radius-full);
+	background: linear-gradient(
+		90deg,
+		var(--primary) 0 var(--p, 50%),
+		var(--line-strong) var(--p, 50%) 100%
+	);
+	transition: height var(--dur-fast) ease;
+}
+
+.range:active::-webkit-slider-runnable-track {
+	height: 5px;
+}
+
+/* 把手：玉色的点，用面板底色的一道环与轨道分开（不用外发光） */
+.range::-webkit-slider-thumb {
+	appearance: none;
+	width: 14px;
+	height: 14px;
+	margin-top: -4px;
+	border: 0;
+	border-radius: 50%;
+	background: var(--primary);
+	box-shadow: 0 0 0 3px var(--panel);
+}
+
+.range:active::-webkit-slider-thumb {
+	box-shadow: 0 0 0 3px var(--panel), 0 0 0 4px var(--primary-weak);
+}
+
+.range:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: 4px;
+	border-radius: var(--radius-full);
+}
+
+.segmented {
+	position: relative;
+	display: flex;
+	flex: none;
+	padding: 3px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+}
+
+/* 宽度 = 一格（减两侧内边距），位移 = 整数格 */
+.segmented-thumb {
+	position: absolute;
+	top: 3px;
+	bottom: 3px;
+	left: 3px;
+	width: calc((100% - 6px) / var(--n, 3));
+	border-radius: var(--radius-xs);
+	background: var(--primary);
+	transform: translateX(calc(var(--i, 0) * 100%));
+	transition: transform var(--dur-move) var(--ease-move);
+	pointer-events: none;
+}
+
+.segmented-option {
+	position: relative;
+	z-index: 1;
+	display: inline-flex;
+	flex: 1 1 0;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-width: 62px;
+	height: 28px;
+	padding: 0 9px;
+	border: 0;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--muted);
+	font-size: var(--text-body);
+	cursor: pointer;
+	transition: color var(--dur-fast) ease;
+}
+
+.segmented-option:hover {
+	color: var(--fg);
+}
+
+/* 选中只换文字色：底色由那块滑块提供 */
+.segmented-option.active {
+	color: var(--on-primary);
+	font-weight: 500;
+}
+
+/* ── 空态 ─────────────────────────────────────────────── */
+
+.view-empty {
+	align-items: center;
+	justify-content: center;
+}
+
+.empty-view-body {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	border: 1px dashed var(--line-strong);
+	border-radius: var(--radius-lg);
+	background: color-mix(in srgb, var(--panel) 40%, transparent);
+}
+
+/* ── 更新横幅 ─────────────────────────────────────────── */
+
+.update-bar {
+	position: relative;
+	flex: none;
+	margin-bottom: 10px;
+	overflow: hidden;
+	border: 1px solid color-mix(in srgb, var(--warning) 32%, var(--line));
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--panel) 90%, var(--warning-weak));
+}
+
+.update-line {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	padding: 9px 14px;
+}
+
+/* “可更新”是待办：琥珀，不是玉色。玉色只属于“正在运行” */
+.update-icon {
+	color: var(--warning);
+}
+
+.update-text {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.update-notes {
+	padding: 0 14px 9px 37px;
+}
+
+.update-notes p {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.6;
+}
+
+.update-bar[data-phase="error"] {
+	border-color: color-mix(in srgb, var(--danger) 42%, var(--line));
+	background: var(--danger-weak);
+}
+
+.update-bar[data-phase="error"] .update-icon,
+.update-bar[data-phase="error"] .update-text {
+	color: var(--danger);
+}
+
+.update-bar[data-phase="needs-restart"] .update-icon,
+.update-bar[data-phase="needs-install"] .update-icon {
+	color: var(--muted);
+}
+
+/* ── 操作回执 ─────────────────────────────────────────── */
+
+/*
+ * 回执挂在左栏底部，不压右栏的按钮与导航。
+ * 这是“浮在舞台上的一句旁白”，出现与消失都不参与布局。
+ */
+.toast {
+	position: fixed;
+	left: 28px;
+	bottom: 24px;
+	z-index: 50;
+	width: max-content;
+	max-width: 300px;
+	padding: 10px 13px;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-sm);
+	background: var(--panel);
+	box-shadow: var(--shadow);
+	color: var(--fg);
+	font-size: var(--text-body);
+	line-height: 1.55;
+	opacity: 0;
+	transform: translateY(6px);
+	transition:
+		opacity var(--dur-fast) ease,
+		transform var(--dur-move) ease;
+	pointer-events: none;
+}
+
+.toast[data-on="1"] {
+	opacity: 1;
+	transform: translateY(0);
+}
+
+.toast[data-kind="error"] {
+	border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+	background: color-mix(in srgb, var(--panel) 88%, var(--danger-weak));
+	color: var(--danger);
+}
+
+@media (max-width: 920px) {
+	.range-control {
+		width: 220px;
+	}
+}

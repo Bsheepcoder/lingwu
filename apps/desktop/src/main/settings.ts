@@ -43,6 +43,7 @@ const DEFAULTS: PanelSettings = {
   theme: "auto",
   scale: SCALE_DEFAULT,
   autostart: false,
+  showPet: true,
 };
 
 export class SettingsStore {
@@ -58,6 +59,7 @@ export class SettingsStore {
         theme: isThemePref(raw.theme) ? raw.theme : DEFAULTS.theme,
         scale: isScale(raw.scale) ? raw.scale : DEFAULTS.scale,
         autostart: typeof raw.autostart === "boolean" ? raw.autostart : DEFAULTS.autostart,
+        showPet: typeof raw.showPet === "boolean" ? raw.showPet : DEFAULTS.showPet,
         position: isPoint(raw.position) ? raw.position : undefined,
         characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
       };
@@ -90,6 +92,12 @@ export class SettingsStore {
 
   setAutostart(on: boolean): PanelSettings {
     this.data.autostart = on;
+    this.schedule();
+    return this.all();
+  }
+
+  setShowPet(on: boolean): PanelSettings {
+    this.data.showPet = on;
     this.schedule();
     return this.all();
   }

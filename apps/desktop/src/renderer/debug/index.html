@@ -4,19 +4,49 @@
 		<meta charset="utf-8" />
 		<meta
 			http-equiv="Content-Security-Policy"
-			content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' file: data: pet-media:; font-src 'self' file:; media-src pet-media:;"
+			content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' file: data: pet-media:; font-src 'self' file:; media-src 'self' pet-media:;"
 		/>
 		<title>宠坞</title>
-		<link rel="stylesheet" href="panel.css" />
+		<link rel="stylesheet" href="tokens.css" />
+		<link rel="stylesheet" href="base.css" />
+		<link rel="stylesheet" href="chrome.css" />
+		<link rel="stylesheet" href="stage.css" />
+		<link rel="stylesheet" href="components.css" />
+		<link rel="stylesheet" href="views.css" />
 	</head>
 	<body>
 		<div class="app-shell">
 			<!-- 无系统标题栏：这条带子只负责拖拽与关闭。 -->
 			<header class="titlebar">
+				<div class="titlebar-brand">
+					<span class="brand-mark" aria-hidden="true">
+						<svg class="i i-12" viewBox="0 0 24 24"><use href="#i-paw" /></svg>
+					</span>
+					<span class="brand-name">宠坞</span>
+				</div>
 				<span id="preview-chip" class="preview-chip" hidden></span>
-				<button id="win-close" class="win-close" type="button" aria-label="关闭面板">
-					<svg class="i i-14"><use href="#i-x" /></svg>
-				</button>
+				<div class="window-controls" role="group" aria-label="窗口控制">
+					<button
+						id="win-minimize"
+						class="win-btn"
+						type="button"
+						aria-label="最小化面板"
+						title="最小化"
+					>
+						<svg class="i i-14" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-minus" />
+						</svg>
+					</button>
+					<button
+						id="win-close"
+						class="win-btn win-btn-close"
+						type="button"
+						aria-label="关闭面板"
+						title="关闭"
+					>
+						<svg class="i i-14" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x" /></svg>
+					</button>
+				</div>
 			</header>
 
 			<!-- 图标 sprite：同文档引用，file:// 下也不会被 CSP 挡。 -->
@@ -77,6 +107,7 @@
 						<path d="M3 17l5-4 4 3 4-5 5 6" />
 					</g>
 					<g id="i-plus"><path d="M5 12h14M12 5v14" /></g>
+					<g id="i-minus"><path d="M5 12h14" /></g>
 					<g id="i-x"><path d="M18 6 6 18M6 6l12 12" /></g>
 					<g id="i-download">
 						<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -84,6 +115,7 @@
 						<line x1="12" y1="15" x2="12" y2="3" />
 					</g>
 					<g id="i-chevron-down"><path d="m6 9 6 6 6-6" /></g>
+					<g id="i-play"><path d="M8 5v14l11-7Z" /></g>
 				</defs>
 			</svg>
 
@@ -94,9 +126,18 @@
 					<div class="stage-floor"></div>
 					<div class="stage-vignette"></div>
 					<div class="stage-body">
+						<video
+							id="stage-video"
+							class="portrait stage-video"
+							muted
+							loop
+							playsinline
+							aria-hidden="true"
+							hidden
+						></video>
 						<img id="portrait" class="portrait" alt="" hidden />
 						<div id="stage-empty" class="stage-empty" hidden>
-							<svg class="i i-28"><use href="#i-paw" /></svg>
+							<svg class="i i-28" viewBox="0 0 24 24"><use href="#i-paw" /></svg>
 							<p class="stage-empty-title">还没有角色</p>
 							<p class="stage-empty-note">导入一个角色包，它会站到这里</p>
 						</div>
@@ -111,7 +152,9 @@
 			<main class="workbench">
 				<div class="update-bar" id="update-bar" hidden>
 					<div class="update-line">
-						<svg class="i i-14 update-icon"><use href="#i-download" /></svg>
+						<svg class="i i-14 update-icon" viewBox="0 0 24 24">
+							<use href="#i-download" />
+						</svg>
 						<span class="update-text" id="update-text">有新版本</span>
 					</div>
 					<div class="update-notes" id="update-notes" hidden></div>

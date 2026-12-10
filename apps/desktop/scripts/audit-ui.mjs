@@ -42,7 +42,16 @@ const strict = process.argv.includes("--strict");
  *  4. `::-webkit-scrollbar` 全站只有一处；
  *  5. 不写 `transition: all`。
  */
-const CSS = path.join(root, "src", "renderer", "debug", "panel.css");
+const CSS_FILES = [
+	"tokens.css",
+	"base.css",
+	"chrome.css",
+	"stage.css",
+	"components.css",
+	"views.css",
+].map((name) =>
+  path.join(root, "src", "renderer", "debug", name),
+);
 
 function scanStyleDebt(css) {
   const body = css.replace(/:root(?:\.light)?\s*\{[^}]*\}/g, (m) =>
@@ -76,7 +85,7 @@ function scanStyleDebt(css) {
   };
 }
 
-const cssSource = await readFile(CSS, "utf8");
+const cssSource = (await Promise.all(CSS_FILES.map((file) => readFile(file, "utf8")))).join("\n");
 const debt = scanStyleDebt(cssSource);
 const debtTotal =
   debt.hex.length +
@@ -86,7 +95,7 @@ const debtTotal =
   Math.max(0, debt.scrollbar.length - 1) +
   debt.transitionAll.length;
 
-console.log(`\n[ui-audit] 样式债（panel.css ${cssSource.split("\n").length} 行）`);
+console.log(`\n[ui-audit] 样式债（${CSS_FILES.length} 个样式文件，${cssSource.split("\n").length} 行）`);
 const showDebt = (label, list, allow = 0) => {
   const over = Math.max(0, list.length - allow);
   const mark = over === 0 ? "·" : "×";
@@ -179,6 +188,19 @@ for (const { view, data } of report) {
       sev: "major",
       view,
       msg: `视图内容超出可视区：scrollHeight ${data.viewBox.scrollHeight} > clientHeight ${data.viewBox.clientHeight}，溢出部分用户看不到`,
+    });
+  }
+  if (
+    data.stageVideo?.expected &&
+    (data.stageVideo.hidden ||
+      data.stageVideo.paused ||
+      data.stageVideo.readyState < 2 ||
+      data.stageVideo.error !== null)
+  ) {
+    findings.push({
+      sev: "major",
+      view,
+      msg: `舞台动画没有播放：hidden ${data.stageVideo.hidden} / paused ${data.stageVideo.paused} / readyState ${data.stageVideo.readyState} / error ${data.stageVideo.error} / ${data.stageVideo.src}`,
     });
   }
   for (const t of data.tinyText ?? []) {

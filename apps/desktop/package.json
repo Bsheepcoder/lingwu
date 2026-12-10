@@ -8,6 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-renderer.mjs",
     "dev": "npm run build && electron .",
+    "preview": "npm run build && node scripts/serve-preview.mjs",
     "start": "electron .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:renderer": "tsc -p tsconfig.renderer.json --noEmit",

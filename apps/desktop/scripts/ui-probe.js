@@ -194,6 +194,21 @@ if (portrait) {
   OUT.portrait = { w: Math.round(r.width), h: Math.round(r.height), hidden: portrait.hidden };
 }
 
+const video = document.getElementById("stage-video");
+const stageEmpty = document.getElementById("stage-empty");
+if (video) {
+  OUT.stageVideo = {
+    // 空态本来就没有视频；有角色时视频必须在播，否则就是退回了静态图。
+    expected: !!stageEmpty && stageEmpty.hidden,
+    hidden: video.hidden,
+    src: video.getAttribute("src") || "",
+    readyState: video.readyState,
+    paused: video.paused,
+    time: Math.round(video.currentTime * 100) / 100,
+    error: video.error ? video.error.code : null,
+  };
+}
+
 // ── 5. 页面级健康 ──────────────────────────────────────
 
 OUT.docScroll = {
@@ -215,8 +230,7 @@ const FOCUS = [
   "#s-update-dir",
   "#s-update-open",
   "#win-close",
-  "#p-scale",
-  "#p-scale ~ *",
+  "#s-scale",
   ".slider-track",
   ".toggle",
   ".rung",

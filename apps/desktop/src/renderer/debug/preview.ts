@@ -17,16 +17,43 @@ import type {
   UnifiedState,
 } from "../../shared/ipc";
 
+/** 预览服务把 resources/characters 挂在 /media 下，所以浏览器里也能播真动画。 */
+const MEDIA = "/media/dafiyu";
+
 const ACTIONS: Record<string, ActionView[]> = {
   idle: [
-    { id: "preview-idle-1", name: "东张西望", group: "idle", url: "", loop: true },
+    {
+      id: "preview-idle-1",
+      name: "东张西望",
+      group: "idle",
+      url: `${MEDIA}/idle/act_7edad9fdfef9.webm`,
+      loop: true,
+    },
   ],
   rest: [
-    { id: "preview-rest-1", name: "抱腿坐着打盹", group: "rest", url: "", loop: true },
+    {
+      id: "preview-rest-1",
+      name: "抱腿坐着打盹",
+      group: "rest",
+      url: `${MEDIA}/resting/act_8b21cf2aa529.webm`,
+      loop: true,
+    },
   ],
   alert: [
-    { id: "preview-alert-1", name: "放大镜", group: "alert", url: "", loop: true },
-    { id: "preview-alert-2", name: "跳跳举手", group: "alert", url: "", loop: true },
+    {
+      id: "preview-alert-1",
+      name: "放大镜",
+      group: "alert",
+      url: `${MEDIA}/feedback/act_56dacc726cad.webm`,
+      loop: true,
+    },
+    {
+      id: "preview-alert-2",
+      name: "跳跳举手",
+      group: "alert",
+      url: `${MEDIA}/feedback/act_617447a5d4c9.webm`,
+      loop: true,
+    },
   ],
 };
 
@@ -97,7 +124,7 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
       actionFile: ACTIONS.idle![0]!.name,
       actionId: ACTIONS.idle![0]!.id,
     },
-    settings: { theme, scale: 50, autostart: false },
+    settings: { theme, scale: 50, autostart: false, showPet: true },
     autostartEffective: false,
     update: {
       phase: "idle",
@@ -189,6 +216,19 @@ export function createPreviewBridge(): PreviewBridge {
 
   const bridge: DebugBridge = {
     setState,
+    async playAction(actionId: string): Promise<DebugStatus> {
+      const action = status.character?.actions.find((a) => a.id === actionId);
+      if (!action) return snapshot();
+      status = {
+        ...status,
+        group: action.group,
+        actionFile: action.name,
+        actionId: action.id,
+        character: { ...status.character!, actionFile: action.name, actionId: action.id },
+      };
+      emit();
+      return snapshot();
+    },
     flood(count: number): void {
       const states: UnifiedState[] = ["thinking", "working", "idle", "waiting", "done"];
       for (let i = 0; i < Math.max(1, Math.min(20, count)); i += 1) {
@@ -222,6 +262,12 @@ export function createPreviewBridge(): PreviewBridge {
       emit();
       return snapshot();
     },
+    async setShowPet(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, showPet: on } };
+      toast(on ? "预览模式：桌面角色会重新出现" : "预览模式：桌面角色只在桌面版里隐藏");
+      emit();
+      return snapshot();
+    },
     async useCharacter(id: string): Promise<DebugStatus> {
       const hit = status.characters.find((c) => c.id === id);
       if (hit) toast(`预览模式：继续用「${hit.name}」`);
@@ -251,6 +297,9 @@ export function createPreviewBridge(): PreviewBridge {
     },
     onToast(cb): void {
       toastListeners.push(cb);
+    },
+    minimizePanel(): void {
+      toast("预览模式：窗口不会最小化");
     },
     closePanel(): void {
       toast("预览模式：窗口不会关闭");

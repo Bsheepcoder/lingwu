@@ -13,6 +13,7 @@
   },
   "scripts": {
     "dev": "npm run build -w @desktop-pet/core && npm run dev -w @desktop-pet/desktop",
+    "preview": "npm run build -w @desktop-pet/core && npm run preview -w @desktop-pet/desktop --",
     "build": "npm run build -w @desktop-pet/core && npm run build -w @desktop-pet/desktop",
     "test": "npm run test -w @desktop-pet/core && npm run test -w @desktop-pet/desktop",
     "typecheck": "npm run typecheck -w @desktop-pet/core && npm run typecheck -w @desktop-pet/desktop && npm run typecheck:renderer -w @desktop-pet/desktop",
