@@ -254,6 +254,9 @@ const NO_UPDATE: UpdateState = {
   appliedAt: undefined,
   error: undefined,
   inboxDir: "",
+  stage: undefined,
+  stageStartedAt: undefined,
+  stuck: false,
 };
 
 /**

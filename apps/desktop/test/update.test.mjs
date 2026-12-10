@@ -22,6 +22,8 @@ import { zipSync } from "fflate";
 
 import {
   APP_VERSION,
+  PERIODIC_CHECK_MS,
+  STUCK_AFTER_MS,
   UpdateService,
   compareVersion,
   planPack,
@@ -421,3 +423,68 @@ test("连续多次未确认才回滚", async () => {
     assert.match(await readApplied(dir, "debug/debug.js"), /v1/);
   });
 });
+
+// ── 阶段可见 / 卡死判定 / 周期补查 ─────────────────────
+
+test("apply 跨的四个阶段都能被观察到，结束后 stage 清空", async () => {
+  await withTmp(async (dir) => {
+    const s = service(dir);
+    await s.init();
+
+    const seen = [];
+    // 模拟面板：每次状态推送都记下当前的 stage
+    const stop = s.watch((state) => {
+      if (state.stage) seen.push(state.stage);
+    });
+
+    await drop(dir, NEXT, required("1"));
+    await s.check();
+    await s.apply();
+    stop();
+
+    // 四个阶段按顺序推进，且第一个一定是解压
+    assert.deepEqual(seen, ["extract", "characters", "swap", "state"]);
+
+    const st = s.get();
+    assert.equal(st.phase, "applied");
+    assert.equal(st.stage, undefined);
+    assert.equal(st.stageStartedAt, undefined);
+    assert.equal(st.stuck, false);
+  });
+});
+
+test("卡死阈值是一个明确的秒数，且不在 applying 时永不报卡死", async () => {
+  await withTmp(async (dir) => {
+    const s = service(dir);
+    await s.init();
+
+    // 不在 applying 时永远是 false——重启后残留的 stage 不会让界面喊卡死
+    assert.equal(s.get().stuck, false);
+
+    await drop(dir, NEXT, required("1"));
+    const checked = await s.check();
+    assert.equal(checked.phase, "available");
+    assert.equal(checked.stuck, false);
+
+    assert.equal(STUCK_AFTER_MS, 90_000);
+  });
+});
+
+test("周期补查是分钟级（本地目录，不是网络轮询）", async () => {
+  await withTmp(async (dir) => {
+    const s = service(dir);
+    await s.init();
+    assert.equal(PERIODIC_CHECK_MS, 180_000);
+
+    let calls = 0;
+    const stop = s.watch(() => {
+      calls += 1;
+    });
+    // 起监听时不该立刻推一次（首次渲染另有 getStatus）
+    assert.equal(calls, 0);
+    stop();
+    // 停止之后重复调用是安全的
+    stop();
+  });
+});
+

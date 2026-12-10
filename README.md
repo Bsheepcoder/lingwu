@@ -25,7 +25,7 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 68 项：core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 18
+npm test             # 79 项：core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 29
 npm run typecheck
 ```
 
@@ -77,15 +77,18 @@ npm run smoke:update
 # → apps/desktop/.smoke-update/{good,bad}/{report.json, panel.png, settings.png}
 ```
 
-第 2 趟故意塞一个一执行就抛错的 `debug.js`，用来证明“坏更新会被回滚、桌面不会白屏”。
+第 2 趟故意塞一个一执行就抛错的 `debug.js`，用来证明"坏更新会被回滚、桌面不会白屏"。
 
 **面板 UI 审计**（可测量项的回归，不需要人看图）：
 
 ```bash
-npm run audit:ui              # 六个视图：溢出、字号、点击目标、对比度、截断
+npm run audit:ui              # 六个视图：溢出、字号、点击目标、对比度、截断 + 样式债
+npm run audit:ui -- --strict  # 样式债不为零就失败（改完样式用它验收）
 npm run audit:ui -- --banner  # 额外把更新横幅撑出来，量它带来的位移
-# → apps/desktop/.ui-audit/{panel,library,plugins,settings,debug}.png + report.json
+# → apps/desktop/.ui-audit/{panel,library,plugins,scenes,settings,debug}.png + report.json
 ```
+
+样式债扫五条：`:root` 以外的颜色字面量、非档位的圆角与字号、手写滚动条、`transition: all`。当前为 **0**。
 
 打包与发布（两个平台分开打，产物由 CI 挂到同一个 Release）：
 
@@ -222,11 +225,11 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 六视图固定面板 | 过 | 900×560 固定，左栏角色常驻；六个视图都在真窗口里截过 |
 | 主题切换不挪布局 | 过 | 切亮/暗只换 CSS 变量，两屏叠图无位移 |
 | 设置文件的容错 | 过 | 6 项单测：缺文件 / 坏 JSON / 非法值 / 落盘读回 / 三档单调 |
-| 热更新：发现 / 应用 / 版本比较 / 路径穿越 / zip 炸弹 / 角色随包 | 过 | 18 项单测（`test/update.test.mjs`） |
+| 热更新：发现 / 应用 / 版本比较 / 路径穿越 / zip 炸弹 / 角色随包 / 阶段与补查 / 产物自检 | 过 | 29 项单测（`test/update.test.mjs` + `test/update-artifact.test.mjs`） |
 | 热更新：好包真机热更（窗口不退出、位置比例不丢） | 过 | `smoke:update` 第 1 趟：`phase: applied`，生效版本 0.1.1 |
 | 热更新：坏渲染层自动回滚 | 过 | `smoke:update` 第 2 趟：故意抛错的 `debug.js` → 回滚，版本回到 0.1.0 |
-| 打包态动了主进程只报“换安装包” | 过 | 单测 + 代码路径：`packaged` 时不写任何文件 |
-| 更新横幅与设置页“更新目录”行 | 过 | 设置页按钮显示“已生效”/“重试”；成功后横幅自动收起，回执改走 toast |
+| 打包态动了主进程只报"换安装包" | 过 | 单测 + 代码路径：`packaged` 时不写任何文件 |
+| 更新横幅与设置页"更新目录"行 | 过 | 设置页按钮显示"已生效"/"重试"；成功后横幅自动收起，回执改走 toast |
 | 8 态真的换画面 | **部分** | `idle` vs `waiting` 差异明显；thinking/working/done/error 四态仍回落 idle（包缺 `working`） |
 | macOS 面板六视图 | 过 | 本次 `audit:ui` 在 macOS 真窗口跑过，无溢出/低对比度/截断 |
 | macOS 桌宠窗口 | 部分 | 有 `.verify/running.png` 实拍；`focusable`/`acceptFirstMouse` 等细节仍需逐项复测 |
@@ -242,7 +245,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 热更新的 Windows 侧（`fs.watch` 抖动、路径大小写冲突） | 全链路已在 macOS 跑通（18 项单测 + 真窗口冒烟）；Windows 真机尚未复测 |
 | 主进程 / preload 热替换 | **不做**。Electron 无此能力；打包态遇到这类包只提示换安装包 |
 | 更新签名与验签 | 不做（内测不签名）；给了 `sha256` 就校验，没给只记日志 |
-| 联网自动更新 | 不做。一阶段只内测，装 updater 只会换来“更新失败后打不开” |
+| 联网自动更新 | 不做。一阶段只内测，装 updater 只会换来"更新失败后打不开" |
 | Windows 独占全屏（DirectX exclusive）之上不显示 | 技术无解，如实标注 |
 | 签名与公证产物 | 必须在 macOS 上构建，且需 Apple Developer 账号；**内测阶段不做** |
 | 多宠物并存 | 架构已留位（一宠一窗），MVP 只跑一只 |

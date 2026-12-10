@@ -114,12 +114,14 @@ for (const el of all) {
     const fs = parseFloat(st.fontSize);
     if (fs < 11) tinyText.push({ el: label(el), fontSize: fs });
 
-    // 分段控件的文字压在选中块上（它是兄弟节点，不是祖先），
-    // 不特判就会算出"深色字配深色底"的假警报。
-    const seg = el.closest(".seg, .segmented");
-    const thumb = seg ? seg.querySelector(".seg-thumb, [aria-pressed='true']") : null;
+    // 分段控件的文字压在选中块上（滑块是兄弟节点，不是祖先），
+    // 不特判就会算出“深色字配深色底”的假警报。
+    // `aria-pressed` 在按钮上，被量的是里面的 span，所以往上找最近的宿主。
+    const seg = el.closest(".segmented, .seg");
+    const host = el.closest("[aria-pressed]");
+    const thumb = seg ? seg.querySelector(".segmented-thumb, .seg-thumb") : null;
     const overThumb =
-      thumb && el.getAttribute("aria-pressed") === "true"
+      thumb && host?.getAttribute("aria-pressed") === "true"
         ? parse(getComputedStyle(thumb).backgroundColor)
         : null;
 

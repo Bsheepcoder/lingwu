@@ -20,11 +20,11 @@ npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 |---|---|
 | `npm run dev` | 构建并启动（改渲染层会自动重建） |
 | `npm run typecheck` | 三份 tsconfig：core / 主进程 / 渲染层 |
-| `npm test` | 68 项单测（core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 18） |
+| `npm test` | 79 项单测（core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 29） |
 | `npm run smoke` | 真窗口 + 逐态截图，需要角色包参数 |
 | `npm run smoke:update` | 热更新端到端：好包热更 + 坏包回滚 |
-| `npm run audit:ui` | 面板六视图的尺寸/溢出/对比度/点击目标测量 |
-| `npm run update:pack -- --version x.y.z` | 打一个本地热更新包 |
+| `npm run audit:ui` | 面板六视图的尺寸/溢出/对比度/点击目标 + 样式债扫描；加 `-- --strict` 时样式债不为零就失败 |
+| `npm run update:pack -- --version x.y.z` | 打一个本地热更新包（出包后自检：解压回读 + sha256） |
 | `npm run dist:win` / `dist:mac` | 出安装包（详见 [RELEASING.md](RELEASING.md)） |
 
 ## 提交前必须全绿
@@ -33,7 +33,7 @@ npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run typecheck && npm test
 ```
 
-改了 `panel.css`、`index.html` 或任何视图结构，**加跑** `npm run audit:ui`，并把 `report.json` 里新增的问题说明清楚（是修好了，还是本来就在）。这个脚本会量出肉眼看不出的东西——上一轮它抓到过"按钮被长路径挤成两行"和"横幅按钮高 42px"。
+改了 `panel.css`、`index.html` 或任何视图结构，**加跑** `npm run audit:ui -- --strict`，并把 `report.json` 里新增的问题说明清楚（是修好了，还是本来就在）。这个脚本会量出肉眼看不出的东西——上一轮它抓到过"按钮被长路径挤成两行"和"横幅按钮高 42px"。
 
 改了窗口、拖拽、穿透、焦点，说明**在哪个平台验过**。当前状态是 macOS 已实测、Windows 未实测（见 README 的平台矩阵），不要在 PR 里写"两端都没问题"。
 

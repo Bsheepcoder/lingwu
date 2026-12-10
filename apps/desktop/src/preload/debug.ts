@@ -34,6 +34,7 @@ const bridge: DebugBridge = {
   checkUpdate: () => ipcRenderer.invoke("update:check") as Promise<DebugStatus>,
   applyUpdate: () => ipcRenderer.invoke("update:apply") as Promise<ApplyResult>,
   openUpdateFolder: () => ipcRenderer.send("update:open-folder"),
+  rollbackUpdate: () => ipcRenderer.invoke("update:rollback") as Promise<ApplyResult>,
   onToast: (cb) => {
     ipcRenderer.on("panel:toast", (_e, t: { text: string; kind: "ok" | "error" }) => cb(t));
   },

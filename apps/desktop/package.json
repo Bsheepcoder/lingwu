@@ -14,6 +14,7 @@
     "test": "npm run build && node --test test/*.test.mjs",
     "smoke": "npm run build && node scripts/smoke.mjs",
     "smoke:update": "npm run build && node scripts/smoke-update.mjs",
+    "verify:update:ui": "npm run build && node scripts/verify-update-ui.mjs",
     "audit:ui": "npm run build && node scripts/audit-ui.mjs",
     "update:pack": "npm run build && node scripts/build-update.mjs",
     "dist:win": "npm run build && electron-builder --win --x64",

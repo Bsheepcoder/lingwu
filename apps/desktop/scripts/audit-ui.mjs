@@ -1,11 +1,15 @@
 /**
- * 面板 UI 审计：起一个隔离实例，逐视图测量并存截图。
+ * 面板 UI 审计：两层。
  *
- *   npm run audit:ui
- *   → apps/desktop/.ui-audit/{panel,library,plugins,scenes,settings,debug}.png + report.json
+ *  1. **样式债扫描**（纯静态，不起窗口）：圆角与字号是否只走档位、规则里有没有
+ *     直接写颜色、滚动条是不是只有一处、有没有 `transition: all`。
+ *  2. **运行时测量**：起一个隔离实例，逐视图截屏并量溢出、字号、点击目标、对比度。
  *
- * 测的是可验证项：溢出、字号、点击目标、对比度、截断、常驻元素。
- * 用它做回归——改完样式先跑这个，再看截图。
+ *   npm run audit:ui            # 报告，不因样式债失败
+ *   npm run audit:ui -- --strict # 样式债不为零就退出 1（改完用它验收）
+ *   npm run audit:ui -- --banner # 先把更新包塞进投递箱，量横幅
+ *
+ * 为什么要静态扫：这些规则靠人记会漏，文档里的清单没人跑。
  */
 
 import { spawn } from "node:child_process";
@@ -25,6 +29,85 @@ const userData = path.join(work, "userdata");
 const out = work;
 /** `--banner`：先把一个包塞进投递箱，让更新横幅真的显示出来再量。 */
 const withBanner = process.argv.includes("--banner");
+/** `--strict`：样式债不为零就失败。 */
+const strict = process.argv.includes("--strict");
+
+// ── 一、样式债扫描 ─────────────────────────────────────
+
+/**
+ * 规则只有五条，但每一条都能靠肉眼漏掉：
+ *  1. 颜色（hex / rgb / rgba）只能出现在 token 块（`:root` / `:root.light`）里；
+ *  2. 圆角只能用 var(--radius-*) 或 999px / 50%；
+ *  3. 字号只能用 var(--text-*)；
+ *  4. `::-webkit-scrollbar` 全站只有一处；
+ *  5. 不写 `transition: all`。
+ */
+const CSS = path.join(root, "src", "renderer", "debug", "panel.css");
+
+function scanStyleDebt(css) {
+  const body = css.replace(/:root(?:\.light)?\s*\{[^}]*\}/g, (m) =>
+    "\n".repeat(m.split("\n").length - 1),
+  );
+
+  const lineOf = (index) => body.slice(0, index).split("\n").length;
+  const collect = (re, keep = () => true) =>
+    [...body.matchAll(re)]
+      .filter((m) => keep(m))
+      .map((m) => ({ line: lineOf(m.index), text: m[0].trim() }));
+
+  /** 值取出来再判，不用 lookahead——`border-radius: var(...)` 会被回溯误伤。 */
+  const values = (prop) =>
+    collect(new RegExp(`${prop}:\\s*([^;]+);`, "g")).map((m) => ({
+      ...m,
+      value: m.text.slice(m.text.indexOf(":") + 1, -1).trim(),
+    }));
+
+  const allowedRadius = /^(var\(--radius-|999px$|50%$)/;
+  const allowedSize = /^var\(--text-/;
+
+  return {
+    // 颜色只准出现在 token 块里；此处扫的是“规则内的字面量”
+    hex: collect(/#[0-9a-fA-F]{3,8}\b/g),
+    rgb: collect(/\brgba?\(/g),
+    radiusLiteral: values("border-radius").filter((m) => !allowedRadius.test(m.value)),
+    fontSizeLiteral: values("font-size").filter((m) => !allowedSize.test(m.value)),
+    scrollbar: collect(/::-webkit-scrollbar/g),
+    transitionAll: collect(/transition:\s*all/g),
+  };
+}
+
+const cssSource = await readFile(CSS, "utf8");
+const debt = scanStyleDebt(cssSource);
+const debtTotal =
+  debt.hex.length +
+  debt.rgb.length +
+  debt.radiusLiteral.length +
+  debt.fontSizeLiteral.length +
+  Math.max(0, debt.scrollbar.length - 1) +
+  debt.transitionAll.length;
+
+console.log(`\n[ui-audit] 样式债（panel.css ${cssSource.split("\n").length} 行）`);
+const showDebt = (label, list, allow = 0) => {
+  const over = Math.max(0, list.length - allow);
+  const mark = over === 0 ? "·" : "×";
+  console.log(`   ${mark} ${label}: ${list.length}${allow ? `（允许 ${allow}）` : ""}`);
+  if (over > 0) {
+    for (const item of list.slice(0, 6)) console.log(`       L${item.line}: ${item.text}`);
+    if (list.length > 6) console.log(`       …还有 ${list.length - 6} 处`);
+  }
+};
+showDebt("规则内的 hex 颜色", debt.hex);
+showDebt("规则内的 rgb()/rgba()", debt.rgb);
+showDebt("圆角写死像素", debt.radiusLiteral);
+showDebt("字号写死像素", debt.fontSizeLiteral);
+showDebt("手写滚动条", debt.scrollbar, 1);
+showDebt("transition: all", debt.transitionAll);
+console.log(`   → 合计 ${debtTotal} 处${debtTotal === 0 ? "，干净" : ""}`);
+if (strict && debtTotal > 0) {
+  console.error("[ui-audit] --strict：样式债未清零");
+  process.exit(1);
+}
+
 
 await rm(work, { recursive: true, force: true });
 await mkdir(userData, { recursive: true });

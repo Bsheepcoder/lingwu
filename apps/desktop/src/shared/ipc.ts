@@ -183,6 +183,9 @@ export interface UpdateChanges {
   preload: number;
 }
 
+/** 一次应用要跨过的四步。卡住时阶段名就是唯一的排障信息。 */
+export type ApplyStage = "extract" | "characters" | "swap" | "state";
+
 export interface UpdateState {
   phase: UpdatePhase;
   /** 包里的版本；没有可用包时等于 current。 */
@@ -200,6 +203,12 @@ export interface UpdateState {
   error: string | undefined;
   /** 投递目录。面板要显示它、要能一键打开——这是本地通道的说明书。 */
   inboxDir: string;
+  /** 仅在 applying 时有值：当前在做什么。 */
+  stage: ApplyStage | undefined;
+  /** 本阶段的开始时间（epoch ms）；界面用它算“已用时”。 */
+  stageStartedAt: number | undefined;
+  /** 当前阶段超过 90 秒。不中断，只如实告知。 */
+  stuck: boolean;
 }
 
 /** 回执的两种语气：成功用陈述，失败用告警色并停久一点。 */
@@ -258,6 +267,13 @@ export interface DebugBridge {
   applyUpdate(): Promise<ApplyResult>;
   /** 打开投递目录，让用户知道包该放哪儿。 */
   openUpdateFolder(): void;
+  /**
+   * 回到上一版。
+   *
+   * 这是整个面板里**唯一必须重启**的操作：渲染层路径变了，已加载的页面不会自己换。
+   * 返回 `restarted` 为真时进程正在退出，调用方不要再碰 DOM。
+   */
+  rollbackUpdate(): Promise<ApplyResult>;
   /** 主进程发来的一句回执（双击坏包、切换失败之类，界面上必须有解释）。 */
   onToast(cb: (t: { text: string; kind: ToastKind }) => void): void;
   closePanel(): void;

@@ -44,6 +44,18 @@ const REQUIRED = [
   "renderer/pet/pet.js",
 ];
 
+/**
+ * 一次应用要跨过四步，每一步都可能慢：解压、落角色、换渲染层、写状态。
+ * 把它们叫出名字，是因为"正在更新"这四个字在卡住时什么都说明不了。
+ */
+export type ApplyStage = "extract" | "characters" | "swap" | "state";
+
+/** 超过这么久还没推进到下一阶段，就当它卡了（不中断，只如实说）。 */
+export const STUCK_AFTER_MS = 90_000;
+
+/** 投递箱补查周期。本地目录，成本只有一次 stat 与一次版本比较。 */
+export const PERIODIC_CHECK_MS = 3 * 60_000;
+
 const ALLOWED_EXT = /\.(html|css|js|json|woff2|woff|png|jpe?g|webp|svg|gif|webm|mp4)$/i;
 
 const KEEP_BROKEN = 2;
@@ -112,6 +124,8 @@ export class UpdateService {
   private watcher: FSWatcher | undefined;
   private onChange: ((s: UpdateState) => void) | undefined;
   private applying = false;
+  private periodic: NodeJS.Timeout | undefined;
+  private stageStartedAt = 0;
 
   constructor(
     private readonly opts: {
@@ -139,6 +153,9 @@ export class UpdateService {
       appliedAt: undefined,
       error: undefined,
       inboxDir: opts.inboxDir,
+      stage: undefined,
+      stageStartedAt: undefined,
+      stuck: false,
     };
   }
 
@@ -211,7 +228,30 @@ export class UpdateService {
   }
 
   get(): UpdateState {
-    return { ...this.state, changes: { ...this.state.changes }, notes: [...this.state.notes] };
+    const now = Date.now();
+    // 卡死判定不放后台定时器：没有谁在等就不需要刷。每次读取时算一次就够。
+    const stuck =
+      this.state.phase === "applying" &&
+      this.stageStartedAt > 0 &&
+      now - this.stageStartedAt > STUCK_AFTER_MS;
+    return {
+      ...this.state,
+      stuck,
+      changes: { ...this.state.changes },
+      notes: [...this.state.notes],
+    };
+  }
+
+  /** 推进到下一阶段，并把"这一步什么时候开始的"记下来。 */
+  private enterStage(stage: ApplyStage): void {
+    this.stageStartedAt = Date.now();
+    this.state = {
+      ...this.state,
+      stage,
+      stageStartedAt: this.stageStartedAt,
+      stuck: false,
+    };
+    this.onChange?.(this.get());
   }
 
   async currentVersion(): Promise<string> {
@@ -349,7 +389,13 @@ export class UpdateService {
     }
   }
 
-  /** 监视投递箱（400ms 防抖：Windows 上一次写入会触发多条事件）。 */
+  /**
+   * 监视投递箱（400ms 防抖：Windows 上一次写入会触发多条事件）。
+   *
+   * 同时起一个周期补查：`fs.watch` 在三种情况下会静默失效（网络盘不支持、
+   * 编辑器先写临时文件再改名、监听建立前的窗口期），那时用户放进去的包
+   * 永远不会被发现。本地目录轮询只要一次 `stat`，代价可忽略。
+   */
   watch(onChange: (s: UpdateState) => void): () => void {
     this.onChange = onChange;
     let timer: NodeJS.Timeout | undefined;
@@ -362,10 +408,34 @@ export class UpdateService {
       });
       this.watcher.on("error", () => this.closeWatcher());
     } catch {
-      // 某些网络盘不支持 watch：退化成"打开面板时检查一次"
+      // 某些网络盘不支持 watch：退化成周期补查 + 打开面板时检查
       this.closeWatcher();
     }
-    return () => this.closeWatcher();
+
+    this.startPeriodicCheck();
+    return () => {
+      if (timer) clearTimeout(timer);
+      this.closeWatcher();
+      this.stopPeriodicCheck();
+    };
+  }
+
+  private startPeriodicCheck(): void {
+    if (this.periodic) return;
+    const tick = (): void => {
+      // 正在应用时不抢：check 会清掉 pending，正好把 apply 弄坏
+      if (this.applying || this.state.phase === "applying") return;
+      void this.check().then((s) => this.onChange?.(s));
+    };
+    this.periodic = setInterval(tick, PERIODIC_CHECK_MS);
+    // 不把进程钉在事件循环里
+    this.periodic.unref?.();
+  }
+
+  private stopPeriodicCheck(): void {
+    if (!this.periodic) return;
+    clearInterval(this.periodic);
+    this.periodic = undefined;
   }
 
   private closeWatcher(): void {
@@ -405,8 +475,8 @@ export class UpdateService {
     }
 
     this.applying = true;
-    this.state = { ...this.state, phase: "applying", error: undefined };
-    this.onChange?.(this.get());
+    this.state = { ...this.state, phase: "applying", error: undefined, stuck: false };
+    this.enterStage("extract");
 
     const staging = this.stagingRoot;
     try {
@@ -426,18 +496,30 @@ export class UpdateService {
       await mkdir(staging, { recursive: true });
 
       await this.writeRenderer(plan, staging);
+      this.enterStage("characters");
       const installedCharacters = await this.installCharacters(plan);
+      this.enterStage("swap");
       await this.swapRenderer(staging);
-      await this.writeState({
+      this.enterStage("state");
+
+      /*
+       * 回滚目标要包括"安装目录那版"。
+       *
+       * 第一次热更时 `persisted` 是空的（还没有 state.json），若此时把
+       * previous 也置空，用户就把 0.1.1（安装目录）永久弄丢了——之后
+       * 想回去只能重装。而 rollback() 本来就会在"有 previous、但没有
+       * previous 目录"时回落安装目录，所以只要把版本号记上就够了。
+       */
+      const base = this.persisted ?? { version: APP_VERSION, appliedAt: 0 };
+      const nextState: PersistedState = {
         version,
         appliedAt: Date.now(),
-        previous: this.persisted
-          ? { version: this.persisted.version, appliedAt: this.persisted.appliedAt }
-          : undefined,
+        previous: { version: base.version, appliedAt: base.appliedAt },
         pendingVerify: true,
         verifyAttempts: 0,
         characters: installedCharacters,
-      });
+      };
+      await this.writeState(nextState);
 
       // 开发态才允许覆盖主进程产物；打包态前面已经拒绝
       if (!this.opts.packaged && (plan.changes.main > 0 || plan.changes.preload > 0)) {
@@ -445,16 +527,7 @@ export class UpdateService {
       }
 
       const requiresRestart = plan.changes.main > 0 || plan.changes.preload > 0;
-      this.persisted = {
-        version,
-        appliedAt: Date.now(),
-        previous: this.persisted
-          ? { version: this.persisted.version, appliedAt: this.persisted.appliedAt }
-          : undefined,
-        pendingVerify: true,
-        verifyAttempts: 0,
-        characters: installedCharacters,
-      };
+      this.persisted = nextState;
       this.pending = undefined;
       this.applying = false;
 
@@ -467,7 +540,11 @@ export class UpdateService {
         appliedAt: this.persisted.appliedAt,
         previous: this.persisted.previous,
         error: undefined,
+        stage: undefined,
+        stageStartedAt: undefined,
+        stuck: false,
       };
+      this.stageStartedAt = 0;
       this.onChange?.(this.get());
 
       return {
@@ -480,10 +557,18 @@ export class UpdateService {
       };
     } catch (e) {
       this.applying = false;
+      this.stageStartedAt = 0;
       await rm(staging, { recursive: true, force: true });
       this.pending = undefined;
       const msg = message(e);
-      this.state = { ...this.state, phase: "error", error: msg };
+      this.state = {
+        ...this.state,
+        phase: "error",
+        error: msg,
+        stage: undefined,
+        stageStartedAt: undefined,
+        stuck: false,
+      };
       this.onChange?.(this.get());
       return { ok: false, phase: "error", message: `更新失败：${msg}`, restarted: false };
     }

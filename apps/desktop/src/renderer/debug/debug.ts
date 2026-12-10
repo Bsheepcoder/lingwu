@@ -108,6 +108,37 @@ async function runUpdate(): Promise<void> {
   button.disabled = false;
 }
 
+/**
+ * 回到上一版。
+ *
+ * 主进程会自己重启，所以这里不可能拿到“成功”之后的渲染时机；
+ * 只在失败时给一句回执。
+ */
+async function rollbackUpdate(): Promise<void> {
+  const result = await bridge.rollbackUpdate();
+  if (result.restarted) return;
+  if (!result.ok) toast(result.message, "error");
+  render(await bridge.getStatus());
+}
+
+/**
+ * 更新中每秒重渲染一次。
+ *
+ * 主进程只在阶段变化时推送，而界面上要显示“已用时 N 秒”——没有这个定时器，
+ * 秒数会永远停在阶段切换那一刻，反而更像卡死了。
+ */
+let applyingTicker: number | undefined;
+function syncApplyingTicker(running: boolean): void {
+  if (running && applyingTicker === undefined) {
+    applyingTicker = window.setInterval(() => {
+      if (latest) views.settings.update(latest);
+    }, 1000);
+  } else if (!running && applyingTicker !== undefined) {
+    window.clearInterval(applyingTicker);
+    applyingTicker = undefined;
+  }
+}
+
 const ctx: ViewContext = {
   bridge,
   toast,
@@ -116,6 +147,7 @@ const ctx: ViewContext = {
   },
   importPack,
   runUpdate,
+  rollbackUpdate,
 };
 
 const views: Record<PanelView, ViewInstance> = {
@@ -225,6 +257,9 @@ function render(status: DebugStatus): void {
   applyTheme(status.settings.theme);
   renderStage(status);
   renderUpdate(status);
+  // 更新中要让“已用时”每秒跳动，否则秒数停在阶段切换那一刻，看着像卡死
+  syncApplyingTicker(status.update.phase === "applying");
+
 
   const target = targetFor(status);
   if (!target) return;

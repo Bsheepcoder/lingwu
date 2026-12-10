@@ -111,6 +111,9 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
       appliedAt: undefined,
       error: undefined,
       inboxDir: "~/Library/Application Support/Homeport/updates",
+      stage: undefined,
+      stageStartedAt: undefined,
+      stuck: false,
     },
     log: [
       { at: Date.now() - 4200, from: "offline", to: "idle", reason: "preview" },
@@ -237,6 +240,14 @@ export function createPreviewBridge(): PreviewBridge {
     },
     openUpdateFolder(): void {
       toast("预览模式：桌面版会打开更新目录");
+    },
+    async rollbackUpdate() {
+      return {
+        ok: false,
+        phase: "idle" as const,
+        message: "预览模式没有可回退的版本",
+        restarted: false,
+      };
     },
     onToast(cb): void {
       toastListeners.push(cb);

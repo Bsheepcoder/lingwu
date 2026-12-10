@@ -30,3 +30,5 @@ apps/desktop/.smoke-shots/
 apps/desktop/updates-out/
 apps/desktop/.smoke-update/
 apps/desktop/.ui-audit/
+# 更新界面验证的隔离数据与截图
+apps/desktop/.verify-update/

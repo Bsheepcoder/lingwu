@@ -26,6 +26,8 @@ import { fileURLToPath } from "node:url";
 
 import { zipSync } from "fflate";
 
+import { verifyUpdateArtifact } from "./verify-update-artifact.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
 
@@ -114,7 +116,20 @@ const manifest = {
 };
 await writeFile(path.join(outDir, "update.json"), JSON.stringify(manifest, null, 2), "utf8");
 
+// ── 自检：把产出的 zip 解回来，当外人验一遍 ──────────────
+//
+// 前面那段只查了**输入目录**；产物是否真的完整是另一件事：
+// 写盘失败、zipSync 静默丢条目、清单写错名字，输入都看不出来。
+const problems = await verifyUpdateArtifact({ outDir, version, zipName, expected: sorted });
+
+if (problems.length) {
+  console.error("[update:pack] 自检未通过：");
+  for (const p of problems) console.error(`  × ${p}`);
+  process.exit(1);
+}
+
 const kb = (zip.byteLength / 1024).toFixed(1);
 console.log(`[update:pack] ${zipName}  ${kb} KB  ${Object.keys(sorted).length} 个文件`);
+console.log(`[update:pack] 自检通过：解得出全部条目、sha256 对得上、无主进程文件`);
 console.log(`[update:pack] 清单 → ${path.join(outDir, "update.json")}`);
 console.log(`[update:pack] 投递：把这两个文件一起复制到 面板 → 设置 → 更新目录`);

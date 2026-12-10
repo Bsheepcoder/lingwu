@@ -21,7 +21,8 @@
     "dist:mac": "npm run dist:mac -w @desktop-pet/desktop --",
     "audit:ui": "npm run audit:ui -w @desktop-pet/desktop --",
     "update:pack": "npm run update:pack -w @desktop-pet/desktop --",
-    "smoke:update": "npm run smoke:update -w @desktop-pet/desktop --"
+    "smoke:update": "npm run smoke:update -w @desktop-pet/desktop --",
+    "verify:update:ui": "npm run verify:update:ui -w @desktop-pet/desktop"
   },
   "devDependencies": {
     "typescript": "^5.6.3"

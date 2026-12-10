@@ -88,10 +88,14 @@ export function iconButton(opts: {
   onClick: () => void;
   class?: string;
   size?: 12 | 14 | 16 | 24 | 28;
+  /** `ghost`（默认）无底无框，`field` 带一层 muted 底。 */
+  variant?: "ghost" | "field";
 }): HTMLButtonElement {
   const btn = h("button", {
     id: opts.id,
-    class: `icon-button${opts.class ? ` ${opts.class}` : ""}`,
+    class: `icon-button${opts.variant === "field" ? " field" : ""}${
+      opts.class ? ` ${opts.class}` : ""
+    }`,
     type: "button",
     ariaLabel: opts.label,
     title: opts.label,
@@ -105,9 +109,11 @@ export function button(opts: {
   id?: string;
   label: string;
   onClick: () => void;
-  variant?: "primary" | "ghost" | "link";
+  variant?: "primary" | "field" | "ghost" | "link";
   icon?: IconName;
   disabled?: boolean;
+  /** 额外子节点：用于“标签后面还要跟一个小点/计数”的情形。 */
+  extra?: Child;
 }): HTMLButtonElement {
   const btn = h("button", {
     id: opts.id,
@@ -116,13 +122,37 @@ export function button(opts: {
     disabled: opts.disabled,
   });
   if (opts.icon) btn.append(icon(opts.icon, 14));
-  btn.append(h("span", { text: opts.label }));
+  if (opts.label) btn.append(h("span", { text: opts.label }));
+  if (opts.extra) btn.append(opts.extra);
   btn.addEventListener("click", opts.onClick);
   return btn;
 }
 
 export function divider(className = ""): HTMLElement {
   return h("div", { class: `divider${className ? ` ${className}` : ""}`, role: "separator" });
+}
+
+/**
+ * 行式按钮：整行可点、语义是按钮、长相是列表行。
+ *
+ * 角色库的条目、导入行、调试梯子的每一格都是这个形状。
+ * 它们不该长成 `.button`（那是一条按钮，不是一行），也不该在视图里
+ * 各自拼一遍 `<button class=...>`——那样两边会慢慢分叉。
+ */
+export function rowButton(opts: {
+  class: string;
+  label: string;
+  onClick?: () => void;
+  dataset?: Record<string, string>;
+}): HTMLButtonElement {
+  const btn = h("button", {
+    class: opts.class,
+    type: "button",
+    ariaLabel: opts.label,
+    dataset: opts.dataset,
+  });
+  if (opts.onClick) btn.addEventListener("click", opts.onClick);
+  return btn;
 }
 
 export function badge(text: string, tone: "default" | "accent" | "muted" = "default"): HTMLSpanElement {
@@ -198,11 +228,18 @@ export function toggle(opts: {
   return { el, set };
 }
 
+/**
+ * 滑条。
+ *
+ * `onInput` 每一格都调（本地预览），`onCommit` 只在松手 / 键盘结束时调（写设置、
+ * 走 IPC）。不拆的话拖一次会发几十次 IPC，靠 debounce 兜——能用，但语义不对。
+ */
 export function slider(opts: {
   id?: string;
   label: string;
   value: number;
   onInput: (value: number) => void;
+  onCommit?: (value: number) => void;
 }): { el: HTMLInputElement; set: (value: number) => void } {
   const input = h("input", {
     id: opts.id,
@@ -225,6 +262,7 @@ export function slider(opts: {
     paint();
     opts.onInput(value);
   });
+  input.addEventListener("change", () => opts.onCommit?.(Number(input.value)));
   set(opts.value);
   input.value = String(value);
   return { el: input, set };
@@ -237,6 +275,10 @@ export function segmented<T extends string>(opts: {
   onChange: (value: T) => void;
 }): { el: HTMLElement; set: (value: T) => void } {
   const el = h("div", { class: "segmented", role: "group", ariaLabel: opts.ariaLabel });
+  // 两个 CSS 变量：--n 决定滑块宽度，--i 决定它停在第几格
+  el.style.setProperty("--n", String(opts.options.length));
+  el.append(h("span", { class: "segmented-thumb" }));
+
   const buttons: { value: T; el: HTMLButtonElement }[] = [];
   for (const option of opts.options) {
     const btn = h("button", {
@@ -253,12 +295,16 @@ export function segmented<T extends string>(opts: {
     el.append(btn);
     buttons.push({ value: option.value, el: btn });
   }
+
   const set = (value: T): void => {
-    for (const button of buttons) {
+    let index = 0;
+    for (const [i, button] of buttons.entries()) {
       const on = button.value === value;
+      if (on) index = i;
       button.el.setAttribute("aria-pressed", String(on));
       button.el.classList.toggle("active", on);
     }
+    el.style.setProperty("--i", String(index));
   };
   set(opts.value);
   return { el, set };
@@ -279,7 +325,7 @@ export function navTile(opts: {
     dataset: { go: opts.view },
   });
   const iconWrap = h("span", { class: "nav-icon" });
-  iconWrap.append(icon(opts.icon, 24));
+  iconWrap.append(icon(opts.icon, 16));
   const copy = h("span", { class: "nav-copy" });
   copy.append(h("span", { class: "nav-label", text: opts.label }));
   const note = h("span", { id: opts.noteId, class: "nav-note", text: opts.note });

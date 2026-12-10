@@ -27,6 +27,7 @@ import {
   linkRow,
   navTile,
   pageHeader,
+  rowButton,
   sectionLabel,
   segmented,
   settingRow,
@@ -39,7 +40,10 @@ export interface ViewContext {
   toast: (text: string, kind?: "ok" | "error") => void;
   go: (view: PanelView) => void;
   importPack: () => Promise<void>;
+  /** 打开目录 / 应用已发现的更新，两件事由它自己分派。 */
   runUpdate: () => Promise<void>;
+  /** 回到上一版（会重启）。 */
+  rollbackUpdate: () => Promise<void>;
 }
 
 export interface ViewInstance {
@@ -99,10 +103,9 @@ function thumbnail(summary: CharacterSummary): HTMLElement {
 }
 
 function characterEntry(summary: CharacterSummary, ctx: ViewContext): HTMLButtonElement {
-  const row = h("button", {
+  const row = rowButton({
     class: `entry${summary.active ? " active" : ""}`,
-    type: "button",
-    ariaLabel: `${summary.name}${summary.active ? "，正在使用" : "，切换到这个角色"}`,
+    label: `${summary.name}${summary.active ? "，正在使用" : "，切换到这个角色"}`,
   });
   row.append(thumbnail(summary));
 
@@ -141,7 +144,7 @@ function sceneCard(scene: SceneView, activeId: string | undefined): HTMLElement 
   const el = h("section", { class: `scene-card${scene.required ? "" : " custom"}` });
   const head = h("header", { class: "scene-head" });
   head.append(h("h2", { class: "scene-title", text: scene.label }));
-  head.append(badge(scene.required ? "必备" : "自定义", scene.required ? "accent" : "muted"));
+  head.append(badge(scene.required ? "必备" : "自定义", scene.required ? "default" : "muted"));
   head.append(h("span", { class: "scene-count", text: `${scene.actions.length} 段` }));
   el.append(head);
 
@@ -198,7 +201,10 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     id: "p-scale",
     label: "角色比例",
     value: 50,
+    // 拖动时实时缩放（看得到才叫“调”）；松手再确认一次，
+    // 保证快速拖拽期间丢掉的中间值不会让富物停在半途
     onInput: (value) => void ctx.bridge.setScale(value),
+    onCommit: (value) => void ctx.bridge.setScale(value),
   });
   const scaleControl = h("div", { class: "range-control" });
   scaleControl.append(h("span", { class: "range-end", text: "小" }), scale.el, h("span", { class: "range-end", text: "大" }));
@@ -340,10 +346,10 @@ export function createLibraryView(ctx: ViewContext): ViewInstance {
       list.textContent = "";
       for (const summary of listFor(status)) list.append(characterEntry(summary, ctx));
 
-      const importRow = h("button", {
+      const importRow = rowButton({
         class: "entry entry-import",
-        type: "button",
-        ariaLabel: "导入角色包",
+        label: "导入角色包",
+        onClick: () => void ctx.importPack(),
       });
       const plus = h("span", { class: "entry-thumb entry-thumb-empty" });
       plus.append(icon("plus", 24));
@@ -352,7 +358,6 @@ export function createLibraryView(ctx: ViewContext): ViewInstance {
       copy.append(h("span", { class: "entry-name", text: "导入角色包" }));
       copy.append(h("span", { class: "entry-note", text: "选一个 zip 或 petpkg，立刻换成本人" }));
       importRow.append(copy, h("span", { class: "entry-tail", text: "zip / petpkg" }));
-      importRow.addEventListener("click", () => void ctx.importPack());
       list.append(importRow);
     },
   };
@@ -436,6 +441,18 @@ const UPDATE_LABEL: Record<DebugStatus["update"]["phase"], string> = {
   error: "重试",
 };
 
+/**
+ * 阶段名。"更新中"这三个字在卡住时什么都不说明，所以 applying 时换成具体一步。
+ * 对照 open-vetta：它把“90% 之后是本地准备而非网络”写进产物语义，
+ * 目的是让用户报告的问题能直接定位到某一层。
+ */
+const STAGE_LABEL: Record<NonNullable<DebugStatus["update"]["stage"]>, string> = {
+  extract: "解压文件",
+  characters: "安装角色",
+  swap: "替换渲染层",
+  state: "收尾",
+};
+
 export function createSettingsView(ctx: ViewContext): ViewInstance {
   const el = makeView("settings");
   const header = pageHeader({
@@ -467,6 +484,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     label: "角色比例",
     value: 50,
     onInput: (value) => void ctx.bridge.setScale(value),
+    onCommit: (value) => void ctx.bridge.setScale(value),
   });
   const scaleControl = h("div", { class: "range-control" });
   scaleControl.append(h("span", { class: "range-end", text: "小" }), scale.el, h("span", { class: "range-end", text: "大" }));
@@ -501,18 +519,37 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const updateDir = h("p", { id: "s-update-dir", class: "setting-sub", text: "把更新包放进这个文件夹" });
   const updateDot = h("span", { id: "s-update-dot", class: "update-dot", hidden: true });
   const updateLabel = h("span", { id: "s-update-action-label", text: "打开目录" });
-  const updateAction = h("button", {
+  // 设置行右侧的操作：用统一的 field 变体，不自己拼一套按钮
+  const updateAction = button({
     id: "s-update-action",
-    class: "update-action",
-    type: "button",
+    label: "",
+    variant: "field",
+    extra: h("span", { class: "update-action-inner" }),
+    onClick: () => {
+      if (!updateAction.disabled) void ctx.runUpdate();
+    },
   });
-  updateAction.append(updateDot, updateLabel);
-  updateAction.addEventListener("click", () => {
-    if (!updateAction.disabled) void ctx.runUpdate();
-  });
+  updateAction.querySelector(".update-action-inner")!.append(updateDot, updateLabel);
   const updateRow = settingRow({ title: "软件更新", control: updateAction });
   updateRow.querySelector(".setting-copy")!.append(updateDir);
   const updateCard = card("settings-group", updateRow);
+
+  // 回退：只有真的有上一版时才出现。它必须重启，文案要说清楚。
+  const rollbackRow = linkRow({
+    id: "s-rollback",
+    title: "回到上一版",
+    sub: "滚回更新前的版本，会重启应用",
+    action: "回退",
+    onClick: () => {
+      if (rollbackRow.disabled) return;
+      rollbackRow.disabled = true;
+      void ctx.rollbackUpdate().finally(() => {
+        rollbackRow.disabled = false;
+      });
+    },
+  });
+  rollbackRow.hidden = true;
+  updateCard.append(divider(), rollbackRow);
 
   const debugRow = linkRow({
     title: "调试视图",
@@ -540,10 +577,32 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       updateDir.textContent = "把更新包放进这个文件夹";
       updateDir.title = status.update.inboxDir;
       const phase = status.update.phase;
-      updateLabel.textContent = UPDATE_LABEL[phase];
+      const stage = status.update.stage;
+      const stuck = status.update.stuck;
+
+      // applying 时说清楚在哪一步：卡住时这一句就是唯一的排障信息
+      updateLabel.textContent =
+        phase === "applying" && stage ? STAGE_LABEL[stage] : UPDATE_LABEL[phase];
       updateAction.dataset.phase = phase;
       updateAction.disabled = phase === "applying" || phase === "applied";
       updateDot.hidden = phase !== "available";
+
+      if (phase === "applying") {
+        const secs = status.update.stageStartedAt
+          ? Math.max(1, Math.round((Date.now() - status.update.stageStartedAt) / 1000))
+          : 0;
+        updateDir.textContent = stuck
+          ? `已在「${stage ? STAGE_LABEL[stage] : "更新"}」停留 ${secs} 秒，可能卡住了 · 重启应用即可恢复`
+          : secs > 0
+            ? `${STAGE_LABEL[stage ?? "extract"]} · 已用时 ${secs} 秒`
+            : "正在应用更新";
+      }
+
+      // 回退行只在真的有上一版、且当前不是 applying 时出现
+      const prev = status.update.previous;
+      const canRollback = Boolean(prev) && phase !== "applying";
+      rollbackRow.hidden = !canRollback;
+      if (prev) rollbackRow.title = `上一版 v${prev.version}`;
 
       const effective = status.effectiveVersion ?? status.appVersion;
       version.textContent = effective ? `v${effective} · 内测` : "内测版";
@@ -581,18 +640,17 @@ export function createDebugView(ctx: ViewContext): ViewInstance {
   const ladder = h("div", { id: "d-ladder", class: "ladder" });
   const rungs = new Map<UnifiedState, HTMLButtonElement>();
   for (const rung of RUNGS) {
-    const btn = h("button", {
+    const btn = rowButton({
       class: "rung",
-      type: "button",
+      label: `${STATE_LABEL[rung.key].name}，优先级 ${rung.n}`,
       dataset: { state: rung.key, on: "0" },
-      ariaLabel: `${STATE_LABEL[rung.key].name}，优先级 ${rung.n}`,
+      onClick: () => ctx.bridge.setState(rung.key),
     });
     const bar = h("span", { class: "rung-bar" });
     bar.style.width = `${30 + rung.n * 11}px`;
     bar.append(h("span", { text: rung.key === "offline" ? "离线" : STATE_LABEL[rung.key].name }));
     btn.append(bar, h("span", { class: "rung-num", text: String(rung.n) }));
     btn.append(h("span", { class: "rung-key", text: rung.key }));
-    btn.addEventListener("click", () => ctx.bridge.setState(rung.key));
     ladder.append(btn);
     rungs.set(rung.key, btn);
   }

@@ -25,6 +25,8 @@
 
 :root {
 	color-scheme: dark;
+
+	/* ── 颜色：只在这里出现字面量 ─────────────────────── */
 	--bg: #0d0c0a;
 	--surface: #12110e;
 	--panel: #1a1815;
@@ -42,13 +44,47 @@
 	--on-primary: #07120d;
 	--danger: #e87367;
 	--danger-weak: rgba(232, 115, 103, 0.12);
+
+	/* 可更新是“待办”，与“正在运行”的玉色分开 */
+	--warning: #e0a75a;
+	--warning-weak: rgba(224, 167, 90, 0.14);
+	--on-warning: #1a1206;
+
+	/* ── 舞台：四层光 + 两层影 ────────────────────────── */
 	--stage-bg: #151310;
 	--stage-glow: rgba(255, 214, 160, 0.08);
 	--stage-floor: rgba(0, 0, 0, 0.34);
-	--shadow: 0 18px 50px rgba(0, 0, 0, 0.32);
-	--radius-lg: 20px;
-	--radius-md: 14px;
+	--stage-edge: rgba(255, 255, 255, 0.015);
+	--stage-vignette: rgba(0, 0, 0, 0.24);
+	--stage-contact: rgba(0, 0, 0, 0.4);
+	--stage-drop: rgba(0, 0, 0, 0.34);
+
+	--shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+
+	/* ── 圆角：五档，规则里只准引用档名 ───────────────── */
+	--radius-xs: 8px;
 	--radius-sm: 10px;
+	--radius-md: 14px;
+	--radius-lg: 20px;
+	--radius-full: 999px;
+
+	/* ── 字号：六档。中文 11px 是下限 ─────────────────── */
+	--text-caption: 11px;
+	--text-body: 12px;
+	--text-base: 13px;
+	--text-lead: 14px;
+	--text-title: 20px;
+	--text-display: 28px;
+
+	/* ── 动效：两种时长。颜色快、位移慢，同一条曲线 ───── */
+	--dur-fast: 120ms;
+	--dur-move: 200ms;
+	--ease-move: cubic-bezier(0.22, 1, 0.36, 1);
+
+	/* ── 尺寸 ─────────────────────────────────────────── */
+	--row-h: 60px;
+
+	/* ── 字体 ─────────────────────────────────────────── */
 	--font-display: "Stack Sans Headline", "PingFang SC", "Microsoft YaHei", ui-sans-serif,
 		system-ui, sans-serif;
 	--font-sans: "Stack Sans Text", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui,
@@ -56,8 +92,10 @@
 	--mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
 }
 
+/* 亮色只覆盖颜色与光效，不覆盖圆角/字号/动效/尺寸——那几组是两套主题共用的 */
 :root.light {
 	color-scheme: light;
+
 	--bg: #eee9df;
 	--surface: #f5f1e8;
 	--panel: #fdfaf3;
@@ -75,10 +113,20 @@
 	--on-primary: #f6fffa;
 	--danger: #b23c31;
 	--danger-weak: rgba(178, 60, 49, 0.1);
+
+	--warning: #9a5f12;
+	--warning-weak: rgba(154, 95, 18, 0.12);
+	--on-warning: #fffaf0;
+
 	--stage-bg: #e6dfd2;
 	--stage-glow: rgba(255, 255, 255, 0.6);
 	--stage-floor: rgba(94, 75, 47, 0.16);
-	--shadow: 0 18px 50px rgba(83, 63, 35, 0.12);
+	--stage-edge: rgba(60, 46, 28, 0.02);
+	--stage-vignette: rgba(110, 86, 52, 0.08);
+	--stage-contact: rgba(90, 72, 46, 0.18);
+	--stage-drop: rgba(83, 63, 35, 0.2);
+
+	--shadow: 0 8px 24px rgba(83, 63, 35, 0.12);
 }
 
 * {
@@ -96,7 +144,7 @@ body {
 	background: var(--bg);
 	color: var(--fg);
 	font-family: var(--font-sans);
-	font-size: 13px;
+	font-size: var(--text-base);
 	line-height: 1.5;
 	-webkit-font-smoothing: antialiased;
 	user-select: none;
@@ -201,14 +249,14 @@ input:focus-visible {
 	height: 30px;
 	padding: 0;
 	border: 0;
-	border-radius: 8px;
+	border-radius: var(--radius-xs);
 	background: transparent;
 	color: var(--tick);
 	cursor: pointer;
 	-webkit-app-region: no-drag;
 	transition:
-		color 120ms ease,
-		background-color 120ms ease;
+		color var(--dur-fast) ease,
+		background-color var(--dur-fast) ease;
 }
 
 .win-close:hover {
@@ -222,10 +270,10 @@ input:focus-visible {
 	left: 18px;
 	padding: 3px 9px;
 	border: 1px solid var(--line-strong);
-	border-radius: 999px;
+	border-radius: var(--radius-full);
 	background: color-mix(in srgb, var(--panel) 82%, transparent);
 	color: var(--muted);
-	font-size: 11px;
+	font-size: var(--text-caption);
 	line-height: 1.4;
 	letter-spacing: 0.01em;
 	pointer-events: none;
@@ -242,7 +290,7 @@ input:focus-visible {
 	border: 1px solid var(--line);
 	border-radius: var(--radius-lg);
 	background: var(--stage-bg);
-	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.015);
+	box-shadow: inset 0 0 0 1px var(--stage-edge);
 }
 
 .stage-art {
@@ -283,11 +331,11 @@ input:focus-visible {
 }
 
 .stage-vignette {
-	box-shadow: inset 0 0 90px 28px rgba(0, 0, 0, 0.24);
+	box-shadow: inset 0 0 90px 28px var(--stage-vignette);
 }
 
 .light .stage-vignette {
-	box-shadow: inset 0 0 80px 24px rgba(110, 86, 52, 0.08);
+	box-shadow: inset 0 0 80px 24px var(--stage-vignette);
 }
 
 .stage-body {
@@ -310,13 +358,13 @@ input:focus-visible {
 	height: 24px;
 	transform: translateX(-50%);
 	border-radius: 50%;
-	background: radial-gradient(closest-side, rgba(0, 0, 0, 0.4), transparent 72%);
+	background: radial-gradient(closest-side, var(--stage-contact), transparent 72%);
 	filter: blur(3px);
 	pointer-events: none;
 }
 
 .light .stage-body::after {
-	background: radial-gradient(closest-side, rgba(90, 72, 46, 0.18), transparent 72%);
+	background: radial-gradient(closest-side, var(--stage-contact), transparent 72%);
 }
 
 .portrait {
@@ -325,11 +373,11 @@ input:focus-visible {
 	width: 296px;
 	height: 296px;
 	object-fit: contain;
-	filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.34));
+	filter: drop-shadow(0 4px 10px var(--stage-drop));
 }
 
 .light .portrait {
-	filter: drop-shadow(0 4px 10px rgba(83, 63, 35, 0.2));
+	filter: drop-shadow(0 4px 10px var(--stage-drop));
 }
 
 .stage-empty {
@@ -352,13 +400,13 @@ input:focus-visible {
 .stage-empty-title {
 	margin: 0;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-body);
 }
 
 .stage-empty-note {
 	margin: 0;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .stage-caption {
@@ -377,7 +425,7 @@ input:focus-visible {
 	overflow: hidden;
 	color: var(--fg);
 	font-family: var(--font-display);
-	font-size: 13px;
+	font-size: var(--text-base);
 	font-weight: 600;
 	letter-spacing: -0.01em;
 	text-overflow: ellipsis;
@@ -387,7 +435,7 @@ input:focus-visible {
 .stage-meta {
 	flex: none;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 /* ── 右栏 ─────────────────────────────────────────────── */
@@ -424,24 +472,11 @@ input:focus-visible {
 	scrollbar-color: var(--line-strong) transparent;
 }
 
-.view-scroll::-webkit-scrollbar,
-.log::-webkit-scrollbar {
-	width: 8px;
-}
-
-.view-scroll::-webkit-scrollbar-thumb,
-.log::-webkit-scrollbar-thumb {
-	border: 2px solid transparent;
-	border-radius: 999px;
-	background: var(--line-strong);
-	background-clip: content-box;
-}
-
 .view-foot {
 	flex: none;
 	margin: 0;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 	line-height: 1.6;
 }
 
@@ -464,8 +499,8 @@ input:focus-visible {
 	align-items: center;
 	height: 20px;
 	padding: 0 7px;
-	border-radius: 999px;
-	font-size: 11px;
+	border-radius: var(--radius-full);
+	font-size: var(--text-caption);
 	line-height: 1;
 	white-space: nowrap;
 }
@@ -506,14 +541,30 @@ input:focus-visible {
 	width: 28px;
 	height: 28px;
 	padding: 0;
-	border: 1px solid var(--line);
-	border-radius: 8px;
-	background: var(--panel);
-	color: var(--muted);
+	border: 1px solid transparent;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--quiet);
 	cursor: pointer;
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease,
+		color var(--dur-fast) ease;
 }
 
 .icon-button:hover {
+	background: var(--panel-2);
+	color: var(--fg);
+}
+
+/* 有底的那一种：跟自己旁边的字段同一个皮 */
+.icon-button.field {
+	border-color: var(--line);
+	background: var(--panel-2);
+	color: var(--muted);
+}
+
+.icon-button.field:hover {
 	border-color: var(--line-strong);
 	color: var(--fg);
 }
@@ -526,17 +577,28 @@ input:focus-visible {
 	min-height: 32px;
 	padding: 0 12px;
 	border: 1px solid var(--line);
-	border-radius: 9px;
+	border-radius: var(--radius-sm);
 	background: var(--panel-2);
 	color: var(--fg);
-	font-size: 12px;
+	font-size: var(--text-body);
 	font-weight: 500;
 	white-space: nowrap;
 	cursor: pointer;
 	transition:
-		background-color 140ms ease,
-		border-color 140ms ease,
-		color 140ms ease;
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease,
+		color var(--dur-fast) ease,
+		transform var(--dur-fast) ease;
+}
+
+/* 按下下沉 1px：最便宜、也最像“按到了”的反馈 */
+.button:active:not(:disabled) {
+	transform: translateY(1px);
+}
+
+.button:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: 1px;
 }
 
 .button:hover {
@@ -553,6 +615,21 @@ input:focus-visible {
 .button.primary:hover {
 	background: var(--primary-strong);
 }
+
+/* 设置行右侧的操作：与滑条/分段控件同一个皮，不描边 */
+.button.field {
+	min-height: 28px;
+	padding: 0 10px;
+	border-color: transparent;
+	background: var(--panel-3);
+	color: var(--muted);
+}
+
+.button.field:hover {
+	background: var(--line-strong);
+	color: var(--fg);
+}
+
 
 .button.link {
 	min-height: 28px;
@@ -596,7 +673,7 @@ input:focus-visible {
 .page-title {
 	margin: 0;
 	font-family: var(--font-display);
-	font-size: 22px;
+	font-size: var(--text-title);
 	font-weight: 600;
 	line-height: 1.2;
 	letter-spacing: -0.025em;
@@ -605,7 +682,7 @@ input:focus-visible {
 .page-note {
 	overflow: hidden;
 	color: var(--quiet);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -618,13 +695,13 @@ input:focus-visible {
 }
 
 .back-button {
-	font-size: 11.5px;
+	font-size: var(--text-body);
 }
 
 .section-label {
 	margin: 0;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 	letter-spacing: 0.02em;
 }
 
@@ -644,7 +721,7 @@ input:focus-visible {
 	justify-content: center;
 	width: 56px;
 	height: 56px;
-	border-radius: 18px;
+	border-radius: var(--radius-lg);
 	background: var(--panel-2);
 	color: var(--primary);
 }
@@ -652,7 +729,7 @@ input:focus-visible {
 .empty-title {
 	margin: 4px 0 0;
 	font-family: var(--font-display);
-	font-size: 17px;
+	font-size: var(--text-lead);
 	font-weight: 600;
 	letter-spacing: -0.02em;
 }
@@ -661,7 +738,7 @@ input:focus-visible {
 	max-width: 330px;
 	margin: 0;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-body);
 	line-height: 1.65;
 }
 
@@ -671,8 +748,8 @@ input:focus-visible {
 	display: flex;
 	align-items: center;
 	gap: 16px;
-	min-height: 58px;
-	padding: 10px 16px;
+	height: var(--row-h);
+	padding: 0 16px;
 }
 
 .setting-button {
@@ -695,7 +772,7 @@ input:focus-visible {
 .setting-title {
 	margin: 0;
 	color: var(--fg);
-	font-size: 13px;
+	font-size: var(--text-base);
 	font-weight: 500;
 }
 
@@ -703,7 +780,7 @@ input:focus-visible {
 	margin: 4px 0 0;
 	overflow: hidden;
 	color: var(--quiet);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 	line-height: 1.45;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -712,51 +789,77 @@ input:focus-visible {
 .setting-action {
 	flex: none;
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 }
 
+/* 右侧控件固定宽且右对齐：比例滑条与分段控件的右边缘才会在同一条线上 */
 .setting-control {
 	display: flex;
 	flex: none;
 	align-items: center;
+	justify-content: flex-end;
+	min-width: 180px;
 	gap: 10px;
 }
 
+/*
+ * 开关：视觉轨道 34×20，但**元素本身就是热区** 38×28（由尺寸撑开）。
+ * 不用 `::after` 向外扩——那种扩法能点，但 DOM 尺寸不变，
+ * 审计量不到，键盘焦点环也对不上。
+ */
 .switch {
 	position: relative;
-	width: 40px;
-	height: 24px;
+	width: 38px;
+	height: 28px;
 	padding: 0;
-	border: 1px solid var(--line-strong);
-	border-radius: 999px;
-	background: var(--panel-3);
+	border: 0;
+	background: transparent;
 	cursor: pointer;
+}
+
+/* 真正的轨道：描边与底色都在这一层 */
+.switch::before {
+	content: "";
+	position: absolute;
+	top: 4px;
+	left: 2px;
+	width: 34px;
+	height: 20px;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-full);
+	background: var(--panel-3);
 	transition:
-		background-color 160ms ease,
-		border-color 160ms ease;
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease;
 }
 
 .switch-thumb {
 	position: absolute;
-	top: 3px;
-	left: 3px;
-	width: 16px;
-	height: 16px;
+	top: 6px;
+	left: 4px;
+	width: 14px;
+	height: 14px;
 	border-radius: 50%;
 	background: var(--quiet);
 	transition:
-		transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
-		background-color 160ms ease;
+		transform var(--dur-move) var(--ease-move),
+		background-color var(--dur-fast) ease;
 }
 
-.switch[aria-checked="true"] {
+.switch[aria-checked="true"]::before {
 	border-color: transparent;
 	background: var(--primary);
 }
 
 .switch[aria-checked="true"] .switch-thumb {
-	transform: translateX(16px);
+	transform: translateX(14px);
 	background: var(--on-primary);
+}
+
+.switch:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: 2px;
+	border-radius: var(--radius-full);
 }
 
 .range-control {
@@ -769,7 +872,7 @@ input:focus-visible {
 .range-end {
 	flex: none;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .range {
@@ -781,43 +884,73 @@ input:focus-visible {
 	cursor: pointer;
 }
 
+/* 轨道：平时 3px，拖动时加粗到 5px——“我在动它”最便宜的反馈 */
 .range::-webkit-slider-runnable-track {
-	height: 4px;
-	border-radius: 999px;
+	height: 3px;
+	border-radius: var(--radius-full);
 	background: linear-gradient(
 		90deg,
 		var(--primary) 0 var(--p, 50%),
 		var(--line-strong) var(--p, 50%) 100%
 	);
+	transition: height var(--dur-fast) ease;
 }
 
+.range:active::-webkit-slider-runnable-track {
+	height: 5px;
+}
+
+/* 把手：玉色的点，用面板底色的一道环与轨道分开（不用外发光） */
 .range::-webkit-slider-thumb {
 	appearance: none;
 	width: 14px;
 	height: 14px;
-	margin-top: -5px;
-	border: 2px solid var(--panel);
+	margin-top: -4px;
+	border: 0;
 	border-radius: 50%;
 	background: var(--primary);
-	box-shadow: 0 0 0 2px var(--primary-weak);
+	box-shadow: 0 0 0 3px var(--panel);
+}
+
+.range:active::-webkit-slider-thumb {
+	box-shadow: 0 0 0 3px var(--panel), 0 0 0 4px var(--primary-weak);
 }
 
 .range:focus-visible {
-	outline-offset: 1px;
+	outline: 1px solid var(--primary);
+	outline-offset: 4px;
+	border-radius: var(--radius-full);
 }
 
 .segmented {
+	position: relative;
 	display: flex;
 	flex: none;
-	gap: 3px;
 	padding: 3px;
 	border: 1px solid var(--line);
-	border-radius: 10px;
+	border-radius: var(--radius-sm);
 	background: var(--panel-2);
 }
 
+/* 宽度 = 一格（减两侧内边距），位移 = 整数格 */
+.segmented-thumb {
+	position: absolute;
+	top: 3px;
+	bottom: 3px;
+	left: 3px;
+	width: calc((100% - 6px) / var(--n, 3));
+	border-radius: var(--radius-xs);
+	background: var(--primary);
+	transform: translateX(calc(var(--i, 0) * 100%));
+	transition: transform var(--dur-move) var(--ease-move);
+	pointer-events: none;
+}
+
 .segmented-option {
+	position: relative;
+	z-index: 1;
 	display: inline-flex;
+	flex: 1 1 0;
 	align-items: center;
 	justify-content: center;
 	gap: 6px;
@@ -825,23 +958,22 @@ input:focus-visible {
 	height: 28px;
 	padding: 0 9px;
 	border: 0;
-	border-radius: 7px;
+	border-radius: var(--radius-xs);
 	background: transparent;
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 	cursor: pointer;
-	transition:
-		background-color 140ms ease,
-		color 140ms ease;
+	transition: color var(--dur-fast) ease;
 }
 
 .segmented-option:hover {
 	color: var(--fg);
 }
 
+/* 选中只换文字色：底色由那块滑块提供 */
 .segmented-option.active {
-	background: var(--primary);
 	color: var(--on-primary);
+	font-weight: 500;
 }
 
 /* ── 面板 ─────────────────────────────────────────────── */
@@ -853,9 +985,11 @@ input:focus-visible {
 .panel-body {
 	display: flex;
 	flex-direction: column;
-	gap: 12px;
+	/* 四块内容竖向均分留白，而不是把空白全挤在一处 */
+	justify-content: space-between;
 	height: 100%;
 	min-height: 0;
+	padding: 2px 0;
 }
 
 .panel-hero {
@@ -872,13 +1006,13 @@ input:focus-visible {
 
 .status-name {
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 }
 
 .status-gloss {
 	overflow: hidden;
 	color: var(--quiet);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -886,7 +1020,7 @@ input:focus-visible {
 .hero-title {
 	margin: 5px 0 1px;
 	font-family: var(--font-display);
-	font-size: 29px;
+	font-size: var(--text-display);
 	font-weight: 600;
 	line-height: 1.14;
 	letter-spacing: -0.035em;
@@ -895,7 +1029,7 @@ input:focus-visible {
 .hero-meta {
 	margin: 0;
 	color: var(--quiet);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 }
 
 .hero-desc {
@@ -903,7 +1037,7 @@ input:focus-visible {
 	margin: 8px 0 0;
 	overflow: hidden;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-body);
 	line-height: 1.6;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 2;
@@ -919,7 +1053,6 @@ input:focus-visible {
 	align-items: center;
 	gap: 8px;
 	height: 36px;
-	margin-top: auto;
 	padding: 0 14px;
 	border: 1px solid var(--line);
 	border-radius: var(--radius-sm);
@@ -928,13 +1061,13 @@ input:focus-visible {
 
 .now-label {
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .now-value {
 	overflow: hidden;
 	color: var(--fg);
-	font-size: 12px;
+	font-size: var(--text-body);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -943,9 +1076,10 @@ input:focus-visible {
 	margin-left: auto;
 	flex: none;
 	color: var(--muted);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
+/* “正在播”与入口留在下半区，设置卡贴上半区 */
 .nav-grid {
 	display: grid;
 	grid-template-columns: 1fr 1fr;
@@ -956,7 +1090,7 @@ input:focus-visible {
 	display: flex;
 	align-items: center;
 	gap: 11px;
-	height: 66px;
+	height: var(--row-h);
 	padding: 0 13px;
 	border: 1px solid var(--line);
 	border-radius: var(--radius-md);
@@ -964,8 +1098,8 @@ input:focus-visible {
 	text-align: left;
 	cursor: pointer;
 	transition:
-		background-color 150ms ease,
-		border-color 150ms ease;
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease;
 }
 
 .nav-tile:hover {
@@ -973,15 +1107,23 @@ input:focus-visible {
 	background: var(--panel-2);
 }
 
+/*
+ * 入口图标：不坐染色方块。
+ * 这四个入口是“去哪儿”，不是“什么在发生”；染色方块让它们看起来像四个告警。
+ * 玉色只在 hover 时出现，作为“可以点”的反馈。
+ */
 .nav-icon {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	width: 36px;
-	height: 36px;
+	width: 20px;
+	height: 20px;
 	flex: none;
-	border-radius: 11px;
-	background: var(--primary-weak);
+	color: var(--quiet);
+	transition: color var(--dur-fast) ease;
+}
+
+.nav-tile:hover .nav-icon {
 	color: var(--primary);
 }
 
@@ -994,14 +1136,14 @@ input:focus-visible {
 
 .nav-label {
 	color: var(--fg);
-	font-size: 13px;
+	font-size: var(--text-base);
 	font-weight: 500;
 }
 
 .nav-note {
 	overflow: hidden;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -1048,8 +1190,8 @@ input:focus-visible {
 	text-align: left;
 	cursor: pointer;
 	transition:
-		background-color 150ms ease,
-		border-color 150ms ease;
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease;
 }
 
 .entry:hover {
@@ -1058,8 +1200,8 @@ input:focus-visible {
 }
 
 .entry.active {
-	border-color: color-mix(in srgb, var(--primary) 55%, var(--line));
-	background: color-mix(in srgb, var(--panel) 88%, var(--primary-weak));
+	border-color: color-mix(in srgb, var(--primary) 40%, var(--line));
+	background: color-mix(in srgb, var(--panel) 90%, var(--primary-weak));
 	cursor: default;
 }
 
@@ -1077,7 +1219,7 @@ input:focus-visible {
 	width: 56px;
 	height: 56px;
 	flex: none;
-	border-radius: 12px;
+	border-radius: var(--radius-sm);
 	background: var(--panel-2);
 	object-fit: cover;
 }
@@ -1101,7 +1243,7 @@ input:focus-visible {
 .entry-name {
 	overflow: hidden;
 	color: var(--fg);
-	font-size: 13.5px;
+	font-size: var(--text-base);
 	font-weight: 500;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -1111,7 +1253,7 @@ input:focus-visible {
 .entry-stats {
 	overflow: hidden;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -1127,7 +1269,7 @@ input:focus-visible {
 	align-items: center;
 	gap: 7px;
 	flex: none;
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .entry-live {
@@ -1173,7 +1315,7 @@ input:focus-visible {
 .scene-title {
 	margin: 0;
 	font-family: var(--font-display);
-	font-size: 14px;
+	font-size: var(--text-lead);
 	font-weight: 600;
 	letter-spacing: -0.01em;
 }
@@ -1181,13 +1323,15 @@ input:focus-visible {
 .scene-count {
 	margin-left: auto;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
+/* 动作列表：只在头部下画一条线，行与行靠留白分开，不每行都描 */
 .scene-actions {
 	display: flex;
 	flex-direction: column;
 	margin-top: 8px;
+	padding-top: 2px;
 	border-top: 1px solid var(--line);
 }
 
@@ -1196,17 +1340,12 @@ input:focus-visible {
 	align-items: center;
 	gap: 8px;
 	min-height: 30px;
-	border-bottom: 1px solid var(--line);
-}
-
-.scene-action:last-child {
-	border-bottom: 0;
 }
 
 .scene-action-name {
 	overflow: hidden;
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -1216,16 +1355,17 @@ input:focus-visible {
 	align-items: center;
 	gap: 5px;
 	color: var(--primary);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .scene-loop {
 	margin-left: auto;
 	flex: none;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
+/* 空位用比卡片更深的底：让它读成“一个坑”，而不是一个抬起来的框 */
 .scene-blank {
 	display: flex;
 	flex: 1;
@@ -1234,21 +1374,21 @@ input:focus-visible {
 	justify-content: center;
 	gap: 3px;
 	margin-top: 8px;
-	border-radius: 9px;
-	background: var(--panel-2);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
 	text-align: center;
 }
 
 .scene-blank-title {
 	margin: 0;
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 }
 
 .scene-blank-note {
 	margin: 0;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 /* ── 插件 ─────────────────────────────────────────────── */
@@ -1279,40 +1419,34 @@ input:focus-visible {
 	background: var(--primary);
 }
 
-.update-action {
-	display: inline-flex;
-	align-items: center;
-	gap: 7px;
-	flex: none;
-	min-height: 28px;
-	padding: 0 10px;
-	border: 1px solid var(--line);
-	border-radius: 8px;
-	background: var(--panel-2);
-	color: var(--muted);
-	font-size: 11.5px;
-	white-space: nowrap;
-	cursor: pointer;
-}
-
-.update-action:hover {
-	border-color: var(--line-strong);
-	color: var(--fg);
-}
-
-.update-action[data-phase="available"] {
+/*
+ * 更新按钮的三种状态。基础皮由 .button.field 提供，这里只管“有更新”与“出错”两种。
+ * 可用更新是**待办**，用琥珀（--warning）；具体号与“正在运行”的玉色分开。
+ */
+#s-update-action[data-phase="available"] {
 	border-color: transparent;
-	background: var(--primary);
-	color: var(--on-primary);
+	background: var(--warning);
+	color: var(--on-warning);
 }
 
-.update-action[data-phase="error"] {
+#s-update-action[data-phase="available"]:hover {
+	background: var(--warning);
+	filter: brightness(1.08);
+}
+
+#s-update-action[data-phase="error"] {
 	color: var(--danger);
 }
 
-.update-action:disabled {
+#s-update-action:disabled {
 	opacity: 0.55;
 	cursor: default;
+}
+
+.update-action-inner {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
 }
 
 .settings-footer {
@@ -1327,7 +1461,7 @@ input:focus-visible {
 .version {
 	color: var(--quiet);
 	font-family: var(--mono);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 /* ── 调试 ─────────────────────────────────────────────── */
@@ -1363,7 +1497,7 @@ input:focus-visible {
 	height: 30px;
 	padding: 0 5px;
 	border: 0;
-	border-radius: 8px;
+	border-radius: var(--radius-xs);
 	background: transparent;
 	text-align: left;
 	cursor: pointer;
@@ -1379,10 +1513,10 @@ input:focus-visible {
 	height: 22px;
 	padding: 0 8px;
 	flex: none;
-	border-radius: 6px;
+	border-radius: var(--radius-xs);
 	background: var(--panel-3);
 	color: var(--muted);
-	font-size: 11px;
+	font-size: var(--text-caption);
 	white-space: nowrap;
 }
 
@@ -1390,7 +1524,7 @@ input:focus-visible {
 	width: 12px;
 	flex: none;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 	text-align: right;
 }
 
@@ -1399,7 +1533,7 @@ input:focus-visible {
 	flex: none;
 	color: var(--quiet);
 	font-family: var(--mono);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .rung[data-on="1"] {
@@ -1437,11 +1571,11 @@ input:focus-visible {
 
 .state-badge {
 	padding: 2px 7px;
-	border-radius: 999px;
+	border-radius: var(--radius-full);
 	background: var(--primary-weak);
 	color: var(--primary);
 	font-family: var(--mono);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .state-badge.offline {
@@ -1460,11 +1594,11 @@ input:focus-visible {
 
 .chip {
 	padding: 2px 7px;
-	border-radius: 6px;
+	border-radius: var(--radius-xs);
 	background: var(--panel-2);
 	color: var(--muted);
 	font-family: var(--mono);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .chip.won {
@@ -1474,14 +1608,14 @@ input:focus-visible {
 
 .chain-arrow {
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .chain-note {
 	min-height: 32px;
 	margin: 7px 0 8px;
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 	line-height: 1.5;
 }
 
@@ -1497,7 +1631,7 @@ input:focus-visible {
 	gap: 8px;
 	padding: 5px 0;
 	border-bottom: 1px solid var(--line);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .kv-row:last-child {
@@ -1534,7 +1668,7 @@ input:focus-visible {
 .log-count {
 	color: var(--quiet);
 	font-family: var(--mono);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .log {
@@ -1543,12 +1677,14 @@ input:focus-visible {
 	overflow-y: auto;
 	scrollbar-width: thin;
 	scrollbar-color: var(--line-strong) transparent;
+	scrollbar-width: thin;
+	scrollbar-color: var(--line-strong) transparent;
 }
 
 .log-empty {
 	margin: 10px 0 0;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .log-row {
@@ -1558,7 +1694,7 @@ input:focus-visible {
 	padding: 3px 0;
 	border-bottom: 1px solid var(--line);
 	font-family: var(--mono);
-	font-size: 11px;
+	font-size: var(--text-caption);
 }
 
 .log-row:last-child {
@@ -1609,9 +1745,9 @@ input:focus-visible {
 	flex: none;
 	margin-bottom: 10px;
 	overflow: hidden;
-	border: 1px solid var(--line);
-	border-radius: 12px;
-	background: color-mix(in srgb, var(--panel) 88%, var(--primary-weak));
+	border: 1px solid color-mix(in srgb, var(--warning) 32%, var(--line));
+	border-radius: var(--radius-sm);
+	background: color-mix(in srgb, var(--panel) 90%, var(--warning-weak));
 }
 
 .update-line {
@@ -1621,14 +1757,15 @@ input:focus-visible {
 	padding: 9px 14px;
 }
 
+/* “可更新”是待办：琥珀，不是玉色。玉色只属于“正在运行” */
 .update-icon {
-	color: var(--primary);
+	color: var(--warning);
 }
 
 .update-text {
 	overflow: hidden;
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -1640,7 +1777,7 @@ input:focus-visible {
 .update-notes p {
 	margin: 0;
 	color: var(--quiet);
-	font-size: 11px;
+	font-size: var(--text-caption);
 	line-height: 1.6;
 }
 
@@ -1674,17 +1811,17 @@ input:focus-visible {
 	max-width: 300px;
 	padding: 10px 13px;
 	border: 1px solid var(--line-strong);
-	border-radius: 11px;
+	border-radius: var(--radius-sm);
 	background: var(--panel);
 	box-shadow: var(--shadow);
 	color: var(--fg);
-	font-size: 11.5px;
+	font-size: var(--text-body);
 	line-height: 1.55;
 	opacity: 0;
 	transform: translateY(6px);
 	transition:
-		opacity 160ms ease,
-		transform 160ms ease;
+		opacity var(--dur-fast) ease,
+		transform var(--dur-move) ease;
 	pointer-events: none;
 }
 

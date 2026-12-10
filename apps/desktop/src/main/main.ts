@@ -515,6 +515,34 @@ function boot(): void {
     void shell.openPath(updates.get().inboxDir);
   });
 
+  /**
+   * 手动回滚到上一版。
+   *
+   * 渲染层路径变了，已加载的页面不会自己换，所以这里必须重启——是全面板
+   * 唯一一个“点了就得重启”的操作，文案要说清楚。
+   */
+  ipcMain.handle("update:rollback", async (): Promise<ApplyResult> => {
+    const prev = updates.get().previous;
+    if (!prev) {
+      return { ok: false, phase: "idle", message: "没有可回退的上一版", restarted: false };
+    }
+    const back = await updates.rollback(`手动回退到 ${prev.version}`);
+    if (back === undefined && updates.get().phase === "error") {
+      const msg = updates.get().error ?? "回滚失败";
+      await panel?.pushStatus();
+      return { ok: false, phase: "error", message: msg, restarted: false };
+    }
+    await settings.flush();
+    app.relaunch();
+    app.exit(0);
+    return {
+      ok: true,
+      phase: "applied",
+      message: `已回退到 ${prev.version}，正在重启`,
+      restarted: true,
+    };
+  });
+
   ipcMain.on("panel:close", () => panel?.close());
 
   ipcMain.on("app:quit", () => {
