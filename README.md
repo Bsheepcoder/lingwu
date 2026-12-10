@@ -25,7 +25,7 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 79 项：core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 29
+npm test             # 86 项：core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 29 + 启动哨兵 7
 npm run typecheck
 ```
 
