@@ -29,6 +29,8 @@ export type PetCommand =
   | { type: "set-hover"; inside: boolean }
   /** 缩放：最长边的像素上限。比例 0–100 → 160–480px，50 = 320（本来的大小）。 */
   | { type: "set-scale"; maxEdge: number }
+  /** 外观明暗跟随面板设置；`auto` 时渲染层再按系统偏好解析。 */
+  | { type: "set-theme"; theme: ThemePref }
   | { type: "set-debug-frame"; enabled: boolean };
 
 /** 桌宠页 → 主：布局与交互回执。 */

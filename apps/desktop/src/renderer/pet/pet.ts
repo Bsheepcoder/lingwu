@@ -9,7 +9,14 @@
  * 不持有状态、不做状态裁决——那是主进程的事。
  */
 
-import type { ActionView, CharacterView, PetCommand, PetBridge, Rect } from "../../shared/ipc";
+import type {
+  ActionView,
+  CharacterView,
+  PetCommand,
+  PetBridge,
+  Rect,
+  ThemePref,
+} from "../../shared/ipc";
 
 const bridge: PetBridge = window.pet;
 
@@ -21,10 +28,31 @@ const videos: [HTMLVideoElement, HTMLVideoElement] = [
 ];
 const ring = document.getElementById("pet-ring") as HTMLDivElement;
 const ringButtons = [...ring.querySelectorAll<HTMLButtonElement>(".ring-btn")];
+const tip = document.getElementById("ring-tip") as HTMLDivElement;
+
+/** 明暗跟随面板设置；`auto` 时按系统偏好解析。 */
+const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
+let themePref: ThemePref = "auto";
+
+function applyTheme(): void {
+  const effective = themePref === "auto" ? (lightQuery.matches ? "light" : "dark") : themePref;
+  document.documentElement.classList.toggle("light", effective === "light");
+}
+
+lightQuery.addEventListener("change", () => {
+  if (themePref === "auto") applyTheme();
+});
 
 /** 角色四周留给悬停菜单的透明边距；必须与 pet.css 的 --ring-pad 一致。 */
 const RING_PAD = 52;
 const RING_BTN = 34;
+/** 弧线离角色边缘的间隙、相邻按钮角距。 */
+const RING_RADIUS_GAP = 20;
+const RING_STEP_DEG = 22;
+/** 首个按钮从顶部（12 点）顺时针 30°；之后逐个向下，下方留出加按钮的空间。 */
+const RING_START_FROM_TOP_DEG = 30;
+/** 向下最多排到水平线以下这么多度，避免绕到底部。 */
+const RING_MAX_DOWN_DEG = 90;
 
 let active = 0;
 let actions: ActionView[] = [];
@@ -52,6 +80,7 @@ async function boot(): Promise<void> {
   bridge.onCommand((cmd) => handle(cmd));
   wireRing();
   wireInteractions();
+  applyTheme();
 
   const character = await bridge.getCharacter();
   if (character) adoptCharacter(character);
@@ -109,9 +138,15 @@ function handle(cmd: PetCommand): void {
     // 立刻按新尺寸重报，主进程会马上改窗口大小
     const v = current();
     if (v.src) {
+      hideTip();
       if (ringOpen) layoutRing(v);
       reportGeometry(v);
     }
+    return;
+  }
+  if (cmd.type === "set-theme") {
+    themePref = cmd.theme;
+    applyTheme();
     return;
   }
   if (cmd.type === "set-ring") {
@@ -282,8 +317,7 @@ const clamp = (value: number, min: number, max: number): number =>
   Math.min(Math.max(value, min), max);
 
 /**
- * 菜单开在空间更大的一侧。桌宠常驻右下角，默认会落到左边；
- * 拖到屏幕左缘时再翻到右边。
+ * 菜单开在空间更大的一侧：默认右边，贴右缘空间不足时翻到左边。
  */
 function ringSide(): 1 | -1 {
   const spaceRight = window.screen.availWidth - (window.screenX + window.innerWidth);
@@ -291,17 +325,32 @@ function ringSide(): 1 | -1 {
   return spaceRight >= 80 || spaceRight >= spaceLeft ? 1 : -1;
 }
 
-/** 四个按钮沿角色外圈排成一段弧，位置随角色尺寸变化。 */
+/**
+ * 按钮数量 → 相对水平线的角度（度）。
+ *
+ * 首个按钮锚定在顶部 30°（12 点起量 = 水平上 60°），之后顺时针逐个向下；
+ * 这样按钮组从头部上方开始、向下方延伸，新增按钮只需加 DOM。
+ */
+function ringAngles(count: number): number[] {
+  const start = 90 - RING_START_FROM_TOP_DEG;
+  return Array.from({ length: count }, (_, i) =>
+    Math.max(start - i * RING_STEP_DEG, -RING_MAX_DOWN_DEG),
+  );
+}
+
+/** 按钮沿角色外圈排成一段紧凑弧，位置随角色尺寸与数量变化。 */
 function layoutRing(v: HTMLVideoElement): void {
-  const rect = v.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  const radius = Math.min(rect.width, rect.height) / 2 + 28;
+  // 用角色实际内容矩形（而非元素框）做圆心，object-fit: contain 留黑边时不跑偏。
+  const base = computeHitbox(v, computeDisplaySize(v));
+  const cx = base.x + base.width / 2;
+  const cy = base.y + base.height / 2;
+  const radius = Math.min(base.width, base.height) / 2 + RING_RADIUS_GAP;
   const side = ringSide();
-  const angles = [62, 24, -24, -62];
+  const angles = ringAngles(ringButtons.length);
 
   ringButtons.forEach((button, index) => {
     const angle = ((angles[index] ?? 0) * Math.PI) / 180;
+    // 右侧自上而下；翻到左侧时镜像，顺序仍是自顶向下。
     const x = cx + side * Math.cos(angle) * radius;
     const y = cy - Math.sin(angle) * radius;
     button.style.left = `${Math.round(
@@ -313,11 +362,34 @@ function layoutRing(v: HTMLVideoElement): void {
   });
 }
 
+/** 悬停提示：贴按钮内侧显示（右排按钮提示在左，左排反之），并夹在窗内。 */
+function showTip(button: HTMLButtonElement): void {
+  const text = button.dataset.label || button.getAttribute("aria-label") || "";
+  if (!text) return;
+
+  tip.textContent = text;
+  // 先让文本参与布局量出宽高，再定位，最后才淡入，避免先闪到错误位置。
+  const b = button.getBoundingClientRect();
+  const t = tip.getBoundingClientRect();
+  const gap = 8;
+  const rawLeft = ringSide() === 1 ? b.left - t.width - gap : b.right + gap;
+  const rawTop = b.top + b.height / 2 - t.height / 2;
+  tip.style.left = `${Math.round(clamp(rawLeft, 2, window.innerWidth - t.width - 2))}px`;
+  tip.style.top = `${Math.round(clamp(rawTop, 2, window.innerHeight - t.height - 2))}px`;
+  tip.dataset.show = "1";
+}
+
+function hideTip(): void {
+  if (tip.dataset.show === "0") return;
+  tip.dataset.show = "0";
+}
+
 function openRing(): void {
   if (ringOpen || interacting || Date.now() < userHoldUntil) return;
   const v = current();
   if (!v.src || !v.classList.contains("visible")) return;
 
+  hideTip();
   layoutRing(v);
   ringOpen = true;
   ring.dataset.open = "1";
@@ -330,6 +402,7 @@ function closeRing(): void {
     window.clearTimeout(ringOpenTimer);
     ringOpenTimer = undefined;
   }
+  hideTip();
   if (!ringOpen) return;
 
   ringOpen = false;
@@ -349,7 +422,13 @@ function scheduleRingOpen(): void {
 }
 
 function wireRing(): void {
-  for (const button of ringButtons) {
+  ringButtons.forEach((button, index) => {
+    // 依次点亮的顺序：DOM 顺序 = 自顶向下。
+    button.style.setProperty("--i", String(index));
+    button.addEventListener("pointerenter", () => showTip(button));
+    button.addEventListener("pointerleave", hideTip);
+    button.addEventListener("focus", () => showTip(button));
+    button.addEventListener("blur", hideTip);
     button.addEventListener("pointerdown", (event) => event.stopPropagation());
     button.addEventListener("contextmenu", (event) => {
       event.preventDefault();
@@ -364,7 +443,7 @@ function wireRing(): void {
       else if (action === "scenes") bridge.openPanel("scenes");
       else if (action === "hide") bridge.hidePet();
     });
-  }
+  });
 }
 
 function wireInteractions(): void {
@@ -433,6 +512,7 @@ function wireInteractions(): void {
   window.addEventListener("resize", () => {
     const v = current();
     if (v.src) {
+      hideTip();
       if (ringOpen) layoutRing(v);
       reportGeometry(v);
     }

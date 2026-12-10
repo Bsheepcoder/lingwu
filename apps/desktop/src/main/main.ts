@@ -243,6 +243,7 @@ function boot(): void {
    */
   const reapplyPetState = (p: PetWindow): void => {
     p.send({ type: "set-scale", maxEdge: settings.edge() });
+    p.send({ type: "set-theme", theme: settings.all().theme });
     const saved = settings.all().position;
     if (saved) p.moveTo(saved);
     const s = host.status();
@@ -459,7 +460,11 @@ function boot(): void {
   });
 
   ipcMain.handle("settings:theme", async (_e, theme: unknown) => {
-    if (isThemePref(theme)) settings.setTheme(theme);
+    if (isThemePref(theme)) {
+      settings.setTheme(theme);
+      // 桌宠页不在面板里，必须单独通知，否则只有面板变、悬停按钮不变。
+      pet?.send({ type: "set-theme", theme });
+    }
     await panel?.pushStatus();
     return status();
   });
