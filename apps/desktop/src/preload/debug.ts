@@ -38,6 +38,7 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("settings:autostart", on) as Promise<DebugStatus>,
   setShowPet: (on: boolean) =>
     ipcRenderer.invoke("settings:show-pet", on) as Promise<DebugStatus>,
+  setTray: (on: boolean) => ipcRenderer.invoke("settings:tray", on) as Promise<DebugStatus>,
   useCharacter: (id: string) => ipcRenderer.invoke("characters:use", id) as Promise<DebugStatus>,
   importPack: () => ipcRenderer.invoke("debug:import") as Promise<ImportResult>,
   importPackFromUrl: (url: string) =>

@@ -22,9 +22,9 @@ git push github main --follow-tags
 推送 tag 会触发 [release.yml](.github/workflows/release.yml)：
 
 ```
-windows-latest  → npm run dist:win  → Homeport-0.2.0-win-x64.exe
-macos-latest    → npm run dist:mac  → Homeport-0.2.0-mac-arm64.dmg / -mac-x64.dmg
-                                    → Homeport-0.2.0-mac-arm64.zip / -mac-x64.zip
+windows-latest  → npm run dist:win  → Lingwu-0.2.0-win-x64.exe
+macos-latest    → npm run dist:mac  → Lingwu-0.2.0-mac-arm64.dmg / -mac-x64.dmg
+                                    → Lingwu-0.2.0-mac-arm64.zip / -mac-x64.zip
   ↓ 两个 job 各自上传 artifact
 publish job     → 合并产物 → 创建 Release → 附上下载表与 mac 放行说明
 ```
@@ -57,7 +57,7 @@ CI 只校验 `package.json` 与 tag 一致，第二处靠人核对——这是�
 | 影响 | 说明 |
 |---|---|
 | 首次打开被拦 | Gatekeeper 提示"无法验证开发者"或"已损坏" |
-| 放行方式 | `xattr -dr com.apple.quarantine /Applications/Homeport.app`，或右键 → 打开 |
+| 放行方式 | `xattr -dr com.apple.quarantine /Applications/Lingwu.app`，或右键 → 打开 |
 | electron-updater 自动安装不可用 | 这是硬限制，不是配置问题 |
 
 拿到 Apple Developer ID 之后要改三处：
@@ -78,10 +78,10 @@ CI 只校验 `package.json` 与 tag 一致，第二处靠人核对——这是�
 由 `build.artifactName` 决定：
 
 ```
-Homeport-${version}-${os}-${arch}.${ext}
-  → Homeport-0.2.0-win-x64.exe
-  → Homeport-0.2.0-mac-arm64.dmg
-  → Homeport-0.2.0-mac-x64.zip
+Lingwu-${version}-${os}-${arch}.${ext}
+  → Lingwu-0.2.0-win-x64.exe
+  → Lingwu-0.2.0-mac-arm64.dmg
+  → Lingwu-0.2.0-mac-x64.zip
 ```
 
 `latest.yml` / `latest-mac.yml` / `*.blockmap` 是给将来接 `electron-updater` 用的，现在一并发布，
@@ -101,8 +101,8 @@ Homeport-${version}-${os}-${arch}.${ext}
 `build.directories.output` 是 `release`，相对 **app 目录**解析，所以真实路径是：
 
 ```
-apps/desktop/release/Homeport-0.1.0-win-x64.exe
-apps/desktop/release/Homeport-0.1.0-mac-arm64.dmg
+apps/desktop/release/Lingwu-0.1.0-win-x64.exe
+apps/desktop/release/Lingwu-0.1.0-mac-arm64.dmg
 ```
 
 CI 的 upload-artifact 路径必须写成 `apps/desktop/release/*`，写成仓库根的 `release/*` 会

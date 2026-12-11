@@ -3,7 +3,7 @@
  *
  *   npm run pack:validate -- path/to/pack.zip [--strict] [--json]
  *
- * 校验的是"包能不能被 Homeport 正确安装"：
+ * 校验的是"包能不能被灵坞正确安装"：
  *  - 清单格式（homeport-pack/2 / character-forge/1 / pet-pack-state/1）
  *  - id / version 是否合法
  *  - 动作文件是否存在、媒体扩展名是否允许

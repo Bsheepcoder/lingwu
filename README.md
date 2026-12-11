@@ -1,14 +1,14 @@
-# 宠坞 · Homeport
+# 灵坞 · Lingwu
 
 **桌宠的母港。** 把角色放在桌面上。
 定位与人群见 [产品定位分析](docs/产品定位分析.md)。**当前只做一阶段，发未签名内测包；打包脚本已就绪，不做签名/公证。**
 
-- Windows + macOS 同一份代码；**开发机为 macOS，面板/窗口已做真窗口验证；Windows 侧保留 CI 与单测，真机待复测**
+- Windows + macOS 同一份代码；面板/桌宠/拖拽/比例恢复已在两端做真窗口验证（Windows 侧 2026-12-11 复测）
 - 角色包认三种清单：`homeport-pack/2`（`id/version`，支持原地更新）、`character-forge/1`（`character.json`）与 `pet-pack-state/1`（`states.json`）；**内测版内置 1 个官方角色（大肥鱼），开箱即用**
 - 角色包可以**手动导入覆盖**，也可以**配置远程更新地址**（提醒 / 自动下载 / 自动安装）
 - **多端同步（实验性）**：GitHub 私库同步设置与角色包；令牌只存本机钥匙串
 - 状态一律由调试面板灌入 —— "没有 Agent 也能验证渲染"是项目的第一条设计约束
-- **互动层只做了地基**：拖动（≥4px 才算拖）、右键菜单、点击穿透的区域判定、位置记忆。悬停、双击、自主行为、托盘未做，见 [MVP方案](docs/MVP方案.md) 第三节 S4
+- **互动层**：拖动（≥4px 才算拖）、右键菜单、悬停菜单、点击穿透的区域判定、位置记忆、系统托盘（隐藏图标区）。双击与自主行为未做，见 [MVP方案](docs/MVP方案.md) 第三节 S4
 
 ---
 
@@ -109,7 +109,7 @@ macos-latest 上分别打包并发布。**在 Apple Silicon 上交叉打 Windows
 自带的 wine 4.0.1 只有 x86 版本，`bad CPU type`。详细流程与检查清单见 [RELEASING.md](RELEASING.md)。
 
 macOS 产物当前**未签名**：首次打开会被 Gatekeeper 拦下，需要
-`xattr -dr com.apple.quarantine /Applications/Homeport.app` 放行。
+`xattr -dr com.apple.quarantine /Applications/Lingwu.app` 放行。
 
 ---
 
@@ -136,6 +136,7 @@ apps/desktop/
     github-sync.ts      多端同步：Contents + Releases
     sync-merge.ts       设置字段级合并
     dev-panel.ts        调试面板窗口
+    tray.ts             系统托盘（隐藏图标区/菜单栏）
   src/preload/          contextBridge 白名单
   src/renderer/pet/     桌宠页（无框架，两个 <video> 交叉淡化）
   src/renderer/debug/   假事件面板
@@ -144,6 +145,7 @@ apps/desktop/
   scripts/build-update.mjs  打本地热更新包（可复现、带 sha256）
   scripts/pack-validate.mjs 角色包校验器（v2 规范）
   scripts/smoke-update.mjs  更新链路冒烟：好包热更 + 坏包回滚
+  scripts/build-icon.mjs    应用图标生成（PNG/ICO/ICNS + 托盘）
   test/                 导入链路单测
 ```
 
@@ -250,7 +252,9 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 8 态真的换画面 | **部分** | `idle` vs `waiting` 差异明显；thinking/working/done/error 四态仍回落 idle（包缺 `working`） |
 | macOS 面板六视图 | 过 | 本次 `audit:ui` 在 macOS 真窗口跑过，无溢出/低对比度/截断 |
 | macOS 桌宠窗口 | 部分 | 有 `.verify/running.png` 实拍；`focusable`/`acceptFirstMouse` 等细节仍需逐项复测 |
-| Windows 全部图形行为 | **待复测** | CI 有单测，真机未复测 |
+| Windows 全部图形行为 | 过 | 2026-12-11 真机复测：透明（四角 A=0、中心 A=255）、8 态换画面、拖拽 + 位置落盘、单击不挪走、右键原生菜单、比例 0/50/100 → 窗口 264/424/584 且重启位置可复现 |
+| 应用图标（任务栏/开始菜单/托盘） | 过 | `npm run icon` 自检：16–1024 四角 A=0、ICO 7 条、ICNS 11 条；打包后看 exe 与任务栏 |
+| 更名灵坞（Lingwu）与系统托盘 | 过 | 0.1.2：托盘左键开面板、右键菜单、设置页开关；产物名 `Lingwu-*` |
 
 ---
 
@@ -259,7 +263,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 限制 | 状态 |
 |---|---|
 | macOS 侧的 `type:'panel'` / `focusable:false` / `acceptFirstMouse` / `roundedCorners` | 面板与桌宠基础窗口已在 macOS 跑通；这些细节仍需逐项复测 |
-| 热更新的 Windows 侧（`fs.watch` 抖动、路径大小写冲突） | 全链路已在 macOS 跑通（18 项单测 + 真窗口冒烟）；Windows 真机尚未复测 |
+| 热更新的 Windows 侧（`fs.watch` 抖动、路径大小写冲突） | Windows 真机 `smoke:update` 已复测：好包热更、坏包回滚均通过 |
 | 主进程 / preload 热替换 | **不做**。Electron 无此能力；打包态遇到这类包只提示换安装包 |
 | 更新签名与验签 | 不做（内测不签名）；给了 `sha256` 就校验，没给只记日志 |
 | 应用本体联网自动更新 | 不做。角色包支持远程更新；主程序仍走本地热更或换安装包 |

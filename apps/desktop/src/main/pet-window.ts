@@ -30,7 +30,7 @@ export class PetWindow {
 
   private dragOffset: { x: number; y: number } | undefined;
 
-  constructor(preloadPath: string) {
+  constructor(preloadPath: string, iconPath?: string) {
     const width = 300;
     const height = 300;
 
@@ -38,6 +38,8 @@ export class PetWindow {
     this.win = new BrowserWindow({
       width,
       height,
+      // 开发态任务栏/Alt-Tab 用应用图标；打包态由 exe 自带图标接管。
+      ...(iconPath ? { icon: iconPath } : {}),
       frame: false,
       transparent: true,
       backgroundColor: "#00000000",
@@ -155,21 +157,26 @@ export class PetWindow {
 
   // ── 尺寸 ────────────────────────────────────────────────
 
-  setContentSize(size: Size): void {
+  /**
+   * 调整窗口尺寸。
+   * - `center`：以中心为锚点缩放，面板调比例时角色不会整体跳位（默认）。
+   * - `topLeft`：保持左上角不动。启动恢复期用——渲染层会分两次上报尺寸，
+   *   中心缩放会在两次之间把窗口挪一下，按下瞬间的位移会误触拖拽。
+   */
+  setContentSize(size: Size, anchor: "center" | "topLeft" = "center"): void {
     if (this.win.isDestroyed()) return;
     const w = Math.max(64, Math.round(size.width));
     const h = Math.max(64, Math.round(size.height));
     const b = this.win.getBounds();
     if (b.width === w && b.height === h) return;
-    // 以中心为锚点缩放：角色不会因为窗口变大而整体往右下角跳。
-    const next = this.clampToWorkArea(
-      {
-        x: b.x - Math.round((w - b.width) / 2),
-        y: b.y - Math.round((h - b.height) / 2),
-      },
-      w,
-      h,
-    );
+    const want =
+      anchor === "topLeft"
+        ? { x: b.x, y: b.y }
+        : {
+            x: b.x - Math.round((w - b.width) / 2),
+            y: b.y - Math.round((h - b.height) / 2),
+          };
+    const next = this.clampToWorkArea(want, w, h);
     this.win.setBounds({ ...next, width: w, height: h });
   }
 

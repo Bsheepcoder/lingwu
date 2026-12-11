@@ -137,6 +137,7 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
       scale: 50,
       autostart: false,
       showPet: true,
+      tray: true,
       updateCheck: true,
       updateBehavior: "download",
       deviceId: "preview",
@@ -153,7 +154,7 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
       previous: undefined,
       appliedAt: undefined,
       error: undefined,
-      inboxDir: "~/Library/Application Support/Homeport/updates",
+      inboxDir: "~/Library/Application Support/Lingwu/updates",
       stage: undefined,
       stageStartedAt: undefined,
       stuck: false,
@@ -282,7 +283,12 @@ export function createPreviewBridge(): PreviewBridge {
     },
     async setShowPet(on: boolean): Promise<DebugStatus> {
       status = { ...status, settings: { ...status.settings, showPet: on } };
-      toast(on ? "预览模式：桌面角色会重新出现" : "预览模式：桌面角色只在桌面版里隐藏");
+      toast(on ? "预览模式：桌宠会重新出现" : "预览模式：桌宠只在面板里预览");
+      emit();
+      return snapshot();
+    },
+    async setTray(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, tray: on } };
       emit();
       return snapshot();
     },

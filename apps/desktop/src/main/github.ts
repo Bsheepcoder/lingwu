@@ -11,7 +11,7 @@
 import type { FetchLike } from "./remote-update";
 
 const API = "https://api.github.com";
-const UA = "Homeport-Sync";
+const UA = "Lingwu-Sync";
 
 export class GitHubError extends Error {
   constructor(
@@ -137,7 +137,7 @@ export class GitHubClient {
       body: JSON.stringify({
         tag_name: tag,
         name,
-        body: "Homeport 角色包同步（由应用自动创建）",
+        body: "灵坞角色包同步（由应用自动创建）",
         draft: false,
         prerelease: false,
       }),

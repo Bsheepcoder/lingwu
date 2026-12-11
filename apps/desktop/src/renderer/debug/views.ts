@@ -551,6 +551,19 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const autostartRow = settingRow({ title: "开机自启", control: autostart.el });
   autostartRow.querySelector(".setting-copy")!.append(autostartSub);
 
+  const tray = toggle({
+    id: "s-tray",
+    label: "显示托盘图标",
+    onChange: (on) => void ctx.bridge.setTray(on),
+  });
+  const traySub = h("p", {
+    id: "s-tray-sub",
+    class: "setting-sub",
+    text: "关掉后从桌宠右键菜单退出",
+  });
+  const trayRow = settingRow({ title: "托盘图标", control: tray.el });
+  trayRow.querySelector(".setting-copy")!.append(traySub);
+
   const showPet = toggle({
     id: "s-show-pet",
     label: "在桌面显示",
@@ -573,6 +586,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     showPetRow,
     divider(),
     autostartRow,
+    divider(),
+    trayRow,
   );
 
   // ── 角色更新 ──────────────────────────────────────────
@@ -596,7 +611,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const charSource = textField({
     id: "s-char-source",
     label: "角色更新源",
-    placeholder: "https://…/homeport.json（可选）",
+    placeholder: "https://…/lingwu.json（可选）",
     onCommit: (value) => void ctx.bridge.setUpdatePrefs({ updateSourceUrl: value }),
   });
   const charCheckBtn = button({
@@ -636,7 +651,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   let syncConfig: GitHubSyncConfig = {
     enabled: true,
     owner: "",
-    repo: "homeport-sync",
+    repo: "lingwu-sync",
     branch: "main",
     deviceName: "我的电脑",
   };
@@ -670,7 +685,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const syncRepo = textField({
     id: "s-sync-repo",
     label: "同步仓库",
-    placeholder: "homeport-sync",
+    placeholder: "lingwu-sync",
     onCommit: (v) => {
       syncConfig = { ...syncConfig, repo: v };
       commitSync();
@@ -848,6 +863,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       theme.set(status.settings.theme);
       scale.set(status.settings.scale);
       showPet.set(status.settings.showPet);
+      tray.set(status.settings.tray);
       autostart.set(status.settings.autostart);
       autostartSub.textContent = status.autostartEffective ? "开机后自己出现" : "安装版可用";
 

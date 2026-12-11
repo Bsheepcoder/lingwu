@@ -479,7 +479,7 @@ export class GitHubSyncService {
           config.repo,
           file,
           current.bytes,
-          "homeport: sync",
+          "lingwu: sync",
           config.branch,
           current.sha,
         );

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-宠坞 · Homeport — 桌宠表现层（Electron + 纯 TS core 的 monorepo）。深度约定见 `CONTRIBUTING.md`，产品/架构见 `README.md` 与 `docs/`。本文件只记容易踩错、且不读多个文件就看不出来的事。
+灵坞 · Lingwu — 桌宠表现层（Electron + 纯 TS core 的 monorepo）。深度约定见 `CONTRIBUTING.md`，产品/架构见 `README.md` 与 `docs/`。本文件只记容易踩错、且不读多个文件就看不出来的事。
 
 ## 验证（没有 linter/formatter）
 
@@ -45,6 +45,21 @@
 - `npm run smoke -- <角色包.zip>` 需要参数；`npm run update:pack -- --version x.y.z [--notes file]`。
 - `npm run audit:ui -- --strict` / `--banner`。
 - **Apple Silicon 交叉打 Windows 包会失败**（electron-builder 自带 wine 只有 x86，`bad CPU type`）。Windows 包在 windows runner 上打，见 `.github/workflows/release.yml`。
+
+## Windows 真机复测的坑（2026-12-11）
+
+- **启动恢复位置有竞态**：渲染层会报两次 `content-size`（默认 320 → 目标比例），以中心为锚缩放会在两次之间把窗口挪位，重启位置不可复现。现在启动期用左上角锚点（`setContentSize(size, "topLeft")`），尺寸落定后按 `restorePos` 重新对齐；`restorePos` 在 `drag-end` 与面板调比例时清除。别把它改回"尺寸变化一律居中锚定"。
+- **Windows 原生右键菜单不是 `#32768`**：Electron 34 下是 `Chrome_WidgetWin_1` + 空标题的小窗（约 158×285）。合成鼠标做菜单检测时别按系统菜单类名找。
+- **合成鼠标会被真实鼠标干扰**：`mouse_event` / `SetCursorPos` 在真实办公机上会与用户的真实鼠标操作打架，交互断言失败先重跑再判定；确定性验证优先走 CDP `Input.dispatchMouseEvent`。
+- **窗口尺寸 ≠ 内容尺寸**：窗口 = 内容 + `RING_PAD×2`（52/边），比例 0/50/100 的窗口是 264/424/584，不是 160/320/480。量窗口别量错对象。
+
+## 图标与托盘（0.1.2 起）
+
+- **图标产物是提交进仓库的**：源图 `apps/desktop/build/logo-src.png`，生成物 `icon.png / icon-*.png / icon.ico / icon.icns / tray*.png`。改图后跑 `npm run icon`，不要手改产物。
+- 源图是**方底无 alpha**（四角黑），生成器按圆角几何蒙版抠透明；**不要改成亮度阈值**——角色内部有近黑会抠穿。
+- ICO 里 ≤64px 用 BMP 条目、128/256 用 PNG 条目：GDI+/旧壳对 PNG 条目解析不稳，别全换成 PNG。
+- 托盘图标：Windows 用彩色 `tray.png`（深色任务栏里深色剪影会消失），macOS 用 `trayTemplate*.png` + `setTemplateImage(true)`。
+- 托盘开关存 `settings.json` 的 `tray`，默认开；`productName` 改过一次，打包态 `userData` 跟着变（本次 `Homeport` → `Lingwu`，未做迁移）。
 
 ## 架构与分层约束
 

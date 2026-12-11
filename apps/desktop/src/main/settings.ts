@@ -68,6 +68,7 @@ const DEFAULTS: PanelSettings = {
   scale: SCALE_DEFAULT,
   autostart: false,
   showPet: true,
+  tray: true,
   updateCheck: true,
   updateBehavior: "download",
 };
@@ -87,6 +88,7 @@ export class SettingsStore {
         scale: isScale(raw.scale) ? raw.scale : DEFAULTS.scale,
         autostart: typeof raw.autostart === "boolean" ? raw.autostart : DEFAULTS.autostart,
         showPet: typeof raw.showPet === "boolean" ? raw.showPet : DEFAULTS.showPet,
+        tray: typeof raw.tray === "boolean" ? raw.tray : DEFAULTS.tray,
         position: isPoint(raw.position) ? raw.position : undefined,
         characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
         updateCheck: typeof raw.updateCheck === "boolean" ? raw.updateCheck : DEFAULTS.updateCheck,
@@ -138,6 +140,12 @@ export class SettingsStore {
 
   setShowPet(on: boolean): PanelSettings {
     this.data.showPet = on;
+    this.schedule();
+    return this.all();
+  }
+
+  setTray(on: boolean): PanelSettings {
+    this.data.tray = on;
     this.schedule();
     return this.all();
   }

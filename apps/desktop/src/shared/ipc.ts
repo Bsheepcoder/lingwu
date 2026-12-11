@@ -209,6 +209,8 @@ export interface PanelSettings {
   autostart: boolean;
   /** 是否在桌面上显示角色。关闭后只保留面板里的预览。 */
   showPet: boolean;
+  /** 是否在系统托盘（隐藏图标区）显示图标。 */
+  tray: boolean;
   position?: { x: number; y: number };
   /** 上次在用哪个角色；没有就按"导入的优先、内置兜底"的顺序找。 */
   characterId?: string;
@@ -377,6 +379,8 @@ export interface DebugBridge {
   setScale(pos: number): Promise<DebugStatus>;
   setAutostart(on: boolean): Promise<DebugStatus>;
   setShowPet(on: boolean): Promise<DebugStatus>;
+  /** 显示/隐藏系统托盘图标。 */
+  setTray(on: boolean): Promise<DebugStatus>;
   useCharacter(id: string): Promise<DebugStatus>;
   importPack(): Promise<ImportResult>;
   /** 按 URL 导入角色包（HTTPS）。 */

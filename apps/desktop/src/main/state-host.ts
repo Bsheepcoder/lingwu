@@ -64,6 +64,7 @@ export class StateHost {
         scale: 50,
         autostart: false,
         showPet: true,
+        tray: true,
         updateCheck: true,
         updateBehavior: "download" as const,
       }));

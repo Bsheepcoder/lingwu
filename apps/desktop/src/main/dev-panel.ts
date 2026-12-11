@@ -39,6 +39,8 @@ export class DevPanel {
   constructor(
     private readonly opts: {
       preloadPath: string;
+      /** 应用图标（开发态任务栏用；打包态由 exe 图标接管）。 */
+      iconPath?: string;
       htmlPath: string;
       charactersRoot: string;
       host: StateHost;
@@ -77,9 +79,10 @@ export class DevPanel {
       resizable: false,
       maximizable: false,
       fullscreenable: false,
-      title: "宠坞",
+      title: "灵坞",
       show: false,
       backgroundColor: "#131210",
+      ...(this.opts.iconPath ? { icon: this.opts.iconPath } : {}),
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,

@@ -5,7 +5,7 @@
  * 具体逻辑都在 pet-window.ts / state-host.ts / character-store.ts 里。
  */
 
-import { app, BrowserWindow, ipcMain, Menu, net, Notification, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, net, Notification, shell, type MenuItemConstructorOptions } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
@@ -23,6 +23,7 @@ import {
   type ImportedCharacter,
 } from "./character-store";
 import { DevPanel } from "./dev-panel";
+import { AppTray } from "./tray";
 import { PetWindow } from "./pet-window";
 import { SettingsStore, isThemePref, isUpdateBehavior } from "./settings";
 import {
@@ -57,7 +58,12 @@ if (process.env.PET_USER_DATA) {
 // 编译目标是 CommonJS，`__dirname` 直接可用
 const here = __dirname;
 const appRoot = path.join(here, "..", "..");
+// Windows 任务栏/通知图标按 AppUserModelId 归类，保持与安装包 appId 一致。
+if (process.platform === "win32") app.setAppUserModelId("com.homeport.desktop");
 const preloadDir = path.join(here, "..", "preload");
+/** 图标目录：开发态读 build/，打包态由 extraResources 落到 resources/icons。 */
+const iconDir = app.isPackaged ? path.join(process.resourcesPath, "icons") : path.join(appRoot, "build");
+const appIcon = path.join(iconDir, "icon.png");
 /** dist 根：开发态允许更新包覆盖主进程产物。 */
 const distRoot = path.join(here, "..");
 
@@ -88,6 +94,10 @@ if (!gotLock) {
 function boot(): void {
   let pet: PetWindow | undefined;
   let panel: DevPanel | undefined;
+  let tray: AppTray | undefined;
+  // 启动恢复的待定位置：渲染层会分两次上报内容尺寸（默认 320 → 目标比例），
+  // 以中心为锚缩放会让窗口漂移，故每次尺寸落定后都按该位置重新对齐。
+  let restorePos: { x: number; y: number } | undefined;
 
   // 设置要先读出来：启动位置、比例都靠它
   const settings = new SettingsStore(path.join(app.getPath("userData"), "settings.json"));
@@ -214,7 +224,10 @@ function boot(): void {
     getSettings: () => settings.all(),
     applySettings: (patch) => {
       if (patch.theme && isThemePref(patch.theme)) settings.setTheme(patch.theme);
-      if (typeof patch.scale === "number") settings.setScale(patch.scale);
+      if (typeof patch.scale === "number") {
+        restorePos = undefined;
+        settings.setScale(patch.scale);
+      }
       if (typeof patch.autostart === "boolean") settings.setAutostart(patch.autostart);
       if (typeof patch.showPet === "boolean") settings.setShowPet(patch.showPet);
       pet?.send({ type: "set-theme", theme: settings.all().theme });
@@ -317,6 +330,7 @@ function boot(): void {
     p.send({ type: "set-scale", maxEdge: settings.edge() });
     p.send({ type: "set-theme", theme: settings.all().theme });
     const saved = settings.all().position;
+    restorePos = saved;
     if (saved) p.moveTo(saved);
     const s = host.status();
     p.send({
@@ -394,15 +408,24 @@ function boot(): void {
     await updates.init();
     await updates.check();
 
-    pet = new PetWindow(path.join(preloadDir, "pet.js"));
+    pet = new PetWindow(path.join(preloadDir, "pet.js"), appIcon);
     // 先按上次设置决定是否显示，再 load；否则隐藏状态会先闪一下。
     pet.setVisible(settings.all().showPet);
+
+    tray = new AppTray({
+      iconDir,
+      tooltip: "灵坞",
+      onActivate: () => panel?.open("panel"),
+      menu: trayMenu,
+    });
+    applyTray();
 
     // 渲染层根：热更新过就用 userData 里那份，否则用安装目录
     const rendererRoot = await updates.rendererRoot(path.join(appRoot, "src", "renderer"));
 
     panel = new DevPanel({
       preloadPath: path.join(preloadDir, "debug.js"),
+      iconPath: appIcon,
       htmlPath: path.join(rendererRoot, "debug", "index.html"),
       charactersRoot,
       host,
@@ -470,6 +493,7 @@ function boot(): void {
       void panel?.pushStatus();
     });
     app.on("will-quit", stopWatch);
+    app.on("will-quit", () => tray?.destroy());
 
     host.start();
 
@@ -560,6 +584,8 @@ function boot(): void {
 
   ipcMain.handle("settings:scale", async (_e, pos: unknown) => {
     if (typeof pos === "number" && Number.isFinite(pos)) {
+      // 用户主动调比例：按中心锚点缩放，不再套用启动恢复位置。
+      restorePos = undefined;
       settings.setScale(pos);
       pet?.send({ type: "set-scale", maxEdge: settings.edge() });
     }
@@ -583,6 +609,16 @@ function boot(): void {
     if (typeof on === "boolean") {
       settings.setShowPet(on);
       pet?.setVisible(on);
+      tray?.refreshMenu();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:tray", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setTray(on);
+      applyTray();
     }
     await panel?.pushStatus();
     return status();
@@ -812,7 +848,8 @@ function boot(): void {
 
   // ── IPC：桌宠页回执 ──────────────────────────────────
   ipcMain.on("pet:content-size", (_e, size: { width: number; height: number }) => {
-    pet?.setContentSize(size);
+    pet?.setContentSize(size, restorePos ? "topLeft" : "center");
+    if (restorePos) pet?.moveTo(restorePos);
   });
 
   ipcMain.on("pet:video-hitbox", (_e, hitbox: { x: number; y: number; width: number; height: number } | undefined) => {
@@ -822,6 +859,7 @@ function boot(): void {
   ipcMain.on("pet:drag-begin", () => pet?.beginDrag());
   ipcMain.on("pet:drag-move", () => pet?.dragMove());
   ipcMain.on("pet:drag-end", () => {
+    restorePos = undefined;
     pet?.endDrag();
     // 位置不是设置项，是它自己的记性：松手就记，不清空
     const b = pet?.win.getBounds();
@@ -868,9 +906,40 @@ function boot(): void {
   function hidePet(openSettings: boolean): void {
     settings.setShowPet(false);
     pet?.setVisible(false);
+    tray?.refreshMenu();
     if (openSettings) panel?.open("settings");
     panel?.toast("桌宠已隐藏，可在「设置 → 在桌面显示」重新打开");
     void panel?.pushStatus();
+  }
+
+  function applyTray(): void {
+    if (!tray) return;
+    if (settings.all().tray) {
+      if (!tray.create()) console.warn("[tray] 创建失败，已跳过");
+    } else {
+      tray.destroy();
+    }
+  }
+
+  function trayMenu(): MenuItemConstructorOptions[] {
+    const visible = settings.all().showPet;
+    return [
+      { label: "打开面板…", click: () => panel?.open("panel") },
+      { label: "角色库…", click: () => panel?.open("library") },
+      {
+        label: visible ? "隐藏桌宠" : "显示桌宠",
+        click: () => {
+          const next = !settings.all().showPet;
+          settings.setShowPet(next);
+          pet?.setVisible(next);
+          tray?.refreshMenu();
+          void panel?.pushStatus();
+        },
+      },
+      { label: "设置…", click: () => panel?.open("settings") },
+      { type: "separator" },
+      { label: "退出", click: () => app.quit() },
+    ];
   }
 
   ipcMain.handle("pet:character", () => host.getView());
