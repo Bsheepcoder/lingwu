@@ -25,6 +25,7 @@
 - GitHub 同步在 `github.ts` / `github-sync.ts` / `sync-merge.ts`：令牌存 `safeStorage`，设置走 Contents API、角色包走 Releases，字段级合并，窗口位置与令牌不同步。
 - Device Flow 需要 `HOMEPORT_GITHUB_CLIENT_ID`（公开 client id）；没有就用设置页的 PAT 兜底。
 - 改了设置页（新增卡片）后 `npm run audit:ui -- --strict` 仍要过；纵向滚动区里的元素不算溢出。
+  - 同类陷阱在冒烟里：`smoke:update` 量「软件更新」那一行用的是**内容坐标**（`contentBottom` vs `contentHeight`）加 `overflowX/overflowY`，不是「离窗口顶 560px 以内」。设置页是内滚的，新增卡片把它顶出首屏是正常的，别再写成 `bottom <= 560`。
 
 ## 热更新的隐藏陷阱（真踩过）
 

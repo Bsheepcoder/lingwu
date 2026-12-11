@@ -1048,6 +1048,10 @@ async function runUpdateSmoke(opts: {
       const d = document.getElementById("s-update-dir");
       const b = d.getBoundingClientRect();
       const a = document.getElementById("s-update-action");
+      const scroller = d.closest(".view-scroll");
+      const sr = scroller ? scroller.getBoundingClientRect() : null;
+      const doc = document.documentElement;
+      const scrollTop = scroller ? scroller.scrollTop : 0;
       return {
         width: Math.round(b.width),
         bottom: Math.round(b.bottom),
@@ -1055,6 +1059,13 @@ async function runUpdateSmoke(opts: {
         title: d.title || "",
         action: a ? (a.textContent || "").trim() : "",
         dot: !document.getElementById("s-update-dot")?.hidden,
+        // 设置页是内滚的（.view-scroll），"在首屏"不等于"没被裁"：
+        // 换成内容坐标：视口位置 - 容器顶 + 已滚动量 = 它在内容里的绝对底部
+        contentBottom: Math.round(b.bottom - (sr ? sr.top : 0) + scrollTop),
+        contentHeight: scroller ? scroller.scrollHeight : Math.round(doc.scrollHeight),
+        scrollable: scroller ? scroller.scrollHeight > scroller.clientHeight + 1 : false,
+        overflowX: doc.scrollWidth > window.innerWidth + 1,
+        overflowY: doc.scrollHeight > window.innerHeight + 1,
       };
     })()`,
   );

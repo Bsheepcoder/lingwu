@@ -128,7 +128,14 @@ async function main() {
   assert.ok(good.settingsRow.width > 0, "软件更新行应真的排版出来，而不是被折叠");
   assert.match(good.settingsRow.text, /更新包|文件夹/, "那一行要说明更新包放哪儿");
   assert.match(good.settingsRow.title ?? "", /updates$/, "完整投递目录要保留在 title 里");
-  assert.ok(good.settingsRow.bottom <= 560, "新增一行不能把设置页撑出窗口");
+  // 设置页是内滚的（.view-scroll），新增卡片把这一行顶出首屏是允许的；
+  // 不允许的是：横向溢出、或这一行落在滚动内容之外（真被裁掉）。
+  assert.equal(good.settingsRow.overflowX, false, "设置页不该横向溢出");
+  assert.equal(good.settingsRow.overflowY, false, "窗口本身不该被撑出视口");
+  assert.ok(
+    good.settingsRow.contentBottom <= good.settingsRow.contentHeight + 1,
+    `软件更新行应在滚动内容内（行底 ${good.settingsRow.contentBottom} / 内容高 ${good.settingsRow.contentHeight}）`,
+  );
   assert.match(good.settingsRow.action, /已生效|更新|目录|重试/, "唯一的更新按钮应在设置页");
   assert.equal(good.settingsRow.dot, false, "应用完成后提示点应消失");
 
