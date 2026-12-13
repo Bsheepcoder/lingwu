@@ -1,5 +1,5 @@
 /**
- * 应用面板。**一个固定窗口，六个视图**。
+ * 应用面板。**一个固定窗口，五个视图**。
  *
  * 四条尺寸规则（改之前先读）：
  *  1. **窗口尺寸固定 900×560**。切视图不改变窗口，所以左栏的角色永远是同一块、
@@ -10,18 +10,25 @@
  *  4. `useContentSize`：这 900×560 是内容区。
  */
 
-import { BrowserWindow, dialog } from "electron";
-import { readFile, stat } from "node:fs/promises";
+import { app, BrowserWindow, dialog } from "electron";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { capturePngWithTimeout, waitForFlag } from "./boot-wait";
-import { PackError, importPack, toImportResult } from "./character-store";
+import {
+  PackError,
+  buildExportPack,
+  importPack,
+  toImportResult,
+  type ImportedCharacter,
+} from "./character-store";
 import { wireDevTools } from "./devtools";
 import type { StateHost } from "./state-host";
 import type {
   CharacterSummary,
   CharacterUpdateStatus,
   DebugStatus,
+  ExportResult,
   GitHubSyncStatus,
   ImportResult,
   PanelView,
@@ -47,6 +54,8 @@ export class DevPanel {
       onCharacterImported: () => void;
       /** 角色清单由主进程装配（要读两处目录，还要标出当前在用哪只）。 */
       listCharacters: () => Promise<CharacterSummary[]>;
+      /** 按 id 取完整角色（导出时用）。 */
+      loadCharacter: (id: string) => Promise<ImportedCharacter | undefined>;
       /** 设置页底部的版本号；热更后要显示实际生效版本。 */
       versionInfo?: () => { appVersion: string; effectiveVersion: string };
       /** 角色更新状态（服务在 main 里）。 */
@@ -250,7 +259,63 @@ export class DevPanel {
     return this.importFromPath(first);
   }
 
-  async importFromPath(file: string): Promise<ImportResult> {
+  /** 给某个已安装角色手动导入新版本；只有当前正在用它时才切换。 */
+  async pickAndImportUpdate(summary: CharacterSummary): Promise<ImportResult> {
+    const picked = await dialog.showOpenDialog({
+      title: `更新「${summary.name}」`,
+      filters: [{ name: "角色包", extensions: ["zip", "petpkg"] }],
+      properties: ["openFile"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { ok: false, code: "CANCELED", message: "已取消", warnings: [] };
+    }
+    const first = picked.filePaths[0];
+    if (!first) return { ok: false, code: "CANCELED", message: "已取消", warnings: [] };
+    return this.importFromPath(first, {
+      expectedPackId: summary.meta.packId,
+      targetId: summary.builtin
+        ? `hot_${summary.id.startsWith("builtin_") ? summary.id.slice("builtin_".length) : summary.id}`
+        : summary.id,
+      activate: summary.active,
+    });
+  }
+
+  /** 把角色包另存为 v2 包；默认落到下载目录。 */
+  async exportCharacter(id: string): Promise<ExportResult> {
+    const character = await this.opts.loadCharacter(id);
+    if (!character) {
+      return { ok: false, message: "找不到这个角色", warnings: [] };
+    }
+    const packed = await buildExportPack(character);
+    const saved = await dialog.showSaveDialog({
+      title: `导出「${character.view.name}」`,
+      defaultPath: path.join(app.getPath("downloads"), packed.filename),
+      filters: [{ name: "角色包", extensions: ["petpkg", "zip"] }],
+    });
+    if (saved.canceled || !saved.filePath) {
+      return { ok: false, message: "已取消", warnings: [] };
+    }
+    const target = /\.(zip|petpkg)$/i.test(saved.filePath)
+      ? saved.filePath
+      : `${saved.filePath}.petpkg`;
+    await writeFile(target, packed.bytes);
+    return {
+      ok: true,
+      message: `已导出 ${path.basename(target)}`,
+      path: target,
+      warnings: [...new Set([...character.warnings, ...packed.warnings])],
+    };
+  }
+
+  async importFromPath(
+    file: string,
+    opts: {
+      expectedPackId?: string;
+      targetId?: string;
+      /** 默认导入新角色会立刻切换；给非当前角色做原地更新时传 false。 */
+      activate?: boolean;
+    } = {},
+  ): Promise<ImportResult> {
     try {
       // 先 stat 再读：超大文件不应该先吃满内存
       const info = await stat(file);
@@ -258,10 +323,12 @@ export class DevPanel {
         throw new PackError("角色包超过 300MB，已拒绝", "TOO_LARGE");
       }
       const bytes = await readFile(file);
-      const character = await importPack(new Uint8Array(bytes), this.opts.charactersRoot);
-      this.opts.host.setCharacter(character);
+      const character = await importPack(new Uint8Array(bytes), this.opts.charactersRoot, opts);
+      if (opts.activate !== false) {
+        this.opts.host.setCharacter(character);
+        this.opts.onCharacterImported();
+      }
       this.invalidateCharacters();
-      this.opts.onCharacterImported();
       void this.pushStatus();
       const version = character.meta.version ? ` ${character.meta.version}` : "";
       return {

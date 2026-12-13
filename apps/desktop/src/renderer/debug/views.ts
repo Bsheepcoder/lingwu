@@ -1,5 +1,5 @@
 /**
- * 六个视图 + 空态。
+ * 五个视图 + 空态。
  *
  * 每个视图都返回 `{ el, update(status) }`：结构只建一次，状态推送只改文本、
  * 属性和列表内容。这样滑条拖动不会被 100ms 一次的状态推送重建。
@@ -26,7 +26,6 @@ import {
   emptyState,
   h,
   icon,
-  iconButton,
   linkRow,
   navTile,
   pageHeader,
@@ -38,6 +37,7 @@ import {
   textField,
   toggle,
 } from "./components";
+import { parseRepoAddress, repoAddressOf } from "../../shared/repo-address";
 
 export interface ViewContext {
   bridge: DebugBridge;
@@ -106,51 +106,340 @@ function thumbnail(summary: CharacterSummary): HTMLElement {
   return placeholder;
 }
 
-function characterEntry(summary: CharacterSummary, ctx: ViewContext): HTMLButtonElement {
-  const row = rowButton({
-    class: `entry${summary.active ? " active" : ""}`,
-    label: `${summary.name}${summary.active ? "，正在使用" : "，切换到这个角色"}`,
+interface CharacterCard {
+  el: HTMLElement;
+  update: (summary: CharacterSummary, update?: CharacterUpdateEntry) => void;
+}
+
+/**
+ * 一个角色一张卡：版本、来源和"这个角色自己的更新通道"都在卡里。
+ *
+ * 行本身负责切换角色，右侧的滑杆按钮展开更新配置；输入框与展开状态留在
+ * 同一份 DOM 上，状态推送不会把用户正在编辑的地址冲掉。
+ */
+function createCharacterCard(ctx: ViewContext): CharacterCard {
+  let current: CharacterSummary | undefined;
+  let latestEntry: CharacterUpdateEntry | undefined;
+  let expanded = false;
+  let savingSource = false;
+  let sourceDirty = false;
+  let portrait: string | undefined;
+
+  const el = h("article", { class: "character-card" });
+  const head = h("div", { class: "character-head" });
+  const main = h("button", { class: "character-main", type: "button" });
+  const thumb = h("span", { class: "character-thumb" });
+  const copy = h("div", { class: "entry-copy character-copy" });
+  const nameRow = h("div", { class: "character-name-row" });
+  const name = h("span", { class: "entry-name", text: "—" });
+  const versionBadge = badge("无版本", "muted");
+  versionBadge.classList.add("character-version");
+  nameRow.append(name, versionBadge);
+  const note = h("span", { class: "entry-note" });
+  const stats = h("span", { class: "entry-stats" });
+  copy.append(nameRow, note, stats);
+
+  const tail = h("span", { class: "character-tail" });
+  const live = h("span", { class: "entry-live", hidden: true });
+  live.append(dot("live"), h("span", { text: "使用中" }));
+  const switchHint = h("span", { class: "entry-switch" });
+  switchHint.append(h("span", { text: "切换" }), icon("right", 14));
+  tail.append(live, switchHint);
+  main.append(thumb, copy, tail);
+  main.addEventListener("click", () => {
+    if (current && !current.active) void ctx.bridge.useCharacter(current.id);
   });
-  row.append(thumbnail(summary));
 
-  const sourceLabel =
-    summary.meta.source === "builtin"
-      ? "内置角色"
-      : summary.meta.source === "sync"
-        ? "同步"
-        : summary.meta.source === "remote"
-          ? "远程更新"
-          : "已导入";
-  const version = summary.meta.version ? ` v${summary.meta.version}` : "";
-  const copy = h("span", { class: "entry-copy" });
-  copy.append(h("span", { class: "entry-name", text: summary.name }));
-  copy.append(
-    h("span", {
-      class: "entry-note",
-      text: `${sourceLabel}${version} · ${
-        summary.groups.length ? sortGroups(summary.groups).map(groupLabel).join(" / ") : "没有动作"
-      }`,
-    }),
-  );
-  copy.append(
-    h("span", {
-      class: "entry-stats",
-      text: `${summary.sceneCount} 个场景 · ${summary.actions} 段动作${summary.canRollback ? " · 可回退" : ""}`,
-    }),
-  );
-  row.append(copy);
+  const actions = h("div", { class: "character-actions" });
+  const updateBadge = badge("", "warning");
+  updateBadge.classList.add("character-update-badge");
+  updateBadge.hidden = true;
+  const manageBtn = button({
+    label: "更新",
+    icon: "sliders",
+    variant: "field",
+    onClick: () => {
+      expanded = !expanded;
+      panel.hidden = !expanded;
+      manageBtn.setAttribute("aria-expanded", String(expanded));
+    },
+  });
+  manageBtn.title = "配置这个角色自己的更新通道";
+  manageBtn.setAttribute("aria-label", "配置这个角色自己的更新通道");
+  manageBtn.setAttribute("aria-expanded", "false");
+  const exportBtn = button({
+    label: "导出",
+    icon: "archive",
+    variant: "field",
+    onClick: () => {
+      if (!current || exportBtn.disabled) return;
+      exportBtn.disabled = true;
+      void ctx.bridge
+        .exportCharacter(current.id)
+        .then((r) => {
+          const extra = r.warnings[0] ? ` · ${r.warnings[0]}` : "";
+          ctx.toast(`${r.message}${extra}`, r.ok ? "ok" : "error");
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "导出失败", "error"))
+        .finally(() => {
+          exportBtn.disabled = false;
+        });
+    },
+  });
+  exportBtn.classList.add("character-export");
+  actions.append(updateBadge, exportBtn, manageBtn);
+  head.append(main, actions);
 
-  if (summary.active) {
-    const live = h("span", { class: "entry-live" });
-    live.append(dot("live"));
-    live.append(h("span", { text: "使用中" }));
-    row.append(live);
-  } else {
-    row.append(h("span", { class: "entry-switch", text: "切换" }));
-    row.append(icon("right", 14));
-    row.addEventListener("click", () => void ctx.bridge.useCharacter(summary.id));
-  }
-  return row;
+  const panel = h("div", { class: "character-update-panel", hidden: true });
+  const panelHead = h("div", { class: "character-panel-head" });
+  const panelCopy = h("div");
+  panelCopy.append(
+    h("p", { class: "setting-title", text: "更新通道" }),
+    h("p", { class: "setting-sub", text: "只对这个角色生效，可填清单地址或 registry" }),
+  );
+  panelHead.append(panelCopy);
+
+  const source = textField({
+    id: "",
+    label: "角色更新地址",
+    placeholder: "https://…/manifest.json",
+  });
+  source.el.classList.add("character-source-input");
+  source.el.addEventListener("input", () => {
+    sourceDirty = true;
+  });
+  const saveBtn = button({
+    label: "保存地址",
+    variant: "field",
+    onClick: () => {
+      if (!current) return;
+      if (!current.meta.packId) {
+        ctx.toast("这个角色包没有 id/version，无法保存更新地址；请手动导入新版本", "error");
+        return;
+      }
+      savingSource = true;
+      saveBtn.disabled = true;
+      const url = source.el.value.trim();
+      void ctx.bridge
+        .setCharacterUpdateSource(current.id, url)
+        .then(() => {
+          sourceDirty = false;
+          ctx.toast(url ? "已保存这个角色的更新地址" : "已清除本机地址，恢复跟随角色包", "ok");
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "保存失败", "error"))
+        .finally(() => {
+          savingSource = false;
+          saveBtn.disabled = !current?.meta.packId;
+        });
+    },
+  });
+  const sourceRow = h("div", { class: "character-source-row" });
+  sourceRow.append(source.el, saveBtn);
+  const sourceHint = h("p", { class: "character-source-hint", text: "" });
+
+  const checkBtn = button({
+    label: "检查更新",
+    variant: "field",
+    icon: "repeat",
+    onClick: () => {
+      if (!current) return;
+      if (!current.meta.packId) {
+        ctx.toast("这个角色包没有 id/version，无法远程检查；请手动导入新版本", "error");
+        return;
+      }
+      if (latestEntry?.phase === "checking") {
+        ctx.toast("正在检查这个角色，请稍候", "ok");
+        return;
+      }
+      if (!current.updateSource) {
+        ctx.toast("先给这个角色配置更新地址，或者手动导入新版本", "error");
+        return;
+      }
+      checkBtn.disabled = true;
+      void ctx.bridge
+        .checkCharacterUpdate(current.id)
+        .then((s) => {
+          const entry = s.entries.find((e) => e.id === current?.id);
+          if (entry?.phase === "error") ctx.toast(entry.error ?? "检查失败", "error");
+          else if (entry) ctx.toast(`发现 ${current?.name ?? "角色"} ${entry.version}`, "ok");
+          else ctx.toast("这个角色已是最新", "ok");
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "检查失败", "error"))
+        .finally(() => {
+          checkBtn.disabled = !current?.meta.packId || !current?.updateSource;
+        });
+    },
+  });
+  const importBtn = button({
+    label: "手动导入",
+    variant: "ghost",
+    icon: "download",
+    onClick: () => {
+      if (!current) return;
+      importBtn.disabled = true;
+      void ctx.bridge
+        .importCharacterUpdate(current.id)
+        .then((r) => {
+          if (!/已取消/.test(r.message)) ctx.toast(r.message, r.ok ? "ok" : "error");
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "导入失败", "error"))
+        .finally(() => {
+          importBtn.disabled = false;
+        });
+    },
+  });
+  const applyLabel = h("span", { text: "更新" });
+  const applyBtn = button({
+    label: "",
+    variant: "field",
+    extra: applyLabel,
+    onClick: () => {
+      if (!current) return;
+      applyBtn.disabled = true;
+      void ctx.bridge
+        .applyCharacterUpdate(current.id)
+        .then((r) => ctx.toast(r.message, r.ok ? "ok" : "error"))
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "更新失败", "error"))
+        .finally(() => {
+          applyBtn.disabled = false;
+        });
+    },
+  });
+  applyBtn.classList.add("character-apply");
+  applyBtn.hidden = true;
+  const rollbackBtn = button({
+    label: "回退上一版",
+    variant: "ghost",
+    icon: "left",
+    onClick: () => {
+      if (!current || rollbackBtn.disabled) return;
+      rollbackBtn.disabled = true;
+      void ctx.bridge
+        .rollbackCharacter(current.id)
+        .then((r) => ctx.toast(r.message, r.ok ? "ok" : "error"))
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "回退失败", "error"))
+        .finally(() => {
+          rollbackBtn.disabled = false;
+        });
+    },
+  });
+  rollbackBtn.classList.add("character-rollback");
+  const panelActions = h("div", { class: "field-row character-panel-actions" });
+  panelActions.append(checkBtn, importBtn, applyBtn, rollbackBtn);
+  const panelStatus = h("p", { class: "character-panel-status", text: "" });
+  panel.append(panelHead, sourceRow, sourceHint, panelActions, panelStatus);
+  el.append(head, panel);
+
+  const update = (summary: CharacterSummary, updateEntry?: CharacterUpdateEntry): void => {
+    current = summary;
+    latestEntry = updateEntry;
+    const canRemoteUpdate = Boolean(summary.meta.packId);
+    if (portrait !== summary.portrait) {
+      portrait = summary.portrait;
+      thumb.textContent = "";
+      thumb.append(thumbnail(summary));
+    }
+
+    el.classList.toggle("active", summary.active);
+    main.disabled = summary.active;
+    main.setAttribute(
+      "aria-label",
+      `${summary.name}${summary.active ? "，正在使用" : "，切换到这个角色"}`,
+    );
+    name.textContent = summary.name;
+    versionBadge.textContent = summary.meta.version ? `v${summary.meta.version}` : "无版本";
+    versionBadge.className = `badge ${
+      summary.meta.version ? "default" : "muted"
+    } character-version`;
+    live.hidden = !summary.active;
+    switchHint.hidden = summary.active;
+
+    const sourceLabel =
+      summary.meta.source === "builtin"
+        ? "内置角色"
+        : summary.meta.source === "sync"
+          ? "同步"
+          : summary.meta.source === "remote"
+            ? "远程更新"
+            : "已导入";
+    const channelLabel = !canRemoteUpdate
+      ? "不支持远程更新"
+      : summary.updateSourceOverride
+        ? "本机更新地址"
+        : summary.updateSource
+          ? "包内更新地址"
+          : "未配置更新通道";
+    note.textContent = `${sourceLabel} · ${
+      summary.groups.length ? sortGroups(summary.groups).map(groupLabel).join(" / ") : "没有动作"
+    }`;
+    stats.textContent = `${channelLabel} · ${summary.sceneCount} 个场景 · ${summary.actions} 段动作${
+      summary.canRollback ? " · 可回退" : ""
+    }`;
+
+    updateBadge.hidden = !(
+      canRemoteUpdate &&
+      updateEntry &&
+      (updateEntry.phase === "available" || updateEntry.phase === "ready")
+    );
+    if (updateEntry && !updateBadge.hidden) {
+      updateBadge.textContent =
+        updateEntry.phase === "ready" ? "已下载" : `可更新 v${updateEntry.version}`;
+    }
+
+    source.el.id = `l-char-source-${summary.id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+    if (!sourceDirty) {
+      source.set(canRemoteUpdate && summary.updateSourceOverride ? summary.updateSource ?? "" : "");
+    }
+    source.el.disabled = !canRemoteUpdate;
+    saveBtn.disabled = !canRemoteUpdate || savingSource;
+    source.el.placeholder = !canRemoteUpdate
+      ? "该角色包没有 id/version"
+      : summary.meta.updateUrl
+        ? `包内地址：${summary.meta.updateUrl}`
+        : "https://…/manifest.json";
+    sourceHint.textContent = !canRemoteUpdate
+      ? "这个角色包没有 id/version，无法使用地址更新；可以先导出再导入升级为 v2，或直接手动导入新版本。"
+      : summary.updateSourceOverride
+        ? "当前使用本机地址；清空后保存会恢复跟随角色包。"
+        : summary.meta.updateUrl
+          ? "当前跟随角色包内的 update.url；填写地址可覆盖它。"
+          : "还没有配置更新地址。仍可手动导入新版本。";
+
+    checkBtn.disabled =
+      !canRemoteUpdate || !summary.updateSource || updateEntry?.phase === "checking";
+    importBtn.disabled =
+      updateEntry?.phase === "downloading" || updateEntry?.phase === "applying";
+    const canApply =
+      canRemoteUpdate &&
+      (updateEntry?.phase === "available" || updateEntry?.phase === "ready");
+    applyBtn.hidden = !canApply;
+    if (canApply) applyLabel.textContent = updateEntry?.phase === "ready" ? "安装" : "更新";
+    rollbackBtn.hidden = !summary.canRollback;
+    rollbackBtn.disabled =
+      updateEntry?.phase === "downloading" || updateEntry?.phase === "applying";
+
+    const detail =
+      updateEntry?.error ??
+      (!canRemoteUpdate
+        ? "此角色不支持远程检查；点「手动导入」可以直接换上新版本。"
+        : updateEntry?.phase === "downloading"
+        ? "正在下载新版本"
+        : updateEntry?.phase === "ready"
+          ? "已下载，可以安装"
+          : updateEntry?.phase === "applying"
+            ? "正在安装新版本"
+            : updateEntry?.phase === "checking"
+              ? "正在检查这个角色的更新通道"
+              : updateEntry
+                ? `${updateEntry.notes[0] ?? "发现新版本"}（v${updateEntry.version}）`
+                : summary.updateSource
+                  ? "还没有检查。点「检查更新」读取这个角色自己的通道。"
+                  : "未配置更新地址，可直接手动导入新版本。");
+    panelStatus.textContent = detail;
+    panelStatus.classList.toggle("error", Boolean(updateEntry?.error));
+  };
+
+  return { el, update };
 }
 
 function formatTime(ts: number | undefined): string {
@@ -167,54 +456,6 @@ function fieldBlock(title: string, sub: string | undefined, ...controls: (Node |
   for (const c of controls) if (c) row.append(c);
   el.append(copy, row);
   return el;
-}
-
-async function copyText(text: string, ctx: ViewContext): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    ctx.toast("已复制");
-  } catch {
-    ctx.toast("复制失败，请手动选择", "error");
-  }
-}
-
-/** 一条"可更新角色"：名字/版本 + 当前阶段 + 操作按钮。 */
-function characterUpdateRow(entry: CharacterUpdateEntry, ctx: ViewContext): HTMLElement {
-  const row = h("div", { class: "char-update-row" });
-  const copy = h("div", { class: "char-update-copy" });
-  copy.append(h("span", { class: "char-update-name", text: `${entry.name} ${entry.version}` }));
-  const detail =
-    entry.error ??
-    (entry.phase === "downloading"
-      ? "正在下载"
-      : entry.phase === "ready"
-        ? "已下载，可以安装"
-        : entry.phase === "applying"
-          ? "正在安装"
-          : entry.phase === "checking"
-            ? "检查中"
-            : (entry.notes[0] ?? "有新版本"));
-  copy.append(h("span", { class: "char-update-note", text: detail }));
-  row.append(copy);
-
-  if (entry.phase === "available" || entry.phase === "ready" || entry.phase === "error") {
-    const label = entry.phase === "error" ? "重试" : entry.phase === "ready" ? "安装" : "更新";
-    const btn = button({
-      label,
-      variant: "field",
-      onClick: () => {
-        btn.disabled = true;
-        void ctx.bridge.applyCharacterUpdate(entry.id).then((r) => {
-          ctx.toast(r.message, r.ok ? "ok" : "error");
-          btn.disabled = false;
-        });
-      },
-    });
-    row.append(btn);
-  } else {
-    row.append(h("span", { class: "char-update-phase", text: "处理中" }));
-  }
-  return row;
 }
 
 function sceneCard(
@@ -299,6 +540,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     label: "角色库",
     note: "1 个角色",
     noteId: "p-count",
+    dotId: "p-library-update-dot",
     onClick: () => ctx.go("library"),
   });
   const scenes = navTile({
@@ -320,7 +562,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     view: "settings",
     icon: "sliders",
     label: "设置",
-    note: "外观与调试",
+    note: "外观、同步与更新",
     noteId: "p-settings-note",
     dotId: "p-update-dot",
     onClick: () => ctx.go("settings"),
@@ -356,9 +598,10 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       $text("p-now-group", status.group ? groupLabel(status.group) : "");
 
       library.setNote(`${status.characters.length} 个角色`);
+      library.setDot(status.characterUpdates.entries.length > 0);
       scenes.setNote(character ? `${character.scenes.length} 个场景` : "先导入角色");
       const hasUpdate = status.update.phase === "available";
-      settingsTile.setNote(hasUpdate ? "有更新" : "外观与调试");
+      settingsTile.setNote(hasUpdate ? "有更新" : "外观、同步与更新");
       settingsTile.setDot(hasUpdate);
     },
   };
@@ -368,39 +611,148 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
 
 export function createLibraryView(ctx: ViewContext): ViewInstance {
   const el = makeView("library");
+  let lastStatus: DebugStatus | undefined;
+
+  const checkBtn = button({
+    id: "l-check-updates",
+    label: "全部检查",
+    variant: "field",
+    icon: "repeat",
+    onClick: () => {
+      const capable = lastStatus?.characters.filter((c) => Boolean(c.meta.packId)) ?? [];
+      if (capable.length === 0) {
+        ctx.toast("没有可远程检查的角色；内置或旧格式角色只能手动导入新版本", "error");
+        return;
+      }
+      checkBtn.disabled = true;
+      void ctx.bridge
+        .checkCharacterUpdates()
+        .then((s) => {
+          const updatable = s.entries.filter(
+            (e) => e.phase === "available" || e.phase === "ready",
+          );
+          const errors = s.entries.filter((e) => e.phase === "error");
+          if (errors.length) {
+            const first = errors[0]?.error ?? "未知原因";
+            ctx.toast(
+              `检查失败：${first}${errors.length > 1 ? `（共 ${errors.length} 个）` : ""}`,
+              "error",
+            );
+          } else if (updatable.length) {
+            ctx.toast(`发现 ${updatable.length} 个角色更新`, "ok");
+          } else {
+            ctx.toast("角色已是最新", "ok");
+          }
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "检查失败", "error"))
+        .finally(() => {
+          checkBtn.disabled = false;
+        });
+    },
+  });
   const header = pageHeader({
     title: "角色库",
     note: "—",
     backLabel: "面板",
     onBack: () => ctx.go("panel"),
+    actions: checkBtn,
   });
-  const list = h("div", { id: "l-list", class: "view-scroll library-list" });
+
+  const charCheck = toggle({
+    id: "l-char-check",
+    label: "自动检查角色更新",
+    onChange: (on) => void ctx.bridge.setUpdatePrefs({ updateCheck: on }),
+  });
+  const charBehavior = segmented<CharacterUpdateBehavior>({
+    value: "download",
+    ariaLabel: "发现更新后",
+    options: [
+      { value: "notify", label: "仅提醒" },
+      { value: "download", label: "自动下载" },
+      { value: "auto", label: "自动安装" },
+    ],
+    onChange: (value) => void ctx.bridge.setUpdatePrefs({ updateBehavior: value }),
+  });
+  charBehavior.el.classList.add("segmented-fit");
+  const autoRow = settingRow({
+    title: "自动检查",
+    sub: "启动时与定时检查各角色自己配置的通道",
+    control: charCheck.el,
+  });
+  const autoStatus = autoRow.querySelector(".setting-sub")!;
+  const prefsCard = card(
+    "settings-group library-prefs-card",
+    autoRow,
+    divider(),
+    settingRow({
+      title: "发现更新后",
+      sub: "只作用于已经配置更新通道的角色",
+      control: charBehavior.el,
+    }),
+  );
+
+  const list = h("div", { id: "l-list", class: "library-list" });
+  const body = h("div", { class: "view-scroll library-body" });
+  body.append(prefsCard, list);
   const foot = h("p", {
     class: "view-foot",
-    text: "导入的包优先于内置角色；导入失败不会改变当前正在用的角色。",
+    text: "每个角色可以有各自的更新通道；手动导入只更新目标角色，不会顺带切换当前角色。",
   });
-  el.append(header.el, list, foot);
+  el.append(header.el, body, foot);
+
+  const importRow = rowButton({
+    class: "entry entry-import",
+    label: "导入角色包",
+    onClick: () => void ctx.importPack(),
+  });
+  const plus = h("span", { class: "entry-thumb entry-thumb-empty" });
+  plus.append(icon("plus", 24));
+  importRow.append(plus);
+  const importCopy = h("span", { class: "entry-copy" });
+  importCopy.append(
+    h("span", { class: "entry-name", text: "导入角色包" }),
+    h("span", { class: "entry-note", text: "选一个 zip 或 petpkg，立刻换成本人" }),
+  );
+  importRow.append(importCopy, h("span", { class: "entry-tail", text: "zip / petpkg" }));
+
+  const rows = new Map<string, CharacterCard>();
+  let orderKey = "";
 
   return {
     el,
     update(status: DebugStatus) {
-      header.setNote(`${status.characters.length} 个 · 内置 ${status.characters.filter((c) => c.builtin).length}`);
-      list.textContent = "";
-      for (const summary of listFor(status)) list.append(characterEntry(summary, ctx));
+      lastStatus = status;
+      const updates = status.characterUpdates.entries;
+      header.setNote(
+        updates.length
+          ? `${status.characters.length} 个 · ${updates.length} 个可更新`
+          : `${status.characters.length} 个 · 内置 ${status.characters.filter((c) => c.builtin).length}`,
+      );
+      charCheck.set(status.settings.updateCheck);
+      charBehavior.set(status.settings.updateBehavior);
+      autoStatus.textContent = status.characterUpdates.enabled
+        ? status.characterUpdates.lastCheckAt
+          ? `上次检查 ${formatTime(status.characterUpdates.lastCheckAt)}`
+          : "启动时与定时检查各角色自己配置的通道"
+        : "自动检查已关闭，仍可手动检查";
 
-      const importRow = rowButton({
-        class: "entry entry-import",
-        label: "导入角色包",
-        onClick: () => void ctx.importPack(),
-      });
-      const plus = h("span", { class: "entry-thumb entry-thumb-empty" });
-      plus.append(icon("plus", 24));
-      importRow.append(plus);
-      const copy = h("span", { class: "entry-copy" });
-      copy.append(h("span", { class: "entry-name", text: "导入角色包" }));
-      copy.append(h("span", { class: "entry-note", text: "选一个 zip 或 petpkg，立刻换成本人" }));
-      importRow.append(copy, h("span", { class: "entry-tail", text: "zip / petpkg" }));
-      list.append(importRow);
+      const updateById = new Map(updates.map((entry) => [entry.id, entry]));
+      const summaries = listFor(status);
+      const nextOrder = summaries.map((summary) => summary.id).join("|");
+      if (nextOrder !== orderKey) {
+        orderKey = nextOrder;
+        list.textContent = "";
+        rows.clear();
+        for (const summary of summaries) {
+          const row = createCharacterCard(ctx);
+          rows.set(summary.id, row);
+          list.append(row.el);
+        }
+        list.append(importRow);
+      }
+      for (const summary of summaries) {
+        rows.get(summary.id)?.update(summary, updateById.get(summary.id));
+      }
     },
   };
 }
@@ -501,7 +853,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const el = makeView("settings");
   const header = pageHeader({
     title: "设置",
-    note: "外观、桌面行为与更新",
+    note: "外观、桌面行为、同步与软件更新",
     backLabel: "面板",
     onBack: () => ctx.go("panel"),
   });
@@ -519,7 +871,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const themeRow = settingRow({
     id: "s-theme",
     title: "外观",
-    sub: "跟随系统时，随系统深浅自动切换",
+    sub: "跟随系统自动切换",
     control: theme.el,
   });
 
@@ -590,173 +942,165 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     trayRow,
   );
 
-  // ── 角色更新 ──────────────────────────────────────────
-  const charCheck = toggle({
-    id: "s-char-check",
-    label: "自动检查角色更新",
-    onChange: (on) => void ctx.bridge.setUpdatePrefs({ updateCheck: on }),
-  });
-  const charBehavior = segmented<CharacterUpdateBehavior>({
-    value: "download",
-    ariaLabel: "发现更新后",
-    options: [
-      { value: "notify", label: "仅提醒" },
-      { value: "download", label: "自动下载" },
-      { value: "auto", label: "自动安装" },
-    ],
-    onChange: (value) => void ctx.bridge.setUpdatePrefs({ updateBehavior: value }),
-  });
-  // 三个中文标签比默认分段控件宽，给足最小宽度避免换行
-  charBehavior.el.classList.add("segmented-fit");
-  const charSource = textField({
-    id: "s-char-source",
-    label: "角色更新源",
-    placeholder: "https://…/lingwu.json（可选）",
-    onCommit: (value) => void ctx.bridge.setUpdatePrefs({ updateSourceUrl: value }),
-  });
-  const charCheckBtn = button({
-    id: "s-char-check-now",
-    label: "立即检查",
-    variant: "field",
-    onClick: () => {
-      void ctx.bridge.checkCharacterUpdates().then((s) => {
-        const count = s.entries.filter((e) => e.phase !== "error").length;
-        ctx.toast(count ? `发现 ${count} 个角色更新` : "角色已是最新", "ok");
-      });
-    },
-  });
-  const charStatus = h("p", { id: "s-char-status", class: "setting-sub", text: "还没有检查" });
-  const charList = h("div", { id: "s-char-list", class: "char-update-list" });
-  const charRow = settingRow({ title: "角色更新", sub: "检查已安装角色的远程版本", control: charCheckBtn });
-  charRow.querySelector(".setting-copy")!.append(charStatus);
-  const charSourceRow = fieldBlock(
-    "更新源（可选）",
-    "角色包自带的更新地址优先；这里填 registry 或清单地址",
-    charSource.el,
-  );
-  const charCard = card(
-    "settings-group",
-    charRow,
-    divider(),
-    settingRow({ title: "自动检查", sub: "启动时和每隔一段时间检查一次", control: charCheck.el }),
-    divider(),
-    settingRow({ title: "发现更新后", control: charBehavior.el }),
-    divider(),
-    charSourceRow,
-    divider(),
-    charList,
-  );
-
   // ── 多端同步（GitHub）──────────────────────────────────
   let syncConfig: GitHubSyncConfig = {
-    enabled: true,
+    enabled: false,
+    syncSettings: true,
+    syncCharacters: true,
     owner: "",
-    repo: "lingwu-sync",
+    repo: "",
     branch: "main",
-    deviceName: "我的电脑",
   };
-  let syncTimer: number | undefined;
+  let syncTesting = false;
+  let repoDirty = false;
+  let branchDirty = false;
+  let syncState: DebugStatus["sync"] | undefined;
 
-  const commitSync = (): void => {
-    void ctx.bridge.setSyncConfig({ ...syncConfig });
-  };
-  const stopSyncPoll = (): void => {
-    if (syncTimer !== undefined) window.clearInterval(syncTimer);
-    syncTimer = undefined;
-  };
-  const startSyncPoll = (): void => {
-    if (syncTimer !== undefined) return;
-    syncTimer = window.setInterval(() => {
-      void ctx.bridge.syncPoll().then((s) => {
-        if (s.connected || s.error || !s.pending) stopSyncPoll();
-      });
-    }, 5000);
-  };
-
-  const syncOwner = textField({
-    id: "s-sync-owner",
-    label: "GitHub 用户",
-    placeholder: "github 用户名",
-    onCommit: (v) => {
-      syncConfig = { ...syncConfig, owner: v };
-      commitSync();
-    },
-  });
-  const syncRepo = textField({
-    id: "s-sync-repo",
-    label: "同步仓库",
-    placeholder: "lingwu-sync",
-    onCommit: (v) => {
-      syncConfig = { ...syncConfig, repo: v };
-      commitSync();
-    },
+  const repoInput = textField({
+    id: "s-sync-repo-url",
+    label: "仓库地址",
+    placeholder: "https://github.com/owner/repo",
   });
   const syncBranch = textField({
     id: "s-sync-branch",
     label: "分支",
     placeholder: "main",
-    onCommit: (v) => {
-      syncConfig = { ...syncConfig, branch: v || "main" };
-      commitSync();
-    },
-  });
-  const syncDevice = textField({
-    id: "s-sync-device",
-    label: "设备名",
-    placeholder: "我的电脑",
-    onCommit: (v) => {
-      syncConfig = { ...syncConfig, deviceName: v || "我的电脑" };
-      commitSync();
-    },
   });
   const syncToken = textField({
     id: "s-sync-token",
     label: "GitHub Token",
     type: "password",
-    placeholder: "没有 OAuth App 时粘贴 PAT",
+    placeholder: "github_pat_…（只存本机钥匙串）",
   });
 
-  const syncConnectBtn = button({
-    id: "s-sync-connect",
-    label: "连接 GitHub",
-    variant: "field",
-    onClick: () => {
+  /** 把输入框里的仓库地址固化进配置；地址不合法时返回 undefined。 */
+  const applyRepoDraft = (): { owner: string; repo: string } | undefined => {
+    const ref = parseRepoAddress(repoInput.el.value);
+    if (!ref) return undefined;
+    syncConfig = {
+      ...syncConfig,
+      owner: ref.owner,
+      repo: ref.repo,
+      branch: syncBranch.el.value.trim() || "main",
+    };
+    return ref;
+  };
+  const saveSyncConfig = (): Promise<DebugStatus> => {
+    applyRepoDraft();
+    return ctx.bridge.setSyncConfig({ ...syncConfig });
+  };
+  const commitSync = (): void => {
+    void saveSyncConfig();
+  };
+
+  const syncEnabled = toggle({
+    id: "s-sync-enabled",
+    label: "开启多设备同步",
+    onChange: (on) => {
+      syncConfig = { ...syncConfig, enabled: on };
       commitSync();
-      void ctx.bridge.syncConnect().then((s) => {
-        if (s.pending) {
-          startSyncPoll();
-          ctx.toast("在 GitHub 输入设备码完成授权", "ok");
-        } else if (s.error) {
-          ctx.toast(s.error, "error");
-        }
-      });
     },
   });
-  const syncTokenBtn = button({
-    id: "s-sync-token-btn",
-    label: "用 Token 连接",
-    variant: "ghost",
-    onClick: () => {
+  const syncEnabledState = h("span", { class: "switch-field-state", text: "已关闭" });
+  const syncSettingsToggle = toggle({
+    id: "s-sync-settings",
+    label: "同步设置",
+    onChange: (on) => {
+      syncConfig = { ...syncConfig, syncSettings: on };
       commitSync();
-      const token = syncToken.el.value.trim();
-      if (!token) {
-        ctx.toast("先粘贴 Token", "error");
+    },
+  });
+  const syncCharactersToggle = toggle({
+    id: "s-sync-characters",
+    label: "同步角色库",
+    onChange: (on) => {
+      syncConfig = { ...syncConfig, syncCharacters: on };
+      commitSync();
+    },
+  });
+
+  const syncTestBtn = button({
+    id: "s-sync-test",
+    label: "保存并测试",
+    variant: "primary",
+    icon: "repeat",
+    onClick: () => {
+      if (!repoInput.el.value.trim()) {
+        ctx.toast("请填写仓库地址", "error");
         return;
       }
-      void ctx.bridge.syncSetToken(token).then((s) => {
-        ctx.toast(s.error ?? `已连接 ${s.user ?? "GitHub"}`, s.error ? "error" : "ok");
-      });
+      const ref = parseRepoAddress(repoInput.el.value);
+      if (!ref) {
+        ctx.toast("仓库地址应形如 https://github.com/owner/repo", "error");
+        return;
+      }
+      const token = syncToken.el.value.trim();
+      if (!token && !syncState?.connected) {
+        ctx.toast("先填写 GitHub Token", "error");
+        return;
+      }
+      syncTesting = true;
+      syncTestBtn.disabled = true;
+      void ctx.bridge
+        .syncTest({
+          repoUrl: repoInput.el.value.trim(),
+          branch: syncBranch.el.value.trim(),
+          token,
+        })
+        .then((s) => {
+          if (s.error) {
+            ctx.toast(s.error, "error");
+          } else {
+            repoDirty = false;
+            branchDirty = false;
+            syncToken.set("");
+            ctx.toast(s.summary ?? "连接正常，配置已保存", "ok");
+          }
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "连接测试失败", "error"))
+        .finally(() => {
+          syncTesting = false;
+          refreshTestAvailability();
+        });
     },
   });
-  const syncNowBtn = button({
+  const refreshTestAvailability = (): void => {
+    // 地址不合法也允许点：点击后弹出具体原因，而不是让用户对着灰按钮猜。
+    syncTestBtn.disabled = syncTesting;
+  };
+  repoInput.el.addEventListener("input", () => {
+    repoDirty = true;
+    refreshTestAvailability();
+  });
+  syncBranch.el.addEventListener("input", () => {
+    branchDirty = true;
+  });
+  refreshTestAvailability();
+  const syncRefreshBtn = button({
     id: "s-sync-now",
     label: "立即同步",
     variant: "field",
+    icon: "repeat",
     onClick: () => {
-      commitSync();
-      void ctx.bridge.syncNow().then((s) => {
-        ctx.toast(s.error ?? s.summary ?? "同步完成", s.error ? "error" : "ok");
-      });
+      if (!applyRepoDraft()) {
+        ctx.toast("仓库地址应形如 https://github.com/owner/repo", "error");
+        return;
+      }
+      syncRefreshBtn.disabled = true;
+      void ctx.bridge
+        .setSyncConfig({ ...syncConfig })
+        .then(() => {
+          repoDirty = false;
+          branchDirty = false;
+          return ctx.bridge.syncNow();
+        })
+        .then((s) => {
+          ctx.toast(s.error ?? s.summary ?? "同步完成", s.error ? "error" : "ok");
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "同步失败", "error"))
+        .finally(() => {
+          syncRefreshBtn.disabled = false;
+        });
     },
   });
   const syncOffBtn = button({
@@ -764,45 +1108,76 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     label: "断开连接",
     variant: "ghost",
     onClick: () => {
-      void ctx.bridge.syncDisconnect().then(() => ctx.toast("已断开同步"));
+      void ctx.bridge.syncDisconnect().then(() => {
+        repoDirty = false;
+        branchDirty = false;
+        syncToken.set("");
+        ctx.toast("已断开同步");
+      }).catch((e) => ctx.toast(e instanceof Error ? e.message : "断开失败", "error"));
     },
   });
-  const syncStatus = h("p", { id: "s-sync-status", class: "setting-sub", text: "未连接" });
-  const syncDeviceBox = h("div", { id: "s-sync-device-box", class: "sync-device" });
+
+  const syncStatusDot = dot();
+  const syncStatusTitle = h("p", {
+    id: "s-sync-status",
+    class: "sync-status-title",
+    text: "未连接 GitHub",
+  });
+  const syncStatusNote = h("p", { class: "sync-status-note", text: "" });
+  const syncStatusHead = h("div", { class: "sync-status-head" });
+  syncStatusHead.append(syncStatusDot, syncStatusTitle);
+  const syncStatusPanel = h("div", { class: "sync-status-panel" });
+  syncStatusPanel.append(syncStatusHead, syncStatusNote);
+
+  const syncSelectionHint = h("p", {
+    class: "sync-selection-hint",
+    text: "至少选择一项同步内容，否则不会发起同步。",
+  });
   const syncHelp = h("p", {
-    class: "setting-sub",
-    text: "会同步：主题、比例、显示/自启、当前角色、角色包。窗口位置和 GitHub 令牌不会同步。",
+    class: "setting-sub sync-help",
+    text: "Token 只存本机钥匙串；窗口位置不同步；关闭总开关时不会发起网络请求。",
   });
 
-  const syncActions = h("div", { class: "field-row" });
-  syncActions.append(syncNowBtn, syncOffBtn);
-  const syncTokenBlock = fieldBlock(
-    "Token 兜底",
-    "没有配置 OAuth App 时粘贴 PAT；只存本机钥匙串",
-    syncToken.el,
-    syncTokenBtn,
-  );
-  const syncConnectRow = settingRow({
-    title: "连接",
-    sub: "授权只读写一个仓库；没有 OAuth App 时用下方 Token 兜底",
-    control: syncConnectBtn,
+  const syncActions = h("div", { class: "field-row sync-actions" });
+  syncActions.append(syncTestBtn, syncRefreshBtn, syncOffBtn);
+
+  const syncEnabledRow = settingRow({
+    title: "多设备同步 · GitHub",
+    sub: "关闭后不会上传或下载任何内容",
+    control: h("div", { class: "switch-field" }, syncEnabledState, syncEnabled.el),
   });
-  syncConnectRow.querySelector(".setting-copy")!.append(syncStatus);
-  const syncCard = card(
-    "settings-group",
-    settingRow({ title: "多设备同步 · GitHub", sub: "把设置与角色包同步到你的其他电脑" }),
+  const syncEnabledSub = syncEnabledRow.querySelector(".setting-sub")!;
+  const syncBody = h("div", { class: "sync-body" });
+  syncBody.append(
+    sectionLabel("同步内容"),
+    settingRow({
+      title: "设置同步",
+      sub: "主题、比例、显示、自启与当前角色",
+      control: syncSettingsToggle.el,
+    }),
     divider(),
-    fieldBlock("同步仓库", "建议私有仓库；只读写这一个仓库", syncOwner.el, syncRepo.el),
+    settingRow({
+      title: "角色库同步",
+      sub: "角色包与版本；内置角色不上传",
+      control: syncCharactersToggle.el,
+    }),
+    syncSelectionHint,
     divider(),
-    fieldBlock("分支 / 设备名", "每台设备用不同名字，便于看同步记录", syncBranch.el, syncDevice.el),
+    sectionLabel("仓库连接"),
+    fieldBlock("仓库地址", "只读写这一个仓库，建议用私有仓库", repoInput.el),
     divider(),
-    syncConnectRow,
-    syncDeviceBox,
+    fieldBlock("分支", "留空默认 main", syncBranch.el),
     divider(),
-    syncTokenBlock,
+    fieldBlock("GitHub Token", "留空则沿用本机已保存的令牌", syncToken.el),
+    syncActions,
+    syncStatusPanel,
     divider(),
     syncHelp,
-    syncActions,
+  );
+  const syncCard = card(
+    "settings-group sync-card",
+    syncEnabledRow,
+    syncBody,
   );
 
   const updateDir = h("p", { id: "s-update-dir", class: "setting-sub", text: "把更新包放进这个文件夹" });
@@ -840,21 +1215,121 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   rollbackRow.hidden = true;
   updateCard.append(divider(), rollbackRow);
 
-  const debugRow = linkRow({
-    title: "调试视图",
-    sub: "内部状态、回落链与事件",
-    action: "打开",
-    onClick: () => ctx.go("debug"),
-  });
-  const debugCard = card("settings-group", debugRow);
-
   const version = h("span", { id: "version", class: "version", text: "内测版" });
   const quit = button({ id: "s-quit", label: "退出", variant: "link", onClick: () => ctx.bridge.quit() });
-  const footer = h("footer", { class: "settings-footer" }, version, quit);
+  const footer = h(
+    "footer",
+    { class: "settings-footer" },
+    h("span", { class: "setting-sub", text: "灵坞 · 桌面宠物" }),
+    quit,
+  );
+  const aboutCard = card(
+    "settings-group",
+    settingRow({ title: "版本", sub: "更新后会显示实际生效的版本", control: version }),
+  );
 
   const settingsBody = h("div", { class: "view-scroll settings-body" });
-  settingsBody.append(appearance, charCard, syncCard, updateCard, debugCard, footer);
-  el.append(header.el, settingsBody);
+  const tabSpecs = [
+    { key: "appearance", label: "外观", icon: "monitor" },
+    { key: "sync", label: "同步", icon: "repeat" },
+    { key: "update", label: "更新", icon: "download" },
+    { key: "about", label: "关于", icon: "paw" },
+  ] as const;
+  type SettingsTab = (typeof tabSpecs)[number]["key"];
+
+  const panels: Record<SettingsTab, HTMLElement> = {
+    appearance: h("section", {
+      id: "settings-panel-appearance",
+      class: "settings-panel",
+      role: "tabpanel",
+      dataset: { settingsPanel: "appearance" },
+    }),
+    sync: h("section", {
+      id: "settings-panel-sync",
+      class: "settings-panel",
+      role: "tabpanel",
+      dataset: { settingsPanel: "sync" },
+    }),
+    update: h("section", {
+      id: "settings-panel-update",
+      class: "settings-panel",
+      role: "tabpanel",
+      dataset: { settingsPanel: "update" },
+    }),
+    about: h("section", {
+      id: "settings-panel-about",
+      class: "settings-panel",
+      role: "tabpanel",
+      dataset: { settingsPanel: "about" },
+    }),
+  };
+  panels.appearance.append(appearance);
+  panels.sync.append(syncCard);
+  panels.update.append(updateCard);
+  panels.about.append(aboutCard, footer);
+
+  const tabButtons = new Map<SettingsTab, HTMLButtonElement>();
+  const tabDots = new Map<SettingsTab, HTMLSpanElement>();
+  let activeTab: SettingsTab = "appearance";
+
+  const activate = (tab: SettingsTab, focus = false): void => {
+    activeTab = tab;
+    for (const spec of tabSpecs) {
+      const buttonEl = tabButtons.get(spec.key);
+      const on = spec.key === tab;
+      if (buttonEl) {
+        buttonEl.setAttribute("aria-selected", String(on));
+        buttonEl.tabIndex = on ? 0 : -1;
+        if (on && focus) buttonEl.focus();
+      }
+      panels[spec.key].hidden = !on;
+    }
+  };
+
+  const rail = h("nav", { class: "settings-rail", role: "tablist", ariaLabel: "设置分类" });
+  rail.setAttribute("aria-orientation", "vertical");
+  tabSpecs.forEach((spec, index) => {
+    const buttonEl = h("button", {
+      class: "settings-tab",
+      type: "button",
+      role: "tab",
+      ariaLabel: spec.label,
+      dataset: { settingsTab: spec.key },
+    });
+    buttonEl.id = `settings-tab-${spec.key}`;
+    buttonEl.append(icon(spec.icon, 14), h("span", { class: "settings-tab-label", text: spec.label }));
+    buttonEl.setAttribute("aria-controls", panels[spec.key].id);
+    panels[spec.key].setAttribute("aria-labelledby", buttonEl.id);
+    const tabDot = h("span", { class: "settings-tab-dot", hidden: true });
+    buttonEl.append(tabDot);
+    buttonEl.addEventListener("click", () => activate(spec.key));
+    buttonEl.addEventListener("keydown", (event) => {
+      if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        activate(tabSpecs[event.key === "Home" ? 0 : tabSpecs.length - 1]!.key, true);
+        return;
+      }
+      const step =
+        event.key === "ArrowDown" || event.key === "ArrowRight"
+          ? 1
+          : event.key === "ArrowUp" || event.key === "ArrowLeft"
+            ? -1
+            : 0;
+      if (step === 0) return;
+      event.preventDefault();
+      const next = tabSpecs[(index + step + tabSpecs.length) % tabSpecs.length]!;
+      activate(next.key, true);
+    });
+    rail.append(buttonEl);
+    tabButtons.set(spec.key, buttonEl);
+    tabDots.set(spec.key, tabDot);
+  });
+  activate(activeTab);
+
+  const layout = h("div", { class: "settings-layout" });
+  layout.append(rail, settingsBody);
+  settingsBody.append(panels.appearance, panels.sync, panels.update, panels.about);
+  el.append(header.el, layout);
 
   return {
     el,
@@ -897,208 +1372,72 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       rollbackRow.hidden = !canRollback;
       if (prev) rollbackRow.title = `上一版 v${prev.version}`;
 
-      // ── 角色更新 ──
-      charCheck.set(status.settings.updateCheck);
-      charBehavior.set(status.settings.updateBehavior);
-      charSource.set(status.settings.updateSourceUrl ?? "");
-      charStatus.textContent = status.characterUpdates.lastCheckAt
-        ? `上次检查：${formatTime(status.characterUpdates.lastCheckAt)}`
-        : status.characterUpdates.enabled
-          ? "还没有检查"
-          : "自动检查已关闭";
-      charList.textContent = "";
-      if (status.characterUpdates.entries.length === 0) {
-        charList.append(h("p", { class: "setting-sub", text: "没有待更新的角色。" }));
-      } else {
-        for (const entry of status.characterUpdates.entries) {
-          charList.append(characterUpdateRow(entry, ctx));
-        }
-      }
-
       // ── 同步 ──
       const sync = status.settings.sync;
-      if (sync) syncConfig = { ...sync };
-      syncOwner.set(syncConfig.owner);
-      syncRepo.set(syncConfig.repo);
-      syncBranch.set(syncConfig.branch);
-      syncDevice.set(syncConfig.deviceName);
-
-      const syncState = status.sync;
-      syncConnectBtn.hidden = syncState.connected;
-      syncNowBtn.disabled = !syncState.connected || syncState.syncing;
-      syncOffBtn.hidden = !syncState.connected;
-      syncTokenBlock.hidden = syncState.connected;
-      syncStatus.textContent = syncState.connected
-        ? `已连接 ${syncState.user ?? "GitHub"}${syncState.lastSyncAt ? ` · 上次同步 ${formatTime(syncState.lastSyncAt)}` : ""}`
-        : syncState.error
-          ? syncState.error
-          : "未连接";
-      if (syncState.error && syncState.connected) syncStatus.textContent += ` · ${syncState.error}`;
-      if (syncState.summary) syncStatus.textContent += ` · ${syncState.summary}`;
-
-      syncDeviceBox.textContent = "";
-      const pending = syncState.pending;
-      if (pending && !syncState.connected) {
-        const code = h("span", { class: "sync-code", text: pending.userCode });
-        const copy = button({
-          label: "复制代码",
-          variant: "ghost",
-          onClick: () => void copyText(pending.userCode, ctx),
-        });
-        const open = button({
-          label: "打开 GitHub 授权页",
-          variant: "field",
-          onClick: () => ctx.bridge.openExternal(pending.verificationUri),
-        });
-        const line = h("div", { class: "field-row" });
-        line.append(code, copy, open);
-        syncDeviceBox.append(
-          h("p", {
-            class: "setting-sub",
-            text: `在浏览器输入下面的代码完成授权（${Math.round(pending.expiresIn / 60)} 分钟内有效）`,
-          }),
-          line,
-        );
+      if (sync) {
+        syncConfig = {
+          ...syncConfig,
+          ...sync,
+          syncSettings: typeof sync.syncSettings === "boolean" ? sync.syncSettings : true,
+          syncCharacters: typeof sync.syncCharacters === "boolean" ? sync.syncCharacters : true,
+        };
       } else {
-        syncDeviceBox.hidden = true;
+        syncConfig = {
+          enabled: false,
+          syncSettings: true,
+          syncCharacters: true,
+          owner: "",
+          repo: "",
+          branch: "main",
+        };
       }
-      syncDeviceBox.hidden = !pending || syncState.connected;
+      syncEnabled.set(syncConfig.enabled);
+      syncEnabledState.textContent = syncConfig.enabled ? "已开启" : "已关闭";
+      syncEnabledState.classList.toggle("on", syncConfig.enabled);
+      syncSettingsToggle.set(syncConfig.syncSettings);
+      syncCharactersToggle.set(syncConfig.syncCharacters);
+      syncEnabledSub.textContent = syncConfig.enabled
+        ? "已开启；启动时会自动同步一次"
+        : "关闭后不会上传或下载任何内容";
+      if (!repoDirty) repoInput.set(repoAddressOf(syncConfig.owner, syncConfig.repo));
+      if (!branchDirty) syncBranch.set(syncConfig.branch);
+      syncState = status.sync;
+      const selection = syncConfig.syncSettings || syncConfig.syncCharacters;
+      syncSelectionHint.hidden = selection;
+      refreshTestAvailability();
+      syncRefreshBtn.disabled =
+        !syncConfig.enabled || !syncState.connected || syncState.syncing || !selection;
+      syncOffBtn.hidden = !syncState.connected;
+      syncStatusDot.classList.toggle("live", syncState.connected);
+      syncStatusTitle.textContent = syncState.connected
+        ? `已连接 ${syncState.user ?? "GitHub"}`
+        : syncState.error
+          ? "连接失败"
+          : "未连接 GitHub";
+      const statusNotes = [
+        syncState.error,
+        syncState.summary,
+        syncState.lastSyncAt ? `上次同步 ${formatTime(syncState.lastSyncAt)}` : undefined,
+        syncConfig.owner && syncConfig.repo
+          ? `${syncConfig.owner}/${syncConfig.repo}@${syncConfig.branch}`
+          : undefined,
+      ].filter((note): note is string => Boolean(note));
+      syncStatusNote.textContent =
+        statusNotes.join(" · ") ||
+        (syncState.connected ? "已就绪，可以点「立即同步」" : "填写仓库地址、分支和 Token 后测试连接");
+      syncStatusNote.classList.toggle("error", Boolean(syncState.error));
+
+      const updateTabDot = tabDots.get("update");
+      if (updateTabDot) updateTabDot.hidden = phase !== "available";
+      const syncTabDot = tabDots.get("sync");
+      if (syncTabDot) {
+        const attention = Boolean(syncState.error) || (syncConfig.enabled && !syncState.connected);
+        syncTabDot.hidden = !attention;
+        syncTabDot.classList.toggle("danger", Boolean(syncState.error));
+      }
 
       const effective = status.effectiveVersion ?? status.appVersion;
       version.textContent = effective ? `v${effective} · 内测` : "内测版";
-    },
-  };
-}
-
-// ── 调试 ────────────────────────────────────────────────
-
-const RUNGS: { key: UnifiedState; n: number }[] = [
-  { key: "waiting", n: 7 },
-  { key: "error", n: 6 },
-  { key: "paused", n: 5 },
-  { key: "working", n: 4 },
-  { key: "thinking", n: 3 },
-  { key: "done", n: 2 },
-  { key: "idle", n: 1 },
-  { key: "offline", n: 0 },
-];
-
-const LOG_LIMIT = 30;
-
-export function createDebugView(ctx: ViewContext): ViewInstance {
-  const el = makeView("debug");
-  const header = pageHeader({
-    title: "调试",
-    note: "内部状态 · 事件回放",
-    backLabel: "设置",
-    onBack: () => ctx.go("settings"),
-  });
-
-  const grid = h("div", { class: "debug-grid" });
-  const ladderCard = card("ladder-card");
-  ladderCard.append(sectionLabel("状态优先级"));
-  const ladder = h("div", { id: "d-ladder", class: "ladder" });
-  const rungs = new Map<UnifiedState, HTMLButtonElement>();
-  for (const rung of RUNGS) {
-    const btn = rowButton({
-      class: "rung",
-      label: `${STATE_LABEL[rung.key].name}，优先级 ${rung.n}`,
-      dataset: { state: rung.key, on: "0" },
-      onClick: () => ctx.bridge.setState(rung.key),
-    });
-    const bar = h("span", { class: "rung-bar" });
-    bar.style.width = `${30 + rung.n * 11}px`;
-    bar.append(h("span", { text: rung.key === "offline" ? "离线" : STATE_LABEL[rung.key].name }));
-    btn.append(bar, h("span", { class: "rung-num", text: String(rung.n) }));
-    btn.append(h("span", { class: "rung-key", text: rung.key }));
-    ladder.append(btn);
-    rungs.set(rung.key, btn);
-  }
-  ladderCard.append(ladder);
-
-  const detailCard = card("detail-card");
-  const detailHead = h("div", { class: "detail-head" });
-  detailHead.append(sectionLabel("为什么播这个"));
-  const stateBadge = h("span", { class: "state-badge", text: "idle" });
-  detailHead.append(stateBadge);
-  detailCard.append(detailHead);
-  const chain = h("div", { id: "d-chain", class: "chain" });
-  const note = h("p", { id: "d-note", class: "chain-note" });
-  detailCard.append(chain, note);
-  const kv = h("div", { id: "d-kv", class: "kv" });
-  detailCard.append(kv);
-  grid.append(ladderCard, detailCard);
-
-  const logCard = card("log-card");
-  const logHead = h("div", { class: "log-head" });
-  logHead.append(sectionLabel("事件"), h("span", { id: "d-log-count", class: "log-count", text: "0 / 30" }));
-  const log = h("div", { id: "d-log", class: "log" });
-  logCard.append(logHead, log);
-
-  el.append(header.el, grid, logCard);
-
-  return {
-    el,
-    update(status: DebugStatus) {
-      const label = STATE_LABEL[status.state];
-      header.setNote(
-        status.character
-          ? status.character.groups.length
-            ? status.character.groups.map(groupLabel).join(" / ")
-            : "包里没有可用组"
-          : "无角色",
-      );
-
-      for (const [key, btn] of rungs) btn.dataset.on = key === status.state ? "1" : "0";
-
-      stateBadge.textContent = status.state;
-      stateBadge.classList.toggle("offline", status.state === "offline");
-      chain.textContent = "";
-      const tried = status.tried.length ? status.tried : [status.group ?? "—"];
-      tried.forEach((group, index) => {
-        if (index > 0) chain.append(h("span", { class: "chain-arrow", text: "→" }));
-        const chip = h("span", { class: "chip", text: group });
-        if (group === status.group && status.group !== undefined) chip.classList.add("won");
-        chain.append(chip);
-      });
-
-      if (!status.character) {
-        note.textContent = "还没有角色。导入一个包，这条链才有意义。";
-      } else if (!status.group) {
-        note.textContent = "包里的组一个都对不上，首帧会被冻住。";
-      } else if (status.group !== tried[0]) {
-        note.textContent = `「${label.name}」要 ${tried[0]}，包里没有；掉到 ${status.group}。`;
-      } else {
-        note.textContent = `「${label.name}」直接有 ${status.group} 这个组。`;
-      }
-
-      kv.textContent = "";
-      const rows: [string, string][] = [
-        ["状态", `${label.name}（${status.state}）`],
-        ["排队", status.pending ? `${STATE_LABEL[status.pending].name}（${status.pending}）` : "无"],
-        ["动作组", status.group ?? "无可用组"],
-        ["动作", status.actionFile ?? "—"],
-        ["已有组", status.character ? status.character.groups.join(" / ") : "—"],
-      ];
-      for (const [key, value] of rows) {
-        const row = h("div", { class: "kv-row" });
-        row.append(h("span", { class: "kv-key", text: key }), h("span", { class: "kv-val", text: value, title: value }));
-        kv.append(row);
-      }
-
-      $text("d-log-count", `${status.log.length} / ${LOG_LIMIT}`);
-      log.textContent = "";
-      if (status.log.length === 0) {
-        log.append(h("p", { class: "log-empty", text: "还没有事件。点左边那根梯子试试。" }));
-      } else {
-        status.log.forEach((entry, index) => {
-          const row = h("div", { class: "log-row", dataset: index === 0 ? { fresh: "1" } : {} });
-          row.append(h("span", { class: "log-at", text: clock(entry.at) }));
-          row.append(h("span", { class: "log-move", text: `${entry.from} → ${entry.to}` }));
-          row.append(h("span", { class: "log-why", text: entry.reason }));
-          log.append(row);
-        });
-      }
     },
   };
 }
@@ -1134,10 +1473,4 @@ export function createEmptyView(ctx: ViewContext): ViewInstance {
 function $text(id: string, value: string): void {
   const el = document.getElementById(id);
   if (el) el.textContent = value;
-}
-
-function clock(at: number): string {
-  const date = new Date(at);
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }

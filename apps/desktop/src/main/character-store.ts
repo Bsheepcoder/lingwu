@@ -17,7 +17,7 @@
 import { mkdir, readFile, rm, writeFile, readdir, rename } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { zipSync } from "fflate";
+import { zip } from "fflate";
 
 import {
   DEFAULT_GROUP_MAPPING,
@@ -44,6 +44,18 @@ export const STATE_PACK_FORMAT = "pet-pack-state/1";
 export const V2_PREFIX = "homeport-pack/";
 export const MANIFEST = "character.json";
 export const STATE_MANIFEST = "states.json";
+
+/** 同一个角色目录的安装/回退串行执行，避免同步和远程更新同时换目录。 */
+const installQueues = new Map<string, Promise<unknown>>();
+
+function serializeInstall<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = installQueues.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(() => task());
+  installQueues.set(key, next);
+  return next.finally(() => {
+    if (installQueues.get(key) === next) installQueues.delete(key);
+  });
+}
 
 /** 单包动作数上限：防止清单重复引用同一文件把磁盘放大。 */
 export const MAX_ACTIONS = 500;
@@ -613,14 +625,200 @@ async function writePackArchive(dest: string, entries: Map<string, Entry>): Prom
   try {
     const files: Record<string, Uint8Array> = {};
     for (const e of entries.values()) files[e.name.replace(/\\/g, "/")] = e.bytes;
-    await writeFile(path.join(dest, "pack.zip"), Buffer.from(zipSync(files, { level: 6 })));
+    await writeFile(path.join(dest, "pack.zip"), Buffer.from(await zipFiles(files)));
   } catch (e) {
     console.error(`[pack] 写入 pack.zip 失败（不影响使用，只影响多端同步）：${String(e)}`);
   }
 }
 
+/** fflate 的异步压缩走 worker，避免大包把主进程卡住。 */
+function zipFiles(
+  files: Record<string, Uint8Array>,
+  level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6,
+): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    zip(files, { level }, (error, data) => {
+      if (error) reject(error);
+      else resolve(data);
+    });
+  });
+}
+
+export interface ExportPackResult {
+  bytes: Uint8Array;
+  filename: string;
+  warnings: string[];
+}
+
+function exportIdOf(character: ImportedCharacter): string {
+  const raw =
+    character.meta.packId ??
+    (character.meta.id.startsWith("builtin_")
+      ? character.meta.id.slice("builtin_".length)
+      : character.meta.id);
+  return cleanId(raw) ?? "character";
+}
+
+function exportVersionOf(character: ImportedCharacter): string {
+  return cleanVersion(character.meta.version) ?? "1.0.0";
+}
+
+function filesOf(entries: Map<string, Entry>): Record<string, Uint8Array> {
+  const files: Record<string, Uint8Array> = {};
+  for (const entry of entries.values()) files[entry.name.replace(/\\/g, "/")] = entry.bytes;
+  return files;
+}
+
+/**
+ * 给旧清单补上 v2 身份。动作路径原样保留，所以嵌套目录的包也能直接再导入。
+ */
+function patchManifest(
+  files: Record<string, Uint8Array>,
+  character: ImportedCharacter,
+  id: string,
+  version: string,
+): boolean {
+  const key = Object.keys(files).find((name) => name === STATE_MANIFEST || name === MANIFEST);
+  if (!key) return false;
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(new TextDecoder().decode(files[key]!)) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  if (!json || typeof json !== "object") return false;
+
+  json.format = `${V2_PREFIX}2`;
+  json.id = id;
+  json.version = version;
+  if (key === STATE_MANIFEST) {
+    if (typeof json.character !== "string" || !json.character.trim()) {
+      json.character = character.view.name;
+    }
+  } else if (typeof json.name !== "string" || !json.name.trim()) {
+    json.name = character.view.name;
+  }
+  if (typeof json.description !== "string" && character.view.description) {
+    json.description = character.view.description;
+  }
+  if (character.meta.license && typeof json.license !== "string") {
+    json.license = character.meta.license;
+  }
+  if (character.meta.channel && typeof json.channel !== "string") {
+    json.channel = character.meta.channel;
+  }
+  if (character.meta.updateUrl && typeof json.update_url !== "string" && typeof json.update !== "object") {
+    json.update = { url: character.meta.updateUrl };
+  }
+  files[key] = new TextEncoder().encode(JSON.stringify(json, null, 2));
+  return true;
+}
+
+/**
+ * 安装目录是拍平的（index.json + 散落的媒体文件）。没有原包时，
+ * 用角色视图反推一份 v2 清单，保证导出的包能再次安装。
+ */
+function reconstructManifest(
+  character: ImportedCharacter,
+  id: string,
+  version: string,
+): Record<string, unknown> {
+  const states: Record<string, { label_zh: string; actions: Record<string, unknown>[] }> = {};
+  for (const scene of character.view.scenes) {
+    states[scene.key] = {
+      label_zh: scene.label,
+      actions: scene.actions.map((action) => {
+        const abs = character.files.get(action.id);
+        const animation = abs
+          ? path.basename(abs.replace(/\\/g, "/"))
+          : path.basename(action.url.split("?")[0] ?? action.url);
+        return { scene: action.name, animation, loop: action.loop };
+      }),
+    };
+  }
+  return {
+    format: `${V2_PREFIX}2`,
+    id,
+    version,
+    character: character.view.name,
+    description: character.view.description,
+    ...(character.meta.channel ? { channel: character.meta.channel } : {}),
+    ...(character.meta.license ? { license: character.meta.license } : {}),
+    ...(character.meta.updateUrl ? { update: { url: character.meta.updateUrl } } : {}),
+    states,
+  };
+}
+
+/**
+ * 导出一个角色包。
+ *
+ * 优先原样交出导入时留下的 `pack.zip`（保留作者原始目录结构与许可文件）；
+ * 没有原包或原包缺 id/version 时，按安装目录重打一个 v2 包。
+ */
+export async function buildExportPack(character: ImportedCharacter): Promise<ExportPackResult> {
+  const id = exportIdOf(character);
+  const version = exportVersionOf(character);
+  const filename = `${id}-${version}.petpkg`;
+  const warnings = [...character.warnings];
+  const archive = path.join(character.dir, "pack.zip");
+
+  if (existsSync(archive)) {
+    try {
+      const original = new Uint8Array(await readFile(archive));
+      const files = readZipSafely(original);
+      const info = inspectEntries(files);
+      if (info.meta.packId === id && info.meta.version === version) {
+        return {
+          bytes: original,
+          filename: `${info.meta.packId}-${info.meta.version}.petpkg`,
+          warnings: [...new Set([...warnings, ...info.warnings])],
+        };
+      }
+      const rebuilt = { ...files };
+      if (patchManifest(rebuilt, character, id, version)) {
+        return {
+          bytes: await zipFiles(rebuilt),
+          filename,
+          warnings: [...new Set([...warnings, ...info.warnings])],
+        };
+      }
+    } catch {
+      warnings.push("原角色包无法读取，已按安装目录重新打包");
+    }
+  }
+
+  const entries = await walk(character.dir);
+  const files: Record<string, Uint8Array> = {};
+  for (const [name, entry] of entries) {
+    if (name === "index.json" || name === "pack.zip" || name.startsWith(".previous/")) continue;
+    files[name] = entry.bytes;
+  }
+  if (!patchManifest(files, character, id, version)) {
+    files[STATE_MANIFEST] = new TextEncoder().encode(
+      JSON.stringify(reconstructManifest(character, id, version), null, 2),
+    );
+  }
+  return {
+    bytes: await zipFiles(files),
+    filename,
+    warnings: [...new Set(warnings)],
+  };
+}
+
 /** 原子安装：先写 staging，再换目录；旧版保留在 `.previous/<id>`。 */
 async function installCopy(
+  raw: RawPack,
+  entries: Map<string, Entry>,
+  root: string,
+  id: string,
+  source: PackSource,
+): Promise<ImportedCharacter> {
+  return serializeInstall(path.join(root, id), () =>
+    installCopyUnlocked(raw, entries, root, id, source),
+  );
+}
+
+async function installCopyUnlocked(
   raw: RawPack,
   entries: Map<string, Entry>,
   root: string,
@@ -639,12 +837,13 @@ async function installCopy(
   const staging = path.join(root, `.staging-${id}-${Date.now()}`);
   const previous = previousDir(root, id);
   await mkdir(staging, { recursive: true });
+  let movedOld = false;
+  let installed = false;
 
   try {
     const built = await materialize(raw, entries, { kind: "copy", dest: staging }, id, source);
 
     await mkdir(path.dirname(previous), { recursive: true });
-    let movedOld = false;
     if (existsSync(dest)) {
       await rm(previous, { recursive: true, force: true });
       await rename(dest, previous);
@@ -652,6 +851,7 @@ async function installCopy(
     }
     try {
       await rename(staging, dest);
+      installed = true;
     } catch (e) {
       // 新目录没换上去：把旧版放回去，保证桌面上那只不消失
       if (movedOld) await rename(previous, dest).catch(() => undefined);
@@ -665,6 +865,13 @@ async function installCopy(
     await writePackArchive(dest, entries);
     return fixed;
   } catch (e) {
+    // 目录已经换上去但 index/pack.zip 没写完：删掉半成品并把旧版换回来。
+    if (installed && existsSync(dest)) {
+      await rm(dest, { recursive: true, force: true }).catch(() => undefined);
+      if (movedOld && existsSync(previous)) {
+        await rename(previous, dest).catch(() => undefined);
+      }
+    }
     await rm(staging, { recursive: true, force: true });
     throw e;
   }
@@ -799,6 +1006,15 @@ export async function rollbackInstalled(
   id: string,
 ): Promise<ImportedCharacter | undefined> {
   if (!cleanId(id)) return undefined;
+  return serializeInstall(path.join(charactersRoot, id), () =>
+    rollbackUnlocked(charactersRoot, id),
+  );
+}
+
+async function rollbackUnlocked(
+  charactersRoot: string,
+  id: string,
+): Promise<ImportedCharacter | undefined> {
   const dest = path.join(charactersRoot, id);
   const previous = previousDir(charactersRoot, id);
   if (!existsSync(previous)) return undefined;

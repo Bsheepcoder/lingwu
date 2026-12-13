@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { strToU8, zipSync } from "fflate";
+import { strToU8, unzipSync, zipSync } from "fflate";
 
 import {
   PackError,
+  buildExportPack,
   hasPrevious,
   importPack,
+  inspectEntries,
   loadInstalledAt,
+  loadPackDir,
   rollbackInstalled,
 } from "../dist/main/character-store.js";
 
@@ -166,5 +169,74 @@ test("pack.zip 落盘，供多端同步上传", async () => {
     await importPack(bytes, dir);
     const stored = await readFile(path.join(dir, "fish", "pack.zip"));
     assert.ok(stored.byteLength > 0);
+  });
+});
+
+test("导出：已安装的 v2 包原样导出，能再次通过校验", async () => {
+  await withTmp(async (dir) => {
+    const bytes = zip({
+      "states.json": JSON.stringify(
+        v2("1.0.0", [{ scene: "游", animation: "idle/a.webm", pack_key: "a" }]),
+      ),
+      "idle/a.webm": VIDEO,
+    });
+    await importPack(bytes, dir);
+    const character = await loadInstalledAt(dir, "fish");
+    assert.ok(character);
+    const out = await buildExportPack(character);
+    assert.equal(out.filename, "fish-1.0.0.petpkg");
+    const info = inspectEntries(unzipSync(out.bytes));
+    assert.equal(info.meta.packId, "fish");
+    assert.equal(info.meta.version, "1.0.0");
+    assert.equal(info.actions, 1);
+  });
+});
+
+test("导出：内置目录没有 id/version 时补成 v2，动作路径保持可读", async () => {
+  await withTmp(async (dir) => {
+    const builtin = path.join(dir, "dafiyu");
+    await mkdir(path.join(builtin, "idle"), { recursive: true });
+    await writeFile(
+      path.join(builtin, "states.json"),
+      JSON.stringify({
+        format: "pet-pack-state/1",
+        character: "大肥鱼",
+        description: "测试",
+        states: {
+          idle: { label_zh: "待机", actions: [{ scene: "游", animation: "idle/a.webm" }] },
+        },
+      }),
+    );
+    await writeFile(path.join(builtin, "idle", "a.webm"), VIDEO);
+    const character = await loadPackDir(builtin, "builtin_dafiyu");
+    const out = await buildExportPack(character);
+    assert.equal(out.filename, "dafiyu-1.0.0.petpkg");
+    const files = unzipSync(out.bytes);
+    const info = inspectEntries(files);
+    assert.equal(info.meta.packId, "dafiyu");
+    assert.equal(info.meta.version, "1.0.0");
+    assert.equal(info.actions, 1);
+    assert.match(new TextDecoder().decode(files["states.json"]), /homeport-pack\/2/);
+  });
+});
+
+test("导出：丢失原包时按拍平的安装目录反推清单", async () => {
+  await withTmp(async (dir) => {
+    const bytes = zip({
+      "states.json": JSON.stringify(
+        v2("2.1.0", [{ scene: "游", animation: "idle/sub/a.webm", pack_key: "a" }]),
+      ),
+      "idle/sub/a.webm": VIDEO,
+    });
+    await importPack(bytes, dir);
+    await rm(path.join(dir, "fish", "pack.zip"), { force: true });
+    const character = await loadInstalledAt(dir, "fish");
+    assert.ok(character);
+    const out = await buildExportPack(character);
+    assert.equal(out.filename, "fish-2.1.0.petpkg");
+    const info = inspectEntries(unzipSync(out.bytes));
+    assert.equal(info.meta.packId, "fish");
+    assert.equal(info.meta.version, "2.1.0");
+    assert.equal(info.actions, 1);
   });
 });

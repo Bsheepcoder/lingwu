@@ -14,7 +14,6 @@ const bridge: PetBridge = {
   moveWindow: () => ipcRenderer.send("pet:drag-move"),
   endWindowMove: () => ipcRenderer.send("pet:drag-end"),
   openMenu: () => ipcRenderer.send("pet:open-menu"),
-  openDebugPanel: () => ipcRenderer.send("pet:open-debug"),
   openPanel: (view) => ipcRenderer.send("pet:open-panel", view),
   hidePet: () => ipcRenderer.send("pet:hide"),
   onCommand: (cb) => {

@@ -40,16 +40,39 @@ export function isUpdateBehavior(v: unknown): v is CharacterUpdateBehavior {
   return typeof v === "string" && (UPDATE_BEHAVIORS as readonly string[]).includes(v);
 }
 
-function isSyncConfig(v: unknown): v is GitHubSyncConfig {
-  if (!v || typeof v !== "object") return false;
+/**
+ * 读旧配置时补齐后加的两个分项：
+ * 老版本只有 `enabled`，语义是"设置和角色包都同步"，不该在升级后悄悄关掉其一。
+ */
+export function normalizeSyncConfig(v: unknown): GitHubSyncConfig | undefined {
+  if (!v || typeof v !== "object") return undefined;
   const c = v as Partial<GitHubSyncConfig>;
-  return (
-    typeof c.enabled === "boolean" &&
-    typeof c.owner === "string" &&
-    typeof c.repo === "string" &&
-    typeof c.branch === "string" &&
-    typeof c.deviceName === "string"
-  );
+  if (
+    typeof c.owner !== "string" ||
+    typeof c.repo !== "string" ||
+    typeof c.branch !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    enabled: typeof c.enabled === "boolean" ? c.enabled : false,
+    syncSettings: typeof c.syncSettings === "boolean" ? c.syncSettings : true,
+    syncCharacters: typeof c.syncCharacters === "boolean" ? c.syncCharacters : true,
+    owner: c.owner.trim(),
+    repo: c.repo.trim(),
+    branch: c.branch.trim() || "main",
+  };
+}
+
+function normalizeCharacterUpdateSources(v: unknown): Record<string, string> | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(v as Record<string, unknown>)) {
+    if (!key.trim() || typeof value !== "string") continue;
+    const url = value.trim();
+    if (url) out[key.trim()] = url;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /**
@@ -69,6 +92,7 @@ const DEFAULTS: PanelSettings = {
   autostart: false,
   showPet: true,
   tray: true,
+  previewCollapsed: false,
   updateCheck: true,
   updateBehavior: "download",
 };
@@ -89,17 +113,15 @@ export class SettingsStore {
         autostart: typeof raw.autostart === "boolean" ? raw.autostart : DEFAULTS.autostart,
         showPet: typeof raw.showPet === "boolean" ? raw.showPet : DEFAULTS.showPet,
         tray: typeof raw.tray === "boolean" ? raw.tray : DEFAULTS.tray,
+        previewCollapsed: raw.previewCollapsed === true,
         position: isPoint(raw.position) ? raw.position : undefined,
         characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
         updateCheck: typeof raw.updateCheck === "boolean" ? raw.updateCheck : DEFAULTS.updateCheck,
         updateBehavior: isUpdateBehavior(raw.updateBehavior)
           ? raw.updateBehavior
           : DEFAULTS.updateBehavior,
-        updateSourceUrl:
-          typeof raw.updateSourceUrl === "string" && raw.updateSourceUrl.trim()
-            ? raw.updateSourceUrl.trim()
-            : undefined,
-        sync: isSyncConfig(raw.sync) ? raw.sync : undefined,
+        characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
+        sync: normalizeSyncConfig(raw.sync),
         deviceId,
       };
       // 首次生成设备 id 要落盘：多端同步靠它区分设备
@@ -150,6 +172,12 @@ export class SettingsStore {
     return this.all();
   }
 
+  setPreviewCollapsed(on: boolean): PanelSettings {
+    this.data.previewCollapsed = on;
+    this.schedule();
+    return this.all();
+  }
+
   setPosition(position: { x: number; y: number }): void {
     this.data.position = position;
     this.schedule();
@@ -160,18 +188,26 @@ export class SettingsStore {
     this.schedule();
   }
 
-  /** 角色更新偏好；`updateSourceUrl` 传空字符串表示清除。 */
+  /** 全局角色更新偏好；更新地址按角色单独保存。 */
   setUpdatePrefs(patch: {
     updateCheck?: boolean;
     updateBehavior?: CharacterUpdateBehavior;
-    updateSourceUrl?: string;
   }): PanelSettings {
     if (typeof patch.updateCheck === "boolean") this.data.updateCheck = patch.updateCheck;
     if (isUpdateBehavior(patch.updateBehavior)) this.data.updateBehavior = patch.updateBehavior;
-    if (typeof patch.updateSourceUrl === "string") {
-      const url = patch.updateSourceUrl.trim();
-      this.data.updateSourceUrl = url || undefined;
-    }
+    this.schedule();
+    return this.all();
+  }
+
+  /** 某个角色自己的更新通道；传空字符串表示清除覆盖，恢复跟随包内地址。 */
+  setCharacterUpdateSource(key: string, url: string): PanelSettings {
+    const cleanKey = key.trim();
+    if (!cleanKey) return this.all();
+    const sources = { ...(this.data.characterUpdateSources ?? {}) };
+    const cleanUrl = url.trim();
+    if (cleanUrl) sources[cleanKey] = cleanUrl;
+    else delete sources[cleanKey];
+    this.data.characterUpdateSources = Object.keys(sources).length ? sources : undefined;
     this.schedule();
     return this.all();
   }

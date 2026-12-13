@@ -12,7 +12,7 @@
 
 .divider {
 	height: 1px;
-	margin-left: 16px;
+	margin-left: var(--space-4);
 	background: var(--line);
 }
 
@@ -20,7 +20,7 @@
 	display: inline-flex;
 	align-items: center;
 	height: 20px;
-	padding: 0 7px;
+	padding: 0 var(--space-2);
 	border-radius: var(--radius-full);
 	font-size: var(--text-caption);
 	line-height: 1;
@@ -40,6 +40,11 @@
 .badge.muted {
 	background: var(--panel-2);
 	color: var(--quiet);
+}
+
+.badge.warning {
+	background: var(--warning-weak);
+	color: var(--warning);
 }
 
 .dot {
@@ -95,9 +100,9 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	gap: 7px;
+	gap: var(--space-2);
 	min-height: 32px;
-	padding: 0 12px;
+	padding: 0 var(--space-3);
 	border: 1px solid var(--line);
 	border-radius: var(--radius-sm);
 	background: var(--panel-2);
@@ -141,7 +146,7 @@
 /* 设置行右侧的操作：与滑条/分段控件同一个皮，不描边 */
 .button.field {
 	min-height: 28px;
-	padding: 0 10px;
+	padding: 0 var(--space-3);
 	border-color: transparent;
 	background: var(--panel-3);
 	color: var(--muted);
@@ -155,7 +160,7 @@
 
 .button.link {
 	min-height: 28px;
-	padding: 0 6px;
+	padding: 0 var(--space-2);
 	border-color: transparent;
 	background: transparent;
 	color: var(--muted);
@@ -176,8 +181,10 @@
 	flex: none;
 	align-items: center;
 	justify-content: space-between;
-	gap: 16px;
+	gap: var(--space-4);
 	min-height: 42px;
+	/* 二级页统一：标题 → 24px → 正文（12px 外边距 + 视图 12px gap） */
+	margin-bottom: var(--space-3);
 	padding: 2px 2px 0;
 }
 
@@ -188,7 +195,7 @@
 .page-title-row {
 	display: flex;
 	align-items: baseline;
-	gap: 12px;
+	gap: var(--space-3);
 	min-width: 0;
 }
 
@@ -213,7 +220,7 @@
 	display: flex;
 	flex: none;
 	align-items: center;
-	gap: 8px;
+	gap: var(--space-2);
 }
 
 .back-button {
@@ -232,8 +239,8 @@
 	flex-direction: column;
 	align-items: center;
 	justify-content: center;
-	gap: 8px;
-	padding: 26px 30px;
+	gap: var(--space-2);
+	padding: var(--space-6);
 	text-align: center;
 }
 
@@ -249,7 +256,7 @@
 }
 
 .empty-title {
-	margin: 4px 0 0;
+	margin: var(--space-1) 0 0;
 	font-family: var(--font-display);
 	font-size: var(--text-lead);
 	font-weight: 600;
@@ -269,9 +276,9 @@
 .setting-row {
 	display: flex;
 	align-items: center;
-	gap: 16px;
+	gap: var(--space-4);
 	height: var(--row-h);
-	padding: 0 16px;
+	padding: 0 var(--space-4);
 }
 
 .setting-button {
@@ -299,7 +306,7 @@
 }
 
 .setting-sub {
-	margin: 4px 0 0;
+	margin: var(--space-1) 0 0;
 	overflow: hidden;
 	color: var(--quiet);
 	font-size: var(--text-body);
@@ -321,7 +328,7 @@
 	align-items: center;
 	justify-content: flex-end;
 	min-width: 180px;
-	gap: 10px;
+	gap: var(--space-2);
 }
 
 /*
@@ -349,6 +356,7 @@
 	height: 20px;
 	border: 1px solid var(--line-strong);
 	border-radius: var(--radius-full);
+	/* 关闭态要像“一个可点的控件”，不能融进卡片背景 */
 	background: var(--panel-3);
 	transition:
 		background-color var(--dur-fast) ease,
@@ -357,20 +365,34 @@
 
 .switch-thumb {
 	position: absolute;
-	top: 6px;
-	left: 4px;
+	/* 轨道 2..36 / 4..24；14px 把手四边各留 3px，开与关才一样居中 */
+	top: 7px;
+	left: 5px;
 	width: 14px;
 	height: 14px;
 	border-radius: 50%;
-	background: var(--quiet);
+	background: var(--muted);
 	transition:
 		transform var(--dur-move) var(--ease-move),
 		background-color var(--dur-fast) ease;
 }
 
+.switch:hover::before {
+	border-color: var(--quiet);
+	background: var(--panel-2);
+}
+
+.switch:hover .switch-thumb {
+	background: var(--fg);
+}
+
 .switch[aria-checked="true"]::before {
 	border-color: transparent;
 	background: var(--primary);
+}
+
+.switch[aria-checked="true"]:hover::before {
+	background: var(--primary-strong);
 }
 
 .switch[aria-checked="true"] .switch-thumb {
@@ -384,10 +406,26 @@
 	border-radius: var(--radius-full);
 }
 
+/* 总开关：状态词与开关同组，避免"灰色开关到底是关还是坏" */
+.switch-field {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.switch-field-state {
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.switch-field-state.on {
+	color: var(--primary);
+}
+
 .range-control {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: var(--space-2);
 	width: 236px;
 }
 
@@ -478,7 +516,7 @@
 	gap: 6px;
 	min-width: 62px;
 	height: 28px;
-	padding: 0 9px;
+	padding: 0 var(--space-2);
 	border: 0;
 	border-radius: var(--radius-xs);
 	background: transparent;
@@ -521,7 +559,7 @@
 .update-bar {
 	position: relative;
 	flex: none;
-	margin-bottom: 10px;
+	margin-bottom: var(--space-3);
 	overflow: hidden;
 	border: 1px solid color-mix(in srgb, var(--warning) 32%, var(--line));
 	border-radius: var(--radius-sm);
@@ -531,8 +569,8 @@
 .update-line {
 	display: flex;
 	align-items: center;
-	gap: 9px;
-	padding: 9px 14px;
+	gap: var(--space-2);
+	padding: var(--space-2) var(--space-3);
 }
 
 /* “可更新”是待办：琥珀，不是玉色。玉色只属于“正在运行” */
@@ -549,7 +587,7 @@
 }
 
 .update-notes {
-	padding: 0 14px 9px 37px;
+	padding: 0 var(--space-3) var(--space-2) calc(var(--space-3) + 16px + var(--space-2));
 }
 
 .update-notes p {
@@ -582,12 +620,12 @@
  */
 .toast {
 	position: fixed;
-	left: 28px;
-	bottom: 24px;
+	left: calc(var(--space-4) + var(--space-3));
+	bottom: var(--space-6);
 	z-index: 50;
 	width: max-content;
 	max-width: 300px;
-	padding: 10px 13px;
+	padding: var(--space-2) var(--space-3);
 	border: 1px solid var(--line-strong);
 	border-radius: var(--radius-sm);
 	background: var(--panel);
@@ -625,7 +663,7 @@
 	width: 180px;
 	max-width: 100%;
 	height: 30px;
-	padding: 0 10px;
+	padding: 0 var(--space-3);
 	border: 1px solid var(--line-strong);
 	border-radius: var(--radius-sm);
 	background: var(--panel-2);
@@ -653,8 +691,8 @@
 .setting-block {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
-	padding: 10px 0;
+	gap: var(--space-2);
+	padding: var(--space-3) var(--space-4);
 }
 
 /* 中文标签较长的分段控件：放宽最小格宽，保持单行 */

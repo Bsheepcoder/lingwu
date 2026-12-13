@@ -21,12 +21,15 @@ import { compareSemver, type FetchLike } from "./remote-update";
 import {
   mergeSettings,
   snapshotOf,
+  syncSelection,
   type LocalSnapshot,
   type SyncSettingsDoc,
 } from "./sync-merge";
+import { parseRepoAddress } from "../shared/repo-address";
 import type {
   CharacterSummary,
   GitHubSyncConfig,
+  GitHubSyncTestInput,
   GitHubSyncStatus,
   PanelSettings,
 } from "../shared/ipc";
@@ -90,6 +93,8 @@ export interface GitHubSyncOptions {
     bytes: Uint8Array,
     opts: { expectedPackId: string; targetId: string; source: "sync" },
   ) => Promise<ImportedCharacter>;
+  /** 缺少 pack.zip 时，从安装目录重建一份可上传的 v2 包。 */
+  buildExport: (id: string) => Promise<{ bytes: Uint8Array }>;
   onChange?: (status: GitHubSyncStatus) => void;
 }
 
@@ -230,6 +235,67 @@ export class GitHubSyncService {
     return this.getStatus();
   }
 
+  /**
+   * 「测试连接」：仓库地址 + 分支 + Token 三件套。
+   *
+   * 成功后同时保存配置与令牌，失败只把原因放到 status.error，
+   * 不覆盖已经能用的旧连接。
+   */
+  async test(input: GitHubSyncTestInput): Promise<GitHubSyncStatus> {
+    const ref = parseRepoAddress(input.repoUrl);
+    const requestedBranch = input.branch.trim();
+    if (!ref) {
+      this.cache = {
+        ...this.cache,
+        error: "仓库地址应形如 https://github.com/owner/repo",
+        summary: undefined,
+      };
+      this.emit();
+      return this.getStatus();
+    }
+
+    const typed = input.token?.trim() ?? "";
+    const token = typed || (await this.tokens.get());
+    if (!token) {
+      this.cache = { ...this.cache, error: "请填写 GitHub Token" };
+      this.emit();
+      return this.getStatus();
+    }
+
+    const client = new GitHubClient(token, this.opts.fetchImpl);
+    try {
+      const user = await client.getUser();
+      const info = await client.checkRepo(ref.owner, ref.repo, requestedBranch);
+      const branch = requestedBranch || info.defaultBranch || "main";
+      if (typed) await this.tokens.set(typed);
+      this.client = client;
+      this.state.user = user;
+
+      const current = this.opts.getSettings().sync;
+      this.opts.setSyncConfig({
+        enabled: current?.enabled ?? false,
+        syncSettings: current?.syncSettings ?? true,
+        syncCharacters: current?.syncCharacters ?? true,
+        owner: ref.owner,
+        repo: ref.repo,
+        branch,
+      });
+      this.cache = {
+        ...this.cache,
+        connected: true,
+        pending: undefined,
+        error: undefined,
+        summary: `连接正常：${user} · ${ref.owner}/${ref.repo}@${branch}`,
+      };
+      await this.saveState();
+    } catch (e) {
+      // 失败时不能继续展示上一次的成功摘要，否则界面会同时出现“连接正常”和报错。
+      this.cache = { ...this.cache, error: messageOf(e), summary: undefined };
+    }
+    this.emit();
+    return this.getStatus();
+  }
+
   private async applyToken(token: string): Promise<void> {
     if (!token) throw new Error("令牌为空");
     const client = new GitHubClient(token, this.opts.fetchImpl);
@@ -252,35 +318,57 @@ export class GitHubSyncService {
     await this.tokens.clear();
     this.client = undefined;
     this.state.user = undefined;
+    this.state.lastSyncAt = undefined;
+    this.state.lastSynced = undefined;
     this.opts.setSyncConfig(undefined);
     this.cache = { configured: false, connected: false, syncing: false };
+    await this.saveState();
     this.emit();
     return this.getStatus();
   }
 
-  /** 立即同步：先拉设置，再推/拉角色包。 */
+  /** 立即同步：按总开关与两个分项决定拉设置、推/拉角色包。 */
   async syncNow(): Promise<GitHubSyncStatus> {
     await this.ensureState();
     if (this.cache.syncing) return this.getStatus();
     try {
-      const client = this.ensureClient();
-      const config = this.config();
       const settings = this.opts.getSettings();
       if (!settings.sync?.enabled) {
-        const next = { ...config, enabled: true };
-        this.opts.setSyncConfig(next);
+        this.cache = {
+          ...this.cache,
+          syncing: false,
+          error: undefined,
+          summary: "多设备同步已关闭",
+        };
+        this.emit();
+        return this.getStatus();
       }
+      const config = this.config();
+      const selection = syncSelection(config);
+      if (!selection.settings && !selection.characters) {
+        this.cache = {
+          ...this.cache,
+          syncing: false,
+          error: undefined,
+          summary: config.enabled ? "没有选择同步内容" : "多设备同步已关闭",
+        };
+        this.emit();
+        return this.getStatus();
+      }
+      const client = this.ensureClient();
       this.cache = { ...this.cache, syncing: true, error: undefined, summary: undefined };
       this.emit();
 
-      const deferred = await this.syncSettings(client, config);
-      const packs = await this.syncPacks(client, config);
+      const deferred = selection.settings ? await this.syncSettings(client, config) : undefined;
+      const packs = selection.characters
+        ? await this.syncPacks(client, config)
+        : { uploaded: 0, downloaded: 0, notes: [] };
       if (deferred) {
         const ok = await this.opts.applyCharacterId(deferred);
         if (!ok) packs.notes.push(`角色 ${deferred} 还没安装，已跳过切换`);
       }
 
-      this.state.lastSynced = snapshotOf(this.opts.getSettings());
+      if (selection.settings) this.state.lastSynced = snapshotOf(this.opts.getSettings());
       this.state.lastSyncAt = Date.now();
       await this.saveState();
       this.cache = {
@@ -289,8 +377,15 @@ export class GitHubSyncService {
         connected: true,
         lastSyncAt: this.state.lastSyncAt,
         summary: [
-          packs.uploaded ? `上传 ${packs.uploaded} 个角色包` : "",
-          packs.downloaded ? `下载 ${packs.downloaded} 个角色包` : "",
+          selection.settings ? "设置已同步" : "已跳过设置",
+          selection.characters
+            ? [
+                packs.uploaded ? `上传 ${packs.uploaded} 个角色包` : "",
+                packs.downloaded ? `下载 ${packs.downloaded} 个角色包` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ") || "角色库已同步"
+            : "已跳过角色库",
           deferred ? "已合并当前角色" : "",
           ...packs.notes,
         ]
@@ -325,14 +420,17 @@ export class GitHubSyncService {
     if (Object.keys(rest).length) this.opts.applySettings(rest);
 
     const bytes = new TextEncoder().encode(JSON.stringify(merged.doc, null, 2));
-    await this.putWithRetry(
-      client,
-      config,
-      SETTINGS_FILE,
-      bytes,
-      remoteFile?.sha,
-      () => this.buildSettingsDoc(client, config),
-    );
+    // 没有变化就不要制造空提交：启动同步和手动同步都可能频繁触发。
+    if (!remoteFile || !sameBytes(bytes, remoteFile.bytes)) {
+      await this.putWithRetry(
+        client,
+        config,
+        SETTINGS_FILE,
+        bytes,
+        remoteFile?.sha,
+        () => this.buildSettingsDoc(client, config),
+      );
+    }
     return deferred;
   }
 
@@ -373,21 +471,41 @@ export class GitHubSyncService {
         .filter((c) => c.meta.packId && c.meta.version)
         .map((c) => `${c.meta.packId}@${c.meta.version}`),
     );
+    const highestLocal = new Map<string, string>();
+    let legacy = 0;
+    for (const c of installed) {
+      const packId = c.meta.packId;
+      const version = c.meta.version;
+      if (!packId || !version) {
+        if (c.meta.source !== "builtin") legacy += 1;
+        continue;
+      }
+      const known = highestLocal.get(packId);
+      if (!known || compareSemver(version, known) > 0) highestLocal.set(packId, version);
+    }
 
     // 推：本机有、远端 index 没有的版本
     for (const c of installed) {
       const packId = c.meta.packId;
       const version = c.meta.version;
       if (!packId || !version || c.meta.source === "builtin") continue;
-      const assetPath = path.join(this.opts.charactersRoot, c.id, "pack.zip");
-      if (!existsSync(assetPath)) {
-        notes.push(`${c.name} 缺少 pack.zip，跳过上传`);
-        continue;
-      }
       const versions = index.characters[packId]?.versions ?? [];
       if (versions.includes(version)) continue;
 
-      const bytes = new Uint8Array(await readFile(assetPath));
+      const assetPath = path.join(this.opts.charactersRoot, c.id, "pack.zip");
+      let bytes: Uint8Array;
+      if (existsSync(assetPath)) {
+        bytes = new Uint8Array(await readFile(assetPath));
+      } else {
+        // 旧版本安装时还没有 pack.zip；从安装目录重建，避免角色永远同步不出去。
+        try {
+          bytes = (await this.opts.buildExport(c.id)).bytes;
+          notes.push(`${c.name} 原包缺失，已从安装目录重建后上传`);
+        } catch (e) {
+          notes.push(`${c.name} 缺少 pack.zip，重建失败：${messageOf(e)}`);
+          continue;
+        }
+      }
       const tag = `pack-${packId}-v${version}`;
       const release =
         (await client.getReleaseByTag(config.owner, config.repo, tag)) ??
@@ -437,6 +555,9 @@ export class GitHubSyncService {
     for (const [packId, info] of Object.entries(latestIndex.characters)) {
       const latest = [...info.versions].sort(compareSemver).at(-1);
       if (!latest) continue;
+      // 远端 index 可能暂时落后（例如本机某个版本上传失败）：不要因此降级本地角色。
+      const localVersion = highestLocal.get(packId);
+      if (localVersion && compareSemver(latest, localVersion) <= 0) continue;
       if (localKey.has(`${packId}@${latest}`)) continue;
 
       const tag = `pack-${packId}-v${latest}`;
@@ -459,6 +580,9 @@ export class GitHubSyncService {
       downloaded += 1;
     }
 
+    if (legacy > 0) {
+      notes.push(`${legacy} 个旧格式角色没有 id/version，未参与同步`);
+    }
     return { uploaded, downloaded, notes };
   }
 
@@ -485,7 +609,10 @@ export class GitHubSyncService {
         );
         return;
       } catch (e) {
-        if (!(e instanceof GitHubError) || (e.status !== 409 && e.status !== 422)) throw e;
+        const conflict =
+          e instanceof GitHubError &&
+          (e.status === 409 || (e.status === 422 && /sha/i.test(e.message)));
+        if (!conflict) throw e;
         current = await rebuild();
       }
     }
@@ -507,7 +634,16 @@ function parseIndex(bytes: Uint8Array): SyncPackIndex {
   try {
     const json = JSON.parse(new TextDecoder().decode(bytes)) as SyncPackIndex;
     if (json && json.schema === 1 && json.characters && typeof json.characters === "object") {
-      return { schema: 1, characters: json.characters };
+      const characters: SyncPackIndex["characters"] = {};
+      for (const [id, entry] of Object.entries(json.characters)) {
+        const versions = Array.isArray(entry?.versions)
+          ? entry.versions
+              .filter((v): v is string => typeof v === "string" && Boolean(v.trim()))
+              .map((v) => v.trim())
+          : [];
+        if (id.trim() && versions.length) characters[id.trim()] = { versions };
+      }
+      return { schema: 1, characters };
     }
   } catch {
     /* 坏索引当空 */
@@ -517,5 +653,11 @@ function parseIndex(bytes: Uint8Array): SyncPackIndex {
 
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i += 1) if (a[i] !== b[i]) return false;
+  return true;
 }
 

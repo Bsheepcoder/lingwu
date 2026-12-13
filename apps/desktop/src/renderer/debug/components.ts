@@ -157,7 +157,10 @@ export function rowButton(opts: {
   return btn;
 }
 
-export function badge(text: string, tone: "default" | "accent" | "muted" = "default"): HTMLSpanElement {
+export function badge(
+  text: string,
+  tone: "default" | "accent" | "muted" | "warning" = "default",
+): HTMLSpanElement {
   return h("span", { class: `badge ${tone}`, text });
 }
 

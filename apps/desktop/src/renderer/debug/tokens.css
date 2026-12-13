@@ -85,6 +85,12 @@
 	/* ── 尺寸 ─────────────────────────────────────────── */
 	--titlebar-h: 36px;
 	--row-h: 60px;
+	/* 4px 基准的间距档位；新布局只用这几档 */
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-6: 24px;
 
 	/* ── 字体 ─────────────────────────────────────────── */
 	--font-display: "Stack Sans Headline", "PingFang SC", "Microsoft YaHei", ui-sans-serif,

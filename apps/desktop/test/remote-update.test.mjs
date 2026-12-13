@@ -155,6 +155,7 @@ test("download + apply：校验 sha256 后走 install", async () => {
       throw new Error(`unexpected ${url}`);
     };
     let installed = 0;
+    let applied = 0;
     const svc = new CharacterUpdateService({
       settings: () => settings("download"),
       appVersion: "0.2.0",
@@ -176,6 +177,9 @@ test("download + apply：校验 sha256 后走 install", async () => {
           previousVersion: "1.0.0",
         };
       },
+      onApplied: () => {
+        applied += 1;
+      },
       fetchImpl,
     });
     const s = await svc.check();
@@ -184,6 +188,7 @@ test("download + apply：校验 sha256 后走 install", async () => {
     assert.equal(r.ok, true);
     assert.equal(r.code, "UPDATED");
     assert.equal(installed, 1);
+    assert.equal(applied, 1);
   });
 });
 
@@ -208,5 +213,102 @@ test("下载校验失败时不安装，并标成 error", async () => {
     const s = await svc.check();
     assert.equal(s.entries[0].phase, "error");
     assert.match(String(s.entries[0].error), /校验失败/);
+  });
+});
+
+test("每个角色自己的本机通道覆盖包内 update.url", async () => {
+  await withTmp(async (dir) => {
+    const seen = [];
+    const fetchImpl = async (url) => {
+      seen.push(url);
+      if (url === "https://example.test/fish-override.json") {
+        return json(manifest("1.2.0", "d".repeat(64)));
+      }
+      throw new Error(`unexpected ${url}`);
+    };
+    const svc = new CharacterUpdateService({
+      settings: () => ({
+        ...settings("notify"),
+        characterUpdateSources: { fish: "https://example.test/fish-override.json" },
+      }),
+      appVersion: "0.2.0",
+      cacheDir: dir,
+      installed: async () => [summary("1.0.0")],
+      install: async () => {
+        throw new Error("不应安装");
+      },
+      fetchImpl,
+    });
+    const s = await svc.check();
+    assert.deepEqual(seen, ["https://example.test/fish-override.json"]);
+    assert.equal(s.entries[0].sourceUrl, "https://example.test/fish-override.json");
+    assert.equal(s.entries[0].version, "1.2.0");
+  });
+});
+
+test("checkOne 只检查目标角色，其他角色不联网", async () => {
+  await withTmp(async (dir) => {
+    const seen = [];
+    const fish = summary("1.0.0");
+    const cat = {
+      ...summary("1.0.0"),
+      id: "cat",
+      name: "猫",
+      meta: {
+        ...summary().meta,
+        id: "cat",
+        packId: "cat",
+        updateUrl: "https://example.test/cat.json",
+      },
+    };
+    const fetchImpl = async (url) => {
+      seen.push(url);
+      if (url.endsWith("fish.json")) return json(manifest("1.1.0", "e".repeat(64)));
+      throw new Error(`unexpected ${url}`);
+    };
+    const svc = new CharacterUpdateService({
+      settings: () => settings("notify"),
+      appVersion: "0.2.0",
+      cacheDir: dir,
+      installed: async () => [fish, cat],
+      install: async () => {
+        throw new Error("不应安装");
+      },
+      fetchImpl,
+    });
+    const s = await svc.checkOne("fish");
+    assert.deepEqual(seen, ["https://example.test/fish.json"]);
+    assert.equal(s.entries.length, 1);
+    assert.equal(s.entries[0].id, "fish");
+  });
+});
+
+test("checkOne：没有 id/version 的旧角色直接给出 error，而不是静默跳过", async () => {
+  await withTmp(async (dir) => {
+    const legacy = {
+      ...summary("1.0.0"),
+      meta: {
+        ...summary().meta,
+        packId: undefined,
+        legacy: true,
+        updateUrl: undefined,
+      },
+    };
+    const svc = new CharacterUpdateService({
+      settings: () => settings("notify"),
+      appVersion: "0.2.0",
+      cacheDir: dir,
+      installed: async () => [legacy],
+      install: async () => {
+        throw new Error("不应安装");
+      },
+      fetchImpl: async () => {
+        throw new Error("不应联网");
+      },
+    });
+    const s = await svc.checkOne("fish");
+    assert.equal(s.entries.length, 1);
+    assert.equal(s.entries[0].phase, "error");
+    assert.match(String(s.entries[0].error), /没有 id\/version/);
   });
 });

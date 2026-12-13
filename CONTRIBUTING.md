@@ -20,10 +20,10 @@ npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 |---|---|
 | `npm run dev` | 构建并启动（改渲染层会自动重建） |
 | `npm run typecheck` | 三份 tsconfig：core / 主进程 / 渲染层 |
-| `npm test` | 108 项单测（core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 29 + 启动哨兵 7 + v2/远程/同步/GitHub 22） |
+| `npm test` | 131 项单测（core 23 + 桌面 108） |
 | `npm run smoke` | 真窗口 + 逐态截图，需要角色包参数 |
 | `npm run smoke:update` | 热更新端到端：好包热更 + 坏包回滚 |
-| `npm run audit:ui` | 面板六视图的尺寸/溢出/对比度/点击目标 + 样式债扫描；加 `-- --strict` 时样式债不为零就失败 |
+| `npm run audit:ui` | 面板五视图的尺寸/溢出/对比度/点击目标 + 样式债扫描；加 `-- --strict` 时样式债不为零就失败 |
 | `npm run update:pack -- --version x.y.z` | 打一个本地热更新包（出包后自检：解压回读 + sha256） |
 | `npm run pack:validate -- <zip>` | 校验角色包（v2 规范/必备场景/媒体文件/哈希） |
 | `npm run dist:win` / `dist:mac` | 出安装包（详见 [RELEASING.md](RELEASING.md)） |

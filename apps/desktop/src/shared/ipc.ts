@@ -41,7 +41,6 @@ export interface PetBridge {
   moveWindow(): void;
   endWindowMove(): void;
   openMenu(): void;
-  openDebugPanel(): void;
   /** 悬停菜单：打开某个面板视图。 */
   openPanel(view: PanelView): void;
   /** 悬停菜单：隐藏桌面角色（仍可从设置重新打开）。 */
@@ -164,11 +163,24 @@ export interface CharacterUpdateStatus {
 
 /** GitHub 同步配置。令牌不在这里，只存在本机加密文件里。 */
 export interface GitHubSyncConfig {
+  /** 总开关。关闭时不发起任何同步请求。 */
   enabled: boolean;
+  /** 同步设置：主题、比例、显示、自启与当前角色。 */
+  syncSettings: boolean;
+  /** 同步角色库：角色包与版本。 */
+  syncCharacters: boolean;
   owner: string;
   repo: string;
   branch: string;
-  deviceName: string;
+}
+
+/** 「测试连接」的输入：只需要仓库地址、分支与 Token。 */
+export interface GitHubSyncTestInput {
+  /** `https://github.com/owner/repo` 或 `owner/repo`。 */
+  repoUrl: string;
+  branch: string;
+  /** 留空表示沿用本机已保存的令牌。 */
+  token?: string;
 }
 
 export interface GitHubSyncStatus {
@@ -185,13 +197,7 @@ export interface GitHubSyncStatus {
 }
 
 /** 面板的视图。左栏的角色不随它变。 */
-export type PanelView =
-  | "panel"
-  | "library"
-  | "plugins"
-  | "scenes"
-  | "settings"
-  | "debug";
+export type PanelView = "panel" | "library" | "plugins" | "scenes" | "settings";
 
 /** 外观偏好。`auto` 跟随系统深浅。 */
 export type ThemePref = "auto" | "light" | "dark";
@@ -211,6 +217,8 @@ export interface PanelSettings {
   showPet: boolean;
   /** 是否在系统托盘（隐藏图标区）显示图标。 */
   tray: boolean;
+  /** 面板左侧的角色预览是否收起；只影响面板布局，不参与多端同步。 */
+  previewCollapsed?: boolean;
   position?: { x: number; y: number };
   /** 上次在用哪个角色；没有就按"导入的优先、内置兜底"的顺序找。 */
   characterId?: string;
@@ -218,8 +226,11 @@ export interface PanelSettings {
   updateCheck: boolean;
   /** 发现更新后的默认行为。 */
   updateBehavior: CharacterUpdateBehavior;
-  /** 全局更新源（registry 或单角色清单）；角色自带的 update.url 优先。 */
-  updateSourceUrl?: string;
+  /**
+   * 每个角色自己的更新通道覆盖，键是 `packId`（没有时退回安装 id）。
+   * 值可以是单角色清单地址，也可以是包含该角色的 registry。
+   */
+  characterUpdateSources?: Record<string, string>;
   /** 多端同步配置（不含令牌）。 */
   sync?: GitHubSyncConfig;
   /** 本机设备标识，首次生成后固定。 */
@@ -241,6 +252,10 @@ export interface CharacterSummary {
   portrait: string | undefined;
   /** 包元数据（版本/来源/更新地址）。 */
   meta: PackMeta;
+  /** 当前生效的更新通道：本机覆盖优先，其次包内 `update.url`。 */
+  updateSource?: string;
+  /** 更新通道是否来自本机设置（而不是角色包自身）。 */
+  updateSourceOverride?: boolean;
   /** 是否有一版可回退。 */
   canRollback: boolean;
 }
@@ -335,6 +350,14 @@ export interface ApplyResult {
   restarted: boolean;
 }
 
+/** 导出角色包的结果。取消时 `ok` 为 false、message 为「已取消」。 */
+export interface ExportResult {
+  ok: boolean;
+  message: string;
+  path?: string;
+  warnings: string[];
+}
+
 /** 状态宿主吐出来的那部分（面板负责再补 view 与 characters）。 */
 export interface HostStatus {
   state: UnifiedState;
@@ -381,6 +404,8 @@ export interface DebugBridge {
   setShowPet(on: boolean): Promise<DebugStatus>;
   /** 显示/隐藏系统托盘图标。 */
   setTray(on: boolean): Promise<DebugStatus>;
+  /** 收起/展开左侧角色预览。 */
+  setPreviewCollapsed(on: boolean): Promise<DebugStatus>;
   useCharacter(id: string): Promise<DebugStatus>;
   importPack(): Promise<ImportResult>;
   /** 按 URL 导入角色包（HTTPS）。 */
@@ -395,18 +420,27 @@ export interface DebugBridge {
   openExternal(url: string): void;
   /** 检查所有已安装角色的远程更新。 */
   checkCharacterUpdates(): Promise<CharacterUpdateStatus>;
+  /** 只检查一个角色自己配置的更新通道。 */
+  checkCharacterUpdate(id: string): Promise<CharacterUpdateStatus>;
   /** 应用某个角色的更新（下载好的或现下的）。 */
   applyCharacterUpdate(id: string): Promise<ImportResult>;
+  /** 手动选择一个包，原地更新指定角色；不会切换当前角色。 */
+  importCharacterUpdate(id: string): Promise<ImportResult>;
+  /** 保存/清除某个角色的本机更新通道；空字符串表示恢复跟随包内地址。 */
+  setCharacterUpdateSource(id: string, url: string): Promise<DebugStatus>;
   /** 回退角色到上一版。 */
   rollbackCharacter(id: string): Promise<ImportResult>;
+  /** 把角色包导出到用户选择的位置（v2 包，可直接再导入）。 */
+  exportCharacter(id: string): Promise<ExportResult>;
   /** 修改角色更新偏好。 */
   setUpdatePrefs(patch: {
     updateCheck?: boolean;
     updateBehavior?: CharacterUpdateBehavior;
-    updateSourceUrl?: string;
   }): Promise<DebugStatus>;
   /** 开始 GitHub Device Flow，返回设备码。 */
   syncConnect(): Promise<GitHubSyncStatus>;
+  /** 用「仓库地址 + 分支 + Token」测试连接；失败时返回 error。 */
+  syncTest(input: GitHubSyncTestInput): Promise<GitHubSyncStatus>;
   /** PAT 兜底：直接粘贴 GitHub Token（只存本机）。 */
   syncSetToken(token: string): Promise<GitHubSyncStatus>;
   /** 轮询授权结果。 */

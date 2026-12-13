@@ -7,7 +7,7 @@
  * 纯函数，不碰磁盘/网络，单测直接打。
  */
 
-import type { PanelSettings, ThemePref } from "../shared/ipc";
+import type { GitHubSyncConfig, PanelSettings, ThemePref } from "../shared/ipc";
 
 export type SyncFieldValue = ThemePref | number | boolean | string;
 
@@ -38,6 +38,26 @@ export interface LocalSnapshot {
 
 export const SYNC_FIELDS = ["theme", "scale", "autostart", "showPet", "characterId"] as const;
 export type SyncFieldName = (typeof SYNC_FIELDS)[number];
+
+export interface SyncSelection {
+  settings: boolean;
+  characters: boolean;
+}
+
+/**
+ * 总开关与两个分项一起决定这次同步到底做什么。
+ *
+ * 关闭总开关时一项都不做——调用方据此完全跳过网络请求。
+ */
+export function syncSelection(
+  config: Pick<GitHubSyncConfig, "enabled" | "syncSettings" | "syncCharacters">,
+): SyncSelection {
+  if (!config.enabled) return { settings: false, characters: false };
+  return {
+    settings: config.syncSettings,
+    characters: config.syncCharacters,
+  };
+}
 
 export function snapshotOf(settings: PanelSettings): LocalSnapshot {
   return {
@@ -74,6 +94,9 @@ export function mergeSettings(
   const doc: SyncSettingsDoc = { schema: 1, fields: {} };
   const apply: Partial<LocalSnapshot> = {};
   const pushed: SyncFieldName[] = [];
+  // 第一次同步时如果云端已有文档，说明这是"新设备加入"，应以云端为基线。
+  // 否则新设备会拿本地默认值覆盖其他设备已经同步好的设置。
+  const firstSyncWithRemote = remote !== undefined && lastSynced === undefined;
 
   for (const field of SYNC_FIELDS) {
     const localValue = local[field];
@@ -82,16 +105,19 @@ export function mergeSettings(
 
     // 本机值是否为"有意见"：首次同步时 undefined 的 characterId 不抢远端
     const localHas = localValue !== undefined;
-    const localChanged = lastSynced === undefined ? localHas : localValue !== previous;
+    const localChanged =
+      lastSynced === undefined ? !firstSyncWithRemote && localHas : localValue !== previous;
     const localAt = localChanged ? now : (remoteField?.at ?? 0);
-    const remoteAt = remoteField?.at ?? 0;
+    // 设备时钟可能超前：未来时间戳不能让远端永久压住本机修改。
+    const remoteAt = remoteField ? Math.min(remoteField.at, now) : 0;
 
-    const remoteWins = remoteField !== undefined && (!localChanged || remoteAt > localAt);
+    const remoteWins =
+      remoteField !== undefined && (firstSyncWithRemote || !localChanged || remoteAt > localAt);
 
     if (remoteWins) {
       const value = remoteField.value;
       if (value !== localValue) apply[field] = value as never;
-      (doc.fields as Record<string, SyncField>)[field] = { ...remoteField };
+      (doc.fields as Record<string, SyncField>)[field] = { ...remoteField, at: remoteAt };
       continue;
     }
 

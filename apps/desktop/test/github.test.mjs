@@ -102,3 +102,53 @@ test("Releases：取 release 与资产", async () => {
   assert.match(rel.uploadUrl, /uploads\.github\.com/);
   assert.equal(rel.assets[0].name, "fish-1.0.0.petpkg");
 });
+
+test("checkRepo：仓库与分支可读；404 能说清是仓库还是分支", async () => {
+  const seen = [];
+  const ok = new GitHubClient("t", async (url) => {
+    seen.push(url);
+    return url.includes("/branches/")
+      ? response({ name: "dev" })
+      : response({ default_branch: "main" });
+  });
+  const info = await ok.checkRepo("o", "r", "dev");
+  assert.equal(info.defaultBranch, "main");
+  assert.ok(seen.some((u) => u.includes("/repos/o/r/branches/dev")));
+
+  const noRepo = new GitHubClient("t", async () => response({}, { status: 404 }));
+  await assert.rejects(
+    () => noRepo.checkRepo("o", "r", "main"),
+    (e) => e instanceof GitHubError && e.status === 404 && /无权访问/.test(e.message),
+  );
+
+  const noBranch = new GitHubClient("t", async (url) =>
+    url.includes("/branches/") ? response({}, { status: 404 }) : response({ default_branch: "main" }),
+  );
+  await assert.rejects(
+    () => noBranch.checkRepo("o", "r", "nope"),
+    (e) => e instanceof GitHubError && /分支「nope」不存在/.test(e.message),
+  );
+});
+
+test("checkRepo：只有读权限的 Token 提前拒绝", async () => {
+  const readOnly = new GitHubClient("t", async () =>
+    response({ default_branch: "main", permissions: { push: false } }),
+  );
+  await assert.rejects(
+    () => readOnly.checkRepo("o", "r", "main"),
+    (e) => e instanceof GitHubError && e.status === 403 && /写入权限/.test(e.message),
+  );
+});
+
+test("checkRepo：分支留空时校验仓库默认分支", async () => {
+  const seen = [];
+  const client = new GitHubClient("t", async (url) => {
+    seen.push(url);
+    return url.includes("/branches/")
+      ? response({ name: "trunk" })
+      : response({ default_branch: "trunk" });
+  });
+  const info = await client.checkRepo("o", "r", "");
+  assert.equal(info.defaultBranch, "trunk");
+  assert.ok(seen.some((u) => u.includes("/repos/o/r/branches/trunk")));
+});

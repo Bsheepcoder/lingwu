@@ -1,7 +1,7 @@
 /**
  * 面板入口。
  *
- * 六块内容 + 空态都由 `views.ts` 里的组件构建；这里只负责：
+ * 五块内容 + 空态都由 `views.ts` 里的组件构建；这里只负责：
  *  1. 选真实 IPC 桥或浏览器预览桥；
  *  2. 切视图、更新左栏、更新横幅；
  *  3. 提供 toast / 导入 / 更新这三个跨视图动作。
@@ -10,7 +10,6 @@
 import type { ActionView, DebugStatus, PanelView, ThemePref } from "../../shared/ipc";
 import { getDebugBridge } from "./preview";
 import {
-  createDebugView,
   createEmptyView,
   createLibraryView,
   createPanelView,
@@ -29,6 +28,11 @@ const stageEmpty = must("stage-empty");
 const stageName = must("stage-name");
 const stageMeta = must("stage-meta");
 const previewChip = must("preview-chip");
+const previewToggle = must<HTMLButtonElement>("preview-toggle");
+const previewToggleLabel = must("preview-toggle-label");
+const appShellEl = document.querySelector<HTMLElement>(".app-shell");
+if (!appShellEl) throw new Error("缺元素 .app-shell");
+const appShell = appShellEl;
 const viewRoot = must("view-root");
 const toastEl = must("toast");
 const updateBar = must("update-bar");
@@ -163,7 +167,6 @@ const views: Record<PanelView, ViewInstance> = {
   plugins: createPluginsView(ctx),
   scenes: createScenesView(ctx),
   settings: createSettingsView(ctx),
-  debug: createDebugView(ctx),
 };
 const emptyView = createEmptyView(ctx);
 
@@ -304,6 +307,8 @@ function render(status: DebugStatus): void {
   latest = status;
   applyTheme(status.settings.theme);
   renderStage(status);
+  // 放在 renderStage 之后：收起时要压住刚被 renderStage 重新播放的视频
+  applyPreviewCollapsed(status.settings.previewCollapsed === true);
   renderUpdate(status);
   // 更新中要让“已用时”每秒跳动，否则秒数停在阶段切换那一刻，看着像卡死
   syncApplyingTicker(status.update.phase === "applying");
@@ -317,9 +322,30 @@ function render(status: DebugStatus): void {
   (window as unknown as { __PANEL_BOOTED__: boolean }).__PANEL_BOOTED__ = true;
 }
 
+/** 收起/展开左侧角色预览；视频只在展开时播放，收起后不白耗解码。 */
+function applyPreviewCollapsed(collapsed: boolean): void {
+  appShell.classList.toggle("preview-collapsed", collapsed);
+  previewToggle.setAttribute("aria-pressed", String(collapsed));
+  const label = collapsed ? "展开角色预览" : "收起角色预览";
+  previewToggle.setAttribute("aria-label", label);
+  previewToggle.title = label;
+  previewToggleLabel.textContent = collapsed ? "展开预览" : "收起预览";
+  if (collapsed) {
+    stageVideo.pause();
+  } else if (!stageVideo.hidden && stageVideo.getAttribute("src")) {
+    void stageVideo.play().catch(() => undefined);
+  }
+}
+
 function wire(): void {
   must<HTMLButtonElement>("win-minimize").addEventListener("click", () => bridge.minimizePanel());
   must<HTMLButtonElement>("win-close").addEventListener("click", () => bridge.closePanel());
+  previewToggle.addEventListener("click", () => {
+    const next = !(latest?.settings.previewCollapsed ?? false);
+    if (latest) latest = { ...latest, settings: { ...latest.settings, previewCollapsed: next } };
+    applyPreviewCollapsed(next);
+    void bridge.setPreviewCollapsed(next);
+  });
   previewChip.hidden = !preview;
   if (preview) {
     previewChip.textContent = "浏览器预览 · 交互为模拟";

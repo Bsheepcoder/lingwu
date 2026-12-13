@@ -5,9 +5,10 @@
 
 - Windows + macOS 同一份代码；面板/桌宠/拖拽/比例恢复已在两端做真窗口验证（Windows 侧 2026-12-11 复测）
 - 角色包认三种清单：`homeport-pack/2`（`id/version`，支持原地更新）、`character-forge/1`（`character.json`）与 `pet-pack-state/1`（`states.json`）；**内测版内置 1 个官方角色（大肥鱼），开箱即用**
-- 角色包可以**手动导入覆盖**，也可以**配置远程更新地址**（提醒 / 自动下载 / 自动安装）
-- **多端同步（实验性）**：GitHub 私库同步设置与角色包；令牌只存本机钥匙串
-- 状态一律由调试面板灌入 —— "没有 Agent 也能验证渲染"是项目的第一条设计约束
+- 角色包可以**手动导入覆盖**，也可以**配置远程更新地址**（提醒 / 自动下载 / 自动安装）；角色库支持**导出 v2 角色包**
+- **多端同步（实验性）**：只填 GitHub 仓库地址、分支与 Token；测试连接失败会弹出原因；令牌只存本机钥匙串
+- 面板左侧角色预览可在标题栏**收起/展开**，收起后内容区占满整宽
+- 状态一律由面板灌入 —— "没有 Agent 也能验证渲染"是项目的第一条设计约束
 - **互动层**：拖动（≥4px 才算拖）、右键菜单、悬停菜单、点击穿透的区域判定、位置记忆、系统托盘（隐藏图标区）。双击与自主行为未做，见 [MVP方案](docs/MVP方案.md) 第三节 S4
 
 ---
@@ -27,13 +28,13 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 108 项：core 23 + 角色包 19 + 媒体 URL 2 + 设置 6 + 热更新 29 + 启动哨兵 7 + v2/远程/同步/GitHub 22
+npm test             # 131 项：core 23 + 桌面 108（角色包/设置/热更新/同步/GitHub/导出）
 npm run typecheck
 ```
 
 启动就是一只大肥鱼在桌面上待机。**不需要导入任何东西**——内置角色在 [apps/desktop/resources/characters/dafiyu](apps/desktop/resources/characters/dafiyu)，开发态在 `resources/`，打包后走 electron-builder 的 `extraResources` 落在 `process.resourcesPath/characters`（不进 asar，否则 `pet-media://` 的 `stat` 读不到）。
 
-**面板：一个固定窗口 900×560，六个视图**（右键宠物 → 打开面板）：
+**面板：一个固定窗口 900×560，五个视图**（右键宠物 → 打开面板）：
 
 | 视图 | 里面有什么 |
 |---|---|
@@ -41,10 +42,9 @@ npm run typecheck
 | 角色库 | 已装的角色，可切换；最后一行是导入 |
 | 插件 | 空位（一阶段不做插件） |
 | 场景动作 | 当前角色的四个必备场景，每个挂 0..N 段动作；只读 |
-| 设置 | 外观（跟随/亮/暗）、比例、开机自启；**调试视图藏在这里** |
-| 调试 | 8 态梯子、回落链、真事件日志 |
+| 设置 | 左侧分类 Tab：外观 / 同步 / 更新 / 关于 |
 
-**左侧角色在所有视图里都不变**——它在外壳上，不在任何一个视图里。窗口尺寸也固定，所以切页时它不会跳。
+**左侧角色在所有视图里都不变**——它在外壳上，不在任何一个视图里。窗口尺寸也固定，所以切页时它不会跳。标题栏的「收起预览」可以把它暂时收走，给角色库/设置让出整宽；状态写进设置，重启后保持。
 
 **比例是一条轨道，没有数字**：`小 ——●—— 大`，中点 = 它本来的大小（= 最长边 320px，即 7.2 技术底线的测量口径）。实测 0 / 50 / 100 → 窗口 160 / 320 / 480px。位置在松手时写入 `userData/settings.json`，重启恢复；单击不会把它挪走（位移 ≥ 4px 才算拖）。
 
@@ -84,10 +84,10 @@ npm run smoke:update
 **面板 UI 审计**（可测量项的回归，不需要人看图）：
 
 ```bash
-npm run audit:ui              # 六个视图：溢出、字号、点击目标、对比度、截断 + 样式债
+npm run audit:ui              # 五个视图：溢出、字号、点击目标、对比度、截断 + 样式债
 npm run audit:ui -- --strict  # 样式债不为零就失败（改完样式用它验收）
 npm run audit:ui -- --banner  # 额外把更新横幅撑出来，量它带来的位移
-# → apps/desktop/.ui-audit/{panel,library,plugins,scenes,settings,debug}.png + report.json
+# → apps/desktop/.ui-audit/{panel,library,plugins,scenes,settings}.png + report.json
 ```
 
 样式债扫六项：`:root` 以外的颜色字面量、非档位的圆角与字号、手写滚动条、`transition: all`。当前为 **0**。
@@ -135,11 +135,11 @@ apps/desktop/
     github.ts           GitHub API 与 Device Flow
     github-sync.ts      多端同步：Contents + Releases
     sync-merge.ts       设置字段级合并
-    dev-panel.ts        调试面板窗口
+    dev-panel.ts        面板窗口
     tray.ts             系统托盘（隐藏图标区/菜单栏）
   src/preload/          contextBridge 白名单
   src/renderer/pet/     桌宠页（无框架，两个 <video> 交叉淡化）
-  src/renderer/debug/   假事件面板
+  src/renderer/debug/   面板渲染层（视图 / 组件 / 样式）
   src/shared/ipc.ts     两端共用的契约
   scripts/smoke.mjs     真窗口冒烟 + 截图
   scripts/build-update.mjs  打本地热更新包（可复现、带 sha256）
@@ -238,19 +238,19 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 拖拽能挪 + 位置落盘 | 过 | 合成 60px 拖拽：窗口 2237,1073 → 2183,1046，`settings.json` 同步 |
 | 单击不会把它挪走 | 过 | 合成单击后设置的 mtime 与内容均不变 |
 | 位置 + 比例在重启后恢复 | 过 | 比例 0/50/100 → 窗口 160/320/480px，重启后一致 |
-| 六视图固定面板 | 过 | 900×560 固定，左栏角色常驻；六个视图都在真窗口里截过 |
+| 五视图固定面板 | 过 | 900×560 固定，左栏角色常驻；五个视图都在真窗口里截过 |
 | 主题切换不挪布局 | 过 | 切亮/暗只换 CSS 变量，两屏叠图无位移 |
 | 设置文件的容错 | 过 | 6 项单测：缺文件 / 坏 JSON / 非法值 / 落盘读回 / 三档单调 |
 | 热更新：发现 / 应用 / 版本比较 / 路径穿越 / zip 炸弹 / 角色随包 / 阶段与补查 / 产物自检 | 过 | 29 项单测（`test/update.test.mjs` + `test/update-artifact.test.mjs`） |
-| 角色包 v2：id/version、同 id 原子更新、回退、重名/大小写折叠、非媒体跳过 | 过 | 6 项单测（`test/character-store-v2.test.mjs`） |
-| 角色远程更新：semver、清单校验、sha256、更新决策 | 过 | 6 项单测（`test/remote-update.test.mjs`） |
-| GitHub 同步：字段级合并 / Device Flow / Contents API | 过 | 10 项单测（`test/sync-merge.test.mjs` + `test/github.test.mjs`） |
+| 角色包 v2：id/version、同 id 原子更新、回退、重名/大小写折叠、非媒体跳过、导出 | 过 | 9 项单测（`test/character-store-v2.test.mjs`） |
+| 角色远程更新：semver、清单校验、sha256、按角色通道、checkOne | 过 | 9 项单测（`test/remote-update.test.mjs`） |
+| GitHub 同步：字段级合并 / Device Flow / Contents API / 降级保护 / 写权限 | 过 | 22 项单测（`test/sync-merge.test.mjs` + `test/github.test.mjs` + `test/github-sync.test.mjs`） |
 | 热更新：好包真机热更（窗口不退出、位置比例不丢） | 过 | `smoke:update` 第 1 趟：`phase: applied`，生效版本 0.1.1 |
 | 热更新：坏渲染层自动回滚 | 过 | `smoke:update` 第 2 趟：故意抛错的 `debug.js` → 回滚，版本回到 0.1.0 |
 | 打包态动了主进程只报"换安装包" | 过 | 单测 + 代码路径：`packaged` 时不写任何文件 |
 | 更新横幅与设置页"更新目录"行 | 过 | 设置页按钮显示"已生效"/"重试"；成功后横幅自动收起，回执改走 toast |
 | 8 态真的换画面 | **部分** | `idle` vs `waiting` 差异明显；thinking/working/done/error 四态仍回落 idle（包缺 `working`） |
-| macOS 面板六视图 | 过 | 本次 `audit:ui` 在 macOS 真窗口跑过，无溢出/低对比度/截断 |
+| macOS 面板五视图 | 过 | 本次 `audit:ui` 在 macOS 真窗口跑过，无溢出/低对比度/截断 |
 | macOS 桌宠窗口 | 部分 | 有 `.verify/running.png` 实拍；`focusable`/`acceptFirstMouse` 等细节仍需逐项复测 |
 | Windows 全部图形行为 | 过 | 2026-12-11 真机复测：透明（四角 A=0、中心 A=255）、8 态换画面、拖拽 + 位置落盘、单击不挪走、右键原生菜单、比例 0/50/100 → 窗口 264/424/584 且重启位置可复现 |
 | 应用图标（任务栏/开始菜单/托盘） | 过 | `npm run icon` 自检：16–1024 四角 A=0、ICO 7 条、ICNS 11 条；打包后看 exe 与任务栏 |
@@ -268,7 +268,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 更新签名与验签 | 不做（内测不签名）；给了 `sha256` 就校验，没给只记日志 |
 | 应用本体联网自动更新 | 不做。角色包支持远程更新；主程序仍走本地热更或换安装包 |
 | 角色远程更新签名 | 只强制 sha256；Ed25519 可选（未内置公钥时只校验哈希） |
-| GitHub 多端同步 | 实验性：私库 Contents + Releases；单文件 100MB / 资产 2GB / 5000 请求/小时；删除不传播 |
+| GitHub 多端同步 | 实验性：私库 Contents + Releases；单文件 100MB / 资产 512MB / 5000 请求/小时；删除不传播 |
 | 角色远程更新/同步的网络 | 只有配置了更新地址或开启 GitHub 同步才会联网；没有配置就不发请求 |
 | Windows 独占全屏（DirectX exclusive）之上不显示 | 技术无解，如实标注 |
 | 签名与公证产物 | 必须在 macOS 上构建，且需 Apple Developer 账号；**内测阶段不做** |

@@ -12,6 +12,7 @@ import path from "node:path";
 import { UNIFIED_STATES, type UnifiedState } from "@desktop-pet/core";
 
 import {
+  buildExportPack,
   importPack,
   listBuiltin,
   listInstalled,
@@ -35,15 +36,24 @@ import {
 import { StateHost } from "./state-host";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
-import { CharacterUpdateService, fetchBytes, type FetchLike, type FetchResponse } from "./remote-update";
+import {
+  assertHttps,
+  CharacterUpdateService,
+  fetchBytes,
+  type FetchLike,
+  type FetchResponse,
+} from "./remote-update";
 import type {
   ApplyResult,
   CharacterSummary,
   DebugStatus,
+  ExportResult,
   GitHubSyncConfig,
+  GitHubSyncTestInput,
   ImportResult,
   PanelView,
 } from "../shared/ipc";
+import { parseRepoAddress } from "../shared/repo-address";
 
 /**
  * 测试/冒烟用的数据目录覆盖。必须在任何 `app.getPath("userData")` 之前设置——
@@ -172,14 +182,37 @@ function boot(): void {
   const listCharacters = async (): Promise<CharacterSummary[]> => {
     const active = host.getCharacter();
     const out: CharacterSummary[] = [];
+    const overrides = settings.all().characterUpdateSources ?? {};
+    const withUpdateSource = (summary: CharacterSummary): CharacterSummary => {
+      const key = summary.meta.packId ?? summary.id;
+      const override = overrides[key];
+      return {
+        ...summary,
+        updateSource: override ?? summary.meta.updateUrl,
+        updateSourceOverride: Boolean(override),
+      };
+    };
 
-    for (const b of await listBuiltin(builtinRoot)) {
+    const builtins = await listBuiltin(builtinRoot);
+    const installed = await listInstalled(charactersRoot);
+    const builtinIds = new Set(builtins.map((b) => b.id));
+    const installedIds = new Set(installed.map((i) => i.id));
+
+    for (const b of builtins) {
+      const base = b.id.startsWith("builtin_") ? b.id.slice("builtin_".length) : b.id;
+      const hotId = `hot_${base}`;
+      // 内置角色热更后会多出 hot_ 目录；同一只角色只留当前生效的那张卡。
+      if (installedIds.has(hotId) && active?.id !== b.id) continue;
       const { load: _load, ...summary } = b;
-      out.push({ ...summary, active: active?.id === b.id });
+      out.push(withUpdateSource({ ...summary, active: active?.id === b.id }));
     }
 
-    for (const i of await listInstalled(charactersRoot)) {
-      out.push({ ...i, active: active?.id === i.id });
+    for (const i of installed) {
+      if (i.id.startsWith("hot_")) {
+        const builtinId = `builtin_${i.id.slice("hot_".length)}`;
+        if (builtinIds.has(builtinId) && active?.id === builtinId) continue;
+      }
+      out.push(withUpdateSource({ ...i, active: active?.id === i.id }));
     }
 
     return out;
@@ -198,6 +231,22 @@ function boot(): void {
   const netFetch: FetchLike = (url, init) =>
     net.fetch(url, init as unknown as RequestInit) as unknown as Promise<FetchResponse>;
 
+  /** 安装成功后，如果换的正是当前角色，直接把内存里的资源换掉，避免画面停在旧包。 */
+  const refreshInstalledCharacter = (installed: ImportedCharacter): void => {
+    const current = host.getView();
+    if (!current) return;
+    const target = installed.meta.id;
+    const wasCurrent =
+      current.id === target ||
+      (current.id.startsWith("builtin_") && target.startsWith("hot_"));
+    if (!wasCurrent) return;
+    host.setCharacter(installed);
+    settings.setCharacterId(installed.view.id);
+    pet?.send({ type: "set-playback", playing: true });
+    panel?.invalidateCharacters();
+    void panel?.pushStatus();
+  };
+
   const characterUpdates = new CharacterUpdateService({
     settings: () => settings.all(),
     appVersion: APP_VERSION,
@@ -212,6 +261,7 @@ function boot(): void {
       if (Notification.isSupported()) new Notification({ title, body }).show();
       panel?.toast(`${title}：${body}`);
     },
+    onApplied: refreshInstalledCharacter,
     onChange: () => void panel?.pushStatus(),
   });
 
@@ -246,6 +296,11 @@ function boot(): void {
     setSyncConfig: (config) => settings.setSync(config),
     listInstalled: () => listInstalled(charactersRoot),
     importPack: (bytes, opts) => importPack(bytes, charactersRoot, opts),
+    buildExport: async (id) => {
+      const character = await loadById(id);
+      if (!character) throw new Error("找不到要导出的角色");
+      return buildExportPack(character);
+    },
     onChange: () => void panel?.pushStatus(),
   });
 
@@ -441,6 +496,7 @@ function boot(): void {
         pet?.send({ type: "set-playback", playing: true });
       },
       listCharacters,
+      loadCharacter: loadById,
       characterUpdates: () => characterUpdates.status(),
       sync: () => sync.getStatus(),
       importUrl: importFromUrl,
@@ -498,6 +554,25 @@ function boot(): void {
     host.start();
 
     await sync.init();
+    const startupSync = settings.all().sync;
+    if (
+      startupSync?.enabled &&
+      (startupSync.syncSettings || startupSync.syncCharacters) &&
+      sync.getStatus().connected
+    ) {
+      void sync
+        .syncNow()
+        .then(async () => {
+          // 同步可能替换了当前角色的角色包；从磁盘重载一次，别让画面停在旧资源。
+          const currentId = host.getView()?.id;
+          if (!currentId) return;
+          const next = await loadById(currentId);
+          if (next) host.setCharacter(next);
+          panel?.invalidateCharacters();
+          await panel?.pushStatus();
+        })
+        .catch((e) => console.error(`[sync] 启动同步后刷新角色失败：${String(e)}`));
+    }
     if (settings.all().updateCheck) characterUpdates.start();
 
     // 真的没有角色才开面板引导导入（内置角色在，就不弹）。
@@ -624,13 +699,18 @@ function boot(): void {
     return status();
   });
 
+  ipcMain.handle("settings:preview-collapsed", async (_e, on: unknown) => {
+    if (typeof on === "boolean") settings.setPreviewCollapsed(on);
+    await panel?.pushStatus();
+    return status();
+  });
+
   ipcMain.handle("settings:update-prefs", async (_e, patch: unknown) => {
     if (patch && typeof patch === "object") {
       const p = patch as Record<string, unknown>;
       settings.setUpdatePrefs({
         updateCheck: typeof p.updateCheck === "boolean" ? p.updateCheck : undefined,
         updateBehavior: isUpdateBehavior(p.updateBehavior) ? p.updateBehavior : undefined,
-        updateSourceUrl: typeof p.updateSourceUrl === "string" ? p.updateSourceUrl : undefined,
       });
       if (settings.all().updateCheck) characterUpdates.start();
       else characterUpdates.stop();
@@ -655,26 +735,57 @@ function boot(): void {
     return s;
   });
 
+  ipcMain.handle("characters:check-update", async (_e, id: unknown) => {
+    if (typeof id !== "string") return characterUpdates.status();
+    const s = await characterUpdates.checkOne(id);
+    await panel?.pushStatus();
+    return s;
+  });
+
+  ipcMain.handle("characters:update-source", async (_e, id: unknown, url: unknown) => {
+    if (typeof id !== "string") return status();
+    const summary = (await listCharacters()).find((c) => c.id === id);
+    if (!summary) return status();
+    const raw = typeof url === "string" ? url.trim() : "";
+    if (raw) {
+      try {
+        assertHttps(raw);
+      } catch (e) {
+        panel?.toast(e instanceof Error ? e.message : "更新地址不合法", "error");
+        return status();
+      }
+    }
+    settings.setCharacterUpdateSource(summary.meta.packId ?? summary.id, raw);
+    panel?.invalidateCharacters();
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("characters:import-update", async (_e, id: unknown): Promise<ImportResult> => {
+    if (typeof id !== "string") {
+      return { ok: false, code: "BAD_ID", message: "角色 id 非法", warnings: [] };
+    }
+    const summary = (await listCharacters()).find((c) => c.id === id);
+    if (!summary) {
+      return { ok: false, code: "NOT_FOUND", message: "找不到这个角色", warnings: [] };
+    }
+    const r = await panel?.pickAndImportUpdate(summary) ?? {
+      ok: false,
+      code: "NO_PANEL",
+      message: "面板未就绪",
+      warnings: [],
+    };
+    panel?.invalidateCharacters();
+    await panel?.pushStatus();
+    return r;
+  });
+
   ipcMain.handle("characters:apply-update", async (_e, id: unknown): Promise<ImportResult> => {
     if (typeof id !== "string") {
       return { ok: false, code: "BAD_ID", message: "角色 id 非法", warnings: [] };
     }
-    const before = host.getView();
     const r = await characterUpdates.apply(id);
-    if (r.ok && r.meta) {
-      const target = r.meta.id;
-      const wasCurrent =
-        before?.id === target ||
-        (before?.id?.startsWith("builtin_") && target.startsWith("hot_"));
-      if (wasCurrent) {
-        const next = await loadById(target);
-        if (next) {
-          host.setCharacter(next);
-          settings.setCharacterId(next.view.id);
-        }
-      }
-      panel?.invalidateCharacters();
-    }
+    if (r.ok) panel?.invalidateCharacters();
     await panel?.pushStatus();
     return r;
   });
@@ -706,6 +817,27 @@ function boot(): void {
     }
   });
 
+  ipcMain.handle("characters:export", async (_e, id: unknown): Promise<ExportResult> => {
+    if (typeof id !== "string") {
+      return { ok: false, message: "角色 id 非法", warnings: [] };
+    }
+    try {
+      return (
+        (await panel?.exportCharacter(id)) ?? {
+          ok: false,
+          message: "面板未就绪",
+          warnings: [],
+        }
+      );
+    } catch (e) {
+      return {
+        ok: false,
+        message: e instanceof Error ? e.message : String(e),
+        warnings: [],
+      };
+    }
+  });
+
   // ── GitHub 多端同步 ──────────────────────────────────────
   const syncConfigOf = (v: unknown): GitHubSyncConfig | undefined => {
     if (!v || typeof v !== "object") return undefined;
@@ -713,17 +845,20 @@ function boot(): void {
     if (
       typeof c.owner !== "string" ||
       typeof c.repo !== "string" ||
-      typeof c.branch !== "string" ||
-      typeof c.deviceName !== "string"
+      typeof c.branch !== "string"
     ) {
       return undefined;
     }
+    const ref = parseRepoAddress(`${c.owner.trim()}/${c.repo.trim()}`);
+    const branch = c.branch.trim() || "main";
+    if (!ref || /[\s~^:?*[\]\\]/.test(branch) || branch.length > 250) return undefined;
     return {
-      enabled: typeof c.enabled === "boolean" ? c.enabled : true,
-      owner: c.owner.trim(),
-      repo: c.repo.trim(),
-      branch: c.branch.trim() || "main",
-      deviceName: c.deviceName.trim().slice(0, 64) || "My Mac",
+      enabled: typeof c.enabled === "boolean" ? c.enabled : false,
+      syncSettings: typeof c.syncSettings === "boolean" ? c.syncSettings : true,
+      syncCharacters: typeof c.syncCharacters === "boolean" ? c.syncCharacters : true,
+      owner: ref.owner,
+      repo: ref.repo,
+      branch,
     };
   };
 
@@ -739,6 +874,21 @@ function boot(): void {
   });
   ipcMain.handle("sync:set-token", async (_e, token: unknown) => {
     const s = typeof token === "string" ? await sync.setToken(token) : sync.getStatus();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:test", async (_e, input: unknown) => {
+    if (!input || typeof input !== "object") return sync.getStatus();
+    const raw = input as Record<string, unknown>;
+    const repoUrl = typeof raw.repoUrl === "string" ? raw.repoUrl : "";
+    const branch = typeof raw.branch === "string" ? raw.branch : "main";
+    const token = typeof raw.token === "string" ? raw.token : undefined;
+    if (!parseRepoAddress(repoUrl)) {
+      panel?.toast("仓库地址应形如 https://github.com/owner/repo", "error");
+      return sync.getStatus();
+    }
+    const typed: GitHubSyncTestInput = { repoUrl, branch, token };
+    const s = await sync.test(typed);
     await panel?.pushStatus();
     return s;
   });
@@ -889,13 +1039,10 @@ function boot(): void {
         },
       },
       { label: "设置…", click: () => panel?.open("settings") },
-      { label: "调试视图…", click: () => panel?.open("debug") },
       { type: "separator" },
       { label: "退出", role: "quit" },
     ]);
   });
-
-  ipcMain.on("pet:open-debug", () => panel?.open("debug"));
 
   ipcMain.on("pet:open-panel", (_e, view: unknown) => {
     if (isPanelView(view)) panel?.open(view);
@@ -958,8 +1105,7 @@ function isPanelView(v: unknown): v is PanelView {
     v === "library" ||
     v === "plugins" ||
     v === "scenes" ||
-    v === "settings" ||
-    v === "debug"
+    v === "settings"
   );
 }
 
@@ -982,7 +1128,7 @@ function installAppMenu(): void {
 }
 
 /**
- * UI 审计：把六个视图逐个打开，注入 scripts/ui-probe.js 测量，并存一张截图。
+ * UI 审计：把五个视图逐个打开，注入 scripts/ui-probe.js 测量，并存一张截图。
  *
  * 为什么不是"看一眼"：尺寸、溢出、字号、点击目标、对比度都能算出来。
  * 算出来的东西可以复测，肉眼不能。
@@ -1013,7 +1159,7 @@ async function runUiAudit(opts: { outDir: string; panel: DevPanel | undefined })
   }
 
   const probe = await readFile(path.join(appRoot, "scripts", "ui-probe.js"), "utf8");
-  const views: PanelView[] = ["panel", "library", "plugins", "scenes", "settings", "debug"];
+  const views: PanelView[] = ["panel", "library", "plugins", "scenes", "settings"];
   const report: Record<string, unknown>[] = [];
 
   panel.open("panel");
@@ -1108,6 +1254,11 @@ async function runUpdateSmoke(opts: {
   // 设置页的"软件更新"行：必须确认它没有把卡片顶出去、页脚还在
   opts.panel?.setView("settings");
   await wait(500);
+  // 设置页现在是分类 Tab，更新行在「更新」页里；先切过去再量。
+  await opts.panel?.evaluate(
+    `document.querySelector('[data-settings-tab="update"]')?.click(), true`,
+  );
+  await wait(250);
   const settingsPng = await opts.panel?.capturePng();
   if (settingsPng) await writeFile(`${opts.outDir}/settings.png`, settingsPng);
 

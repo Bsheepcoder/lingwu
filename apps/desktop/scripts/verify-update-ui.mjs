@@ -160,6 +160,9 @@ try {
   // 切到设置页
   await evalJs(`window.debug.navigate('settings')`);
   await wait(600);
+  // 设置页现在是分类 Tab：先切到「更新」页，再读更新行。
+  await evalJs(`document.querySelector('[data-settings-tab="update"]')?.click(), true`);
+  await wait(300);
 
   const before = await readSettings();
   await writeFile(path.join(outDir, "settings-before.json"), JSON.stringify(before, null, 2), "utf8");
@@ -205,6 +208,7 @@ try {
 
   // reload 之后可能要重新导航到设置页
   await evalJs(`window.debug.navigate('settings')`).catch(() => {});
+  await evalJs(`document.querySelector('[data-settings-tab="update"]')?.click(), true`).catch(() => {});
   await wait(500);
 
   const shot = await cdp.send("Page.captureScreenshot", { format: "png" }).catch(() => undefined);

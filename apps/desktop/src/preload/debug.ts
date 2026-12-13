@@ -10,7 +10,9 @@ import type {
   CharacterUpdateStatus,
   DebugBridge,
   DebugStatus,
+  ExportResult,
   GitHubSyncConfig,
+  GitHubSyncTestInput,
   GitHubSyncStatus,
   ImportResult,
   PanelView,
@@ -39,6 +41,8 @@ const bridge: DebugBridge = {
   setShowPet: (on: boolean) =>
     ipcRenderer.invoke("settings:show-pet", on) as Promise<DebugStatus>,
   setTray: (on: boolean) => ipcRenderer.invoke("settings:tray", on) as Promise<DebugStatus>,
+  setPreviewCollapsed: (on: boolean) =>
+    ipcRenderer.invoke("settings:preview-collapsed", on) as Promise<DebugStatus>,
   useCharacter: (id: string) => ipcRenderer.invoke("characters:use", id) as Promise<DebugStatus>,
   importPack: () => ipcRenderer.invoke("debug:import") as Promise<ImportResult>,
   importPackFromUrl: (url: string) =>
@@ -50,18 +54,27 @@ const bridge: DebugBridge = {
   rollbackUpdate: () => ipcRenderer.invoke("update:rollback") as Promise<ApplyResult>,
   checkCharacterUpdates: () =>
     ipcRenderer.invoke("characters:check-updates") as Promise<CharacterUpdateStatus>,
+  checkCharacterUpdate: (id: string) =>
+    ipcRenderer.invoke("characters:check-update", id) as Promise<CharacterUpdateStatus>,
   applyCharacterUpdate: (id: string) =>
     ipcRenderer.invoke("characters:apply-update", id) as Promise<ImportResult>,
+  importCharacterUpdate: (id: string) =>
+    ipcRenderer.invoke("characters:import-update", id) as Promise<ImportResult>,
+  setCharacterUpdateSource: (id: string, url: string) =>
+    ipcRenderer.invoke("characters:update-source", id, url) as Promise<DebugStatus>,
   rollbackCharacter: (id: string) =>
     ipcRenderer.invoke("characters:rollback", id) as Promise<ImportResult>,
+  exportCharacter: (id: string) =>
+    ipcRenderer.invoke("characters:export", id) as Promise<ExportResult>,
   setUpdatePrefs: (patch: {
     updateCheck?: boolean;
     updateBehavior?: CharacterUpdateBehavior;
-    updateSourceUrl?: string;
   }) => ipcRenderer.invoke("settings:update-prefs", patch) as Promise<DebugStatus>,
   syncConnect: () => ipcRenderer.invoke("sync:connect") as Promise<GitHubSyncStatus>,
   syncSetToken: (token: string) =>
     ipcRenderer.invoke("sync:set-token", token) as Promise<GitHubSyncStatus>,
+  syncTest: (input: GitHubSyncTestInput) =>
+    ipcRenderer.invoke("sync:test", input) as Promise<GitHubSyncStatus>,
   syncPoll: () => ipcRenderer.invoke("sync:poll") as Promise<GitHubSyncStatus>,
   setSyncConfig: (config: GitHubSyncConfig) =>
     ipcRenderer.invoke("sync:config", config) as Promise<DebugStatus>,

@@ -298,6 +298,8 @@ export interface CharacterUpdateOptions {
   /** 可选签名公钥（PEM）。没有配置时只校验 sha256。 */
   trustedKeys?: readonly string[];
   notify?: (title: string, body: string) => void;
+  /** 安装成功后回调；主进程据此刷新正在使用的角色，避免磁盘已换、画面还是旧资源。 */
+  onApplied?: (installed: ImportedCharacter) => void | Promise<void>;
   onChange?: (status: CharacterUpdateStatus) => void;
 }
 
@@ -376,7 +378,14 @@ export class CharacterUpdateService {
     };
   }
 
-  /** 解析某个角色的清单地址：包自带优先，其次全局 registry/清单。 */
+  /** 每个角色自己的更新通道：本机覆盖优先，其次包内 `update.url`。 */
+  private updateSourceOf(s: CharacterSummary): string | undefined {
+    const key = s.meta.packId ?? s.id;
+    const override = this.opts.settings().characterUpdateSources?.[key]?.trim();
+    return override || s.meta.updateUrl;
+  }
+
+  /** 解析某个角色的清单地址；通道可以是单角色清单，也可以是 registry。 */
   private async resolveManifest(
     s: CharacterSummary,
     registryCache: Map<string, Map<string, string> | "manifest">,
@@ -385,11 +394,7 @@ export class CharacterUpdateService {
     const packId = s.meta.packId;
     if (!packId) return undefined;
 
-    if (s.meta.updateUrl) {
-      return this.loadManifest(s.meta.updateUrl, manifestCache);
-    }
-
-    const source = this.opts.settings().updateSourceUrl;
+    const source = this.updateSourceOf(s);
     if (!source) return undefined;
 
     let registry = registryCache.get(source);
@@ -421,6 +426,44 @@ export class CharacterUpdateService {
     return manifest;
   }
 
+  /** 检查一个角色；没有配置通道或没有新版本时返回 undefined。 */
+  private async inspect(
+    s: CharacterSummary,
+    registryCache: Map<string, Map<string, string> | "manifest">,
+    manifestCache: Map<string, UpdateManifest>,
+  ): Promise<CharacterUpdateEntry | undefined> {
+    const packId = s.meta.packId;
+    if (!packId) return undefined;
+    try {
+      const manifest = await this.resolveManifest(s, registryCache, manifestCache);
+      if (!manifest) return undefined;
+      if (manifest.id !== packId) {
+        throw new UpdateError(`清单 id（${manifest.id}）与角色（${packId}）不一致`, "ID_MISMATCH");
+      }
+      if (manifest.minApp && compareSemver(this.opts.appVersion, manifest.minApp) < 0) {
+        throw new UpdateError(`需要更新应用（≥ ${manifest.minApp}）`, "MIN_APP");
+      }
+      const current = s.meta.version ?? "0.0.0";
+      if (compareSemver(manifest.version, current) <= 0) return undefined;
+
+      const entry = this.entryOf(s, manifest.version, manifest.notes, this.updateSourceOf(s));
+      this.pending.set(s.id, { manifest, entry });
+      return entry;
+    } catch (e) {
+      // 单个角色失败不影响其他角色；记在条目上
+      return {
+        id: s.id,
+        name: s.name,
+        currentVersion: s.meta.version,
+        version: s.meta.version ?? "0.0.0",
+        phase: "error",
+        notes: [],
+        error: message(e),
+        sourceUrl: this.updateSourceOf(s),
+      };
+    }
+  }
+
   async check(force = false): Promise<CharacterUpdateStatus> {
     this.syncSettings();
     // 手动"立即检查"即使关了自动检查也要执行
@@ -437,37 +480,8 @@ export class CharacterUpdateService {
       const entries: CharacterUpdateEntry[] = [];
 
       for (const s of installed) {
-        const packId = s.meta.packId;
-        if (!packId) continue;
-        try {
-          const manifest = await this.resolveManifest(s, registryCache, manifestCache);
-          if (!manifest) continue;
-          if (manifest.id !== packId) {
-            throw new UpdateError(`清单 id（${manifest.id}）与角色（${packId}）不一致`, "ID_MISMATCH");
-          }
-          if (manifest.minApp && compareSemver(this.opts.appVersion, manifest.minApp) < 0) {
-            throw new UpdateError(`需要更新应用（≥ ${manifest.minApp}）`, "MIN_APP");
-          }
-          const current = s.meta.version ?? "0.0.0";
-          if (compareSemver(manifest.version, current) <= 0) continue;
-
-          const entry = this.entryOf(s, manifest.version, manifest.notes, s.meta.updateUrl ?? this.opts.settings().updateSourceUrl);
-          const pending: PendingUpdate = { manifest, entry };
-          this.pending.set(s.id, pending);
-          entries.push(entry);
-        } catch (e) {
-          // 单个角色失败不影响其他角色；记在条目上
-          entries.push({
-            id: s.id,
-            name: s.name,
-            currentVersion: s.meta.version,
-            version: s.meta.version ?? "0.0.0",
-            phase: "error",
-            notes: [],
-            error: message(e),
-            sourceUrl: s.meta.updateUrl ?? this.opts.settings().updateSourceUrl,
-          });
-        }
+        const entry = await this.inspect(s, registryCache, manifestCache);
+        if (entry) entries.push(entry);
       }
 
       this.state = { ...this.state, lastCheckAt: Date.now(), entries };
@@ -488,6 +502,65 @@ export class CharacterUpdateService {
           }
         }
       }
+      return this.status();
+    } finally {
+      this.checking = false;
+      this.opts.onChange?.(this.status());
+    }
+  }
+
+  /** 只检查一个角色：用于角色卡上的"检查更新"，不触发自动下载。 */
+  async checkOne(id: string): Promise<CharacterUpdateStatus> {
+    this.syncSettings();
+    if (this.checking) return this.status();
+    const installed = await this.opts.installed();
+    const target = installed.find((s) => s.id === id);
+    if (!target) return this.status();
+    const others = this.state.entries.filter((e) => e.id !== id);
+    if (!target.meta.packId) {
+      this.state = {
+        ...this.state,
+        lastCheckAt: Date.now(),
+        entries: [
+          ...others,
+          {
+            id: target.id,
+            name: target.name,
+            currentVersion: target.meta.version,
+            version: target.meta.version ?? "0.0.0",
+            phase: "error",
+            notes: [],
+            error: "这个角色包没有 id/version，无法远程更新；可直接手动导入新版本",
+            sourceUrl: this.updateSourceOf(target),
+          },
+        ],
+      };
+      this.opts.onChange?.(this.status());
+      return this.status();
+    }
+
+    this.checking = true;
+    this.state = {
+      ...this.state,
+      entries: this.state.entries.map((e) => (e.id === id ? { ...e, phase: "checking" } : e)),
+    };
+    this.opts.onChange?.(this.status());
+    try {
+      const entry = await this.inspect(target, new Map(), new Map());
+      const others = this.state.entries.filter((e) => e.id !== id);
+      if (entry) {
+        this.state = { ...this.state, entries: [...others, entry] };
+        if (entry.phase === "available") {
+          this.opts.notify?.("发现角色更新", `${entry.name} ${entry.version} 可用`);
+        } else if (entry.phase === "error") {
+          this.pending.delete(id);
+        }
+      } else {
+        this.pending.delete(id);
+        this.state = { ...this.state, entries: others };
+      }
+      this.state = { ...this.state, lastCheckAt: Date.now() };
+      this.opts.onChange?.(this.status());
       return this.status();
     } finally {
       this.checking = false;
@@ -554,6 +627,11 @@ export class CharacterUpdateService {
       // 内置角色不能直接改安装目录：走 hot_ 前缀，和现有热更语义一致
       const targetId = id.startsWith("builtin_") ? `hot_${id.slice("builtin_".length)}` : id;
       const installed = await this.opts.install(bytes, manifest.id, targetId);
+      try {
+        await this.opts.onApplied?.(installed);
+      } catch {
+        // 刷新界面失败不能把一次已经成功的安装判成失败
+      }
       await rm(this.cacheFile(id, manifest.version), { force: true });
       this.pending.delete(id);
       this.state = { ...this.state, entries: this.state.entries.filter((e) => e.id !== id) };

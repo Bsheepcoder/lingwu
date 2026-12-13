@@ -138,6 +138,7 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
       autostart: false,
       showPet: true,
       tray: true,
+      previewCollapsed: false,
       updateCheck: true,
       updateBehavior: "download",
       deviceId: "preview",
@@ -185,8 +186,7 @@ export function createPreviewBridge(): PreviewBridge {
     requestedView === "library" ||
     requestedView === "plugins" ||
     requestedView === "scenes" ||
-    requestedView === "settings" ||
-    requestedView === "debug"
+    requestedView === "settings"
       ? requestedView
       : "panel";
   const theme: ThemePref = requestedTheme === "light" || requestedTheme === "dark" ? requestedTheme : "auto";
@@ -292,6 +292,11 @@ export function createPreviewBridge(): PreviewBridge {
       emit();
       return snapshot();
     },
+    async setPreviewCollapsed(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, previewCollapsed: on } };
+      emit();
+      return snapshot();
+    },
     async useCharacter(id: string): Promise<DebugStatus> {
       const hit = status.characters.find((c) => c.id === id);
       if (hit) toast(`预览模式：继续用「${hit.name}」`);
@@ -332,6 +337,10 @@ export function createPreviewBridge(): PreviewBridge {
       toast("预览模式没有角色更新通道");
       return snapshot().characterUpdates;
     },
+    async checkCharacterUpdate() {
+      toast("预览模式没有角色更新通道");
+      return snapshot().characterUpdates;
+    },
     async applyCharacterUpdate() {
       return {
         ok: false,
@@ -340,11 +349,32 @@ export function createPreviewBridge(): PreviewBridge {
         warnings: [],
       };
     },
+    async importCharacterUpdate() {
+      await delay(200);
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式不支持手动导入角色更新",
+        warnings: [],
+      };
+    },
+    async setCharacterUpdateSource() {
+      toast("预览模式不保存角色更新通道");
+      return snapshot();
+    },
     async rollbackCharacter() {
       return {
         ok: false,
         code: "PREVIEW",
         message: "预览模式没有可回退的角色",
+        warnings: [],
+      };
+    },
+    async exportCharacter() {
+      await delay(160);
+      return {
+        ok: false,
+        message: "预览模式不导出角色包",
         warnings: [],
       };
     },
@@ -383,8 +413,19 @@ export function createPreviewBridge(): PreviewBridge {
         error: "预览模式不连接 GitHub",
       };
     },
-    async setSyncConfig() {
-      toast("预览模式不保存同步配置");
+    async syncTest() {
+      toast("预览模式不连接 GitHub");
+      return {
+        configured: false,
+        connected: false,
+        syncing: false,
+        error: "预览模式不连接 GitHub",
+      };
+    },
+    async setSyncConfig(config) {
+      status = { ...status, settings: { ...status.settings, sync: config } };
+      toast("预览模式：配置不会写入磁盘");
+      emit();
       return snapshot();
     },
     async syncNow() {
@@ -392,7 +433,9 @@ export function createPreviewBridge(): PreviewBridge {
       return status.sync;
     },
     async syncDisconnect() {
+      status = { ...status, settings: { ...status.settings, sync: undefined } };
       toast("预览模式不同步");
+      emit();
       return snapshot();
     },
     async rollbackUpdate() {

@@ -12,6 +12,7 @@ import type { FetchLike } from "./remote-update";
 
 const API = "https://api.github.com";
 const UA = "Lingwu-Sync";
+const MAX_ASSET_BYTES = 512 * 1024 * 1024;
 
 export class GitHubError extends Error {
   constructor(
@@ -98,6 +99,50 @@ export class GitHubClient {
     };
   }
 
+  /**
+   * 测试仓库与分支是否可达。
+   *
+   * 读两个端点：仓库本身（含当前 Token 的 push 权限）与分支（拼写）。错误文案直接给人看，
+   * 不把 GitHub 的英文原文丢到界面上。
+   */
+  async checkRepo(
+    owner: string,
+    repo: string,
+    branch: string,
+  ): Promise<{ defaultBranch: string }> {
+    const repoRes = await this.request(`${API}/repos/${owner}/${repo}`);
+    if (repoRes.status === 401) throw new GitHubError("Token 无效或已过期（401）", 401);
+    if (repoRes.status === 403) {
+      throw new GitHubError("Token 权限不足，需要仓库读写权限（403）", 403);
+    }
+    if (repoRes.status === 404) {
+      throw new GitHubError(`仓库 ${owner}/${repo} 不存在，或当前 Token 无权访问`, 404);
+    }
+    if (!repoRes.ok) throw new GitHubError(`GitHub ${repoRes.status}`, repoRes.status);
+    const repoJson = (await repoRes.json()) as {
+      default_branch?: unknown;
+      permissions?: { push?: unknown };
+    };
+    const defaultBranch = String(repoJson.default_branch ?? "");
+    if (repoJson.permissions && repoJson.permissions.push === false) {
+      throw new GitHubError("Token 只有读权限，需要仓库写入权限", 403);
+    }
+
+    const targetBranch = branch || defaultBranch;
+    if (targetBranch) {
+      const branchRes = await this.request(
+        `${API}/repos/${owner}/${repo}/branches/${encodeURIComponent(targetBranch)}`,
+      );
+      if (branchRes.status === 404) {
+        throw new GitHubError(`分支「${targetBranch}」不存在`, 404);
+      }
+      if (!branchRes.ok) {
+        throw new GitHubError(`读取分支失败 GitHub ${branchRes.status}`, branchRes.status);
+      }
+    }
+    return { defaultBranch };
+  }
+
   async putFile(
     owner: string,
     repo: string,
@@ -166,7 +211,15 @@ export class GitHubClient {
       headers: { Accept: "application/octet-stream" },
     });
     if (!res.ok) throw new GitHubError(`下载资产失败 GitHub ${res.status}`, res.status);
-    return new Uint8Array(await res.arrayBuffer());
+    const declared = Number(res.headers.get("content-length") ?? "0");
+    if (Number.isFinite(declared) && declared > MAX_ASSET_BYTES) {
+      throw new GitHubError("角色包超过 512MB 上限", 413);
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.byteLength > MAX_ASSET_BYTES) {
+      throw new GitHubError("角色包超过 512MB 上限", 413);
+    }
+    return bytes;
   }
 }
 
