@@ -67,6 +67,14 @@ export class DevPanel {
       sync: () => GitHubSyncStatus;
       /** 按 URL 导入（网络实现在 main 里，面板只负责回执）。 */
       importUrl: (url: string) => Promise<ImportResult>;
+      /**
+       * 只有 main 能装配的那几块状态（感知、Agent、应用更新）。
+       *
+       * 为什么必须放在 build() 里：pushStatus() 走 build() 推给渲染层，
+       * 漏掉这些字段时渲染层会拿到“少一块”的状态——例如应用更新按钮因为
+       * `appUpdate` 为空而直接 return，点了没有任何反应。
+       */
+      statusExtra?: () => Partial<DebugStatus>;
     },
   ) {
     this.htmlPath = opts.htmlPath;
@@ -390,6 +398,7 @@ export class DevPanel {
       characterUpdates: this.opts.characterUpdates(),
       sync: this.opts.sync(),
       ...(this.opts.versionInfo?.() ?? {}),
+      ...(this.opts.statusExtra?.() ?? {}),
     };
   }
 
