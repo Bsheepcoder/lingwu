@@ -16,6 +16,7 @@ import {
 
 import type { AgentPairing } from "../../../shared/ipc";
 import { IngestServer, type IngestHello } from "../ingest-server";
+import { OpenVettaLogObserver, type ObservedSession } from "../open-vetta-observer";
 import { INGEST_PORTS, generatePairingCode, removeBridgeFile, writeBridgeFile } from "../pairing";
 import type {
   AdapterContext,
@@ -55,7 +56,10 @@ export interface OpenVettaAdapterOptions {
   appVersion?: string;
   now?: () => number;
   onChange?: () => void;
-  /** 测试用：强制失败端口（模拟占用）。 */
+  /** 是否开启零协作日志观察（默认开；不装插件也能工作）。 */
+  observe?: boolean;
+  observeRoots?: string[];
+  observerIntervalMs?: number;
 }
 
 export class OpenVettaAdapter implements AgentAdapter {
@@ -67,15 +71,18 @@ export class OpenVettaAdapter implements AgentAdapter {
   private readonly appVersion: string;
   private readonly now: () => number;
   private readonly onChange: () => void;
+  private readonly observer: OpenVettaLogObserver | undefined;
   private code: string;
   private server: IngestServer | undefined;
   private ctx: AdapterContext | undefined;
   private running = false;
   private lastError: string | undefined;
-  private connected = false;
+  /** 插件最近一次通信时间；超过 45s 视为断开，回落到日志观察。 */
+  private lastSeenAt = 0;
   private pluginVersion: string | undefined;
   private boundPort: number | undefined;
   private readonly sessions = new Map<string, AdapterSessionStatus>();
+  private readonly observedSessions = new Set<string>();
 
   constructor(opts: OpenVettaAdapterOptions = {}) {
     this.ports = opts.ports ?? INGEST_PORTS;
@@ -84,6 +91,21 @@ export class OpenVettaAdapter implements AgentAdapter {
     this.code = opts.code && /^lw_[A-Za-z0-9_-]{32}$/.test(opts.code) ? opts.code : generatePairingCode();
     this.now = opts.now ?? (() => Date.now());
     this.onChange = opts.onChange ?? (() => {});
+    if (opts.observe !== false) {
+      this.observer = new OpenVettaLogObserver({
+        ...(opts.observeRoots ? { roots: opts.observeRoots } : {}),
+        ...(opts.observerIntervalMs !== undefined ? { intervalMs: opts.observerIntervalMs } : {}),
+        now: this.now,
+        onSession: (session) => this.emitObserved(session),
+        onError: (message) => {
+          this.lastError = message;
+        },
+      });
+    }
+  }
+
+  private isConnected(): boolean {
+    return this.lastSeenAt > 0 && this.now() - this.lastSeenAt <= 45_000;
   }
 
   async probe(): Promise<AdapterProbe> {
@@ -106,6 +128,7 @@ export class OpenVettaAdapter implements AgentAdapter {
     this.boundPort = port;
     this.running = true;
     this.lastError = undefined;
+    this.observer?.start();
     if (this.bridgeFile) {
       await writeBridgeFile(this.bridgeFile, {
         schema: "lingwu-ingest/1",
@@ -120,8 +143,10 @@ export class OpenVettaAdapter implements AgentAdapter {
 
   async stop(): Promise<void> {
     this.running = false;
-    this.connected = false;
+    this.lastSeenAt = 0;
+    this.observedSessions.clear();
     this.sessions.clear();
+    this.observer?.stop();
     this.ctx = undefined;
     const server = this.server;
     this.server = undefined;
@@ -136,7 +161,7 @@ export class OpenVettaAdapter implements AgentAdapter {
     const ctx = this.ctx;
     if (wasRunning) await this.stop();
     this.code = generatePairingCode();
-    this.connected = false;
+    this.lastSeenAt = 0;
     this.pluginVersion = undefined;
     if (wasRunning && ctx) await this.start(ctx);
     return this.pairing();
@@ -148,14 +173,20 @@ export class OpenVettaAdapter implements AgentAdapter {
       code: this.code,
       ports: [...this.ports],
       ...(this.boundPort !== undefined ? { boundPort: this.boundPort } : {}),
-      connected: this.connected,
+      connected: this.isConnected(),
     };
   }
 
   status(): AdapterRuntimeStatus {
+    const connected = this.isConnected();
     const detail = [
-      this.pluginVersion ? `插件 v${this.pluginVersion}` : undefined,
-      this.connected ? "已连接" : this.running ? "等待连接" : undefined,
+      connected
+        ? this.pluginVersion
+          ? `插件 v${this.pluginVersion} · 已连接`
+          : "插件已连接"
+        : this.running
+          ? "仅观察 · 未连接桥接插件"
+          : undefined,
       this.boundPort !== undefined ? String(this.boundPort) : undefined,
     ]
       .filter(Boolean)
@@ -172,19 +203,59 @@ export class OpenVettaAdapter implements AgentAdapter {
   }
 
   private noteHello(meta: IngestHello): void {
-    this.connected = true;
+    this.lastSeenAt = this.now();
     if (meta.plugin?.version) this.pluginVersion = meta.plugin.version;
   }
 
   private handleEvents(events: unknown[], meta: IngestHello): number {
     const ctx = this.ctx;
     if (!ctx) return 0;
-    if (!this.connected || meta.plugin?.version) this.noteHello(meta);
+    if (!this.isConnected() || meta.plugin?.version) this.noteHello(meta);
     let accepted = 0;
     for (const raw of events) {
       if (this.ingestOne(ctx, raw)) accepted += 1;
     }
     return accepted;
+  }
+
+  /** 日志观察到的会话：插件在线时让位（插件是 observed，观察是 inferred）。 */
+  private emitObserved(observed: ObservedSession): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (this.isConnected()) return;
+    const key = `${this.id}:${observed.session}`;
+    const evidence = {
+      kind: observed.evidence.kind,
+      ...(observed.evidence.raw ? { raw: observed.evidence.raw.slice(0, 200) } : {}),
+      ...(observed.evidence.src ? { src: observed.evidence.src.slice(0, 80) } : {}),
+    };
+    this.sessions.set(observed.session, {
+      key,
+      adapterId: this.id,
+      ...(observed.label ? { label: observed.label } : {}),
+      ...(observed.cwd ? { cwd: observed.cwd } : {}),
+      state: observed.state,
+      confidence: observed.confidence,
+      updatedAt: observed.ts,
+      ...(observed.seq !== undefined ? { seq: observed.seq } : {}),
+      ...(evidence.raw ? { evidence: evidence.raw } : {}),
+    });
+    this.observedSessions.add(observed.session);
+    ctx.emit({
+      schema: AGENT_SCHEMA,
+      adapterId: this.id,
+      agent: {
+        key,
+        session: observed.session,
+        ...(observed.cwd ? { cwd: observed.cwd } : {}),
+        ...(observed.label ? { label: observed.label } : {}),
+      },
+      state: observed.state,
+      confidence: observed.confidence,
+      evidence,
+      ts: observed.ts,
+      ...(observed.seq !== undefined ? { seq: observed.seq } : {}),
+    });
   }
 
   private ingestOne(ctx: AdapterContext, raw: unknown): boolean {

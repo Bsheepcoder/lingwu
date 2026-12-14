@@ -14,7 +14,7 @@ async function startAdapter() {
   const code = generatePairingCode();
   const events = [];
   const errors = [];
-  const adapter = new OpenVettaAdapter({ code, ports: freePorts(), appVersion: "0.2.6", now: () => 1000 });
+  const adapter = new OpenVettaAdapter({ code, ports: freePorts(), appVersion: "0.2.6", now: () => 1000, observe: false });
   await adapter.start({
     emit: (e) => events.push(e),
     reportError: (m) => errors.push(m),

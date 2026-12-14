@@ -1453,7 +1453,9 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       actions.append(copyBtn, resetBtn);
       const statusText = pairing.connected
         ? `已连接${pairing.boundPort ? ` · 端口 ${pairing.boundPort}` : ""}`
-        : `等待插件连接${pairing.boundPort ? ` · 端口 ${pairing.boundPort}` : " · 适配器未运行"}`;
+        : pairing.boundPort
+          ? `仅观察中（未装桥接插件也能动，装插件更准）· 端口 ${pairing.boundPort}`
+          : "适配器未运行";
       body.append(
         card(
           "plugin-card",
