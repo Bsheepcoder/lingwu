@@ -561,11 +561,18 @@ function sceneCard(
     }
     const meta: string[] = [];
     if (action.states !== undefined) {
-      meta.push(action.states.length ? `状态 ${action.states.join("/")}` : "状态非法·仅手动");
+      const tags = action.states.join("/");
+      meta.push(
+        action.states.length
+          ? tags.length <= 16
+            ? `状态 ${tags}`
+            : `状态 ${action.states.length} 项`
+          : "状态非法·仅手动",
+      );
     }
     if (action.autoDuration) meta.push(`自动 ${Math.round(action.autoDuration[0] / 1000)}–${Math.round(action.autoDuration[1] / 1000)}s`);
-    if (meta.length) row.append(h("span", { class: "scene-loop", text: meta.join(" · ") }));
-    row.append(h("span", { class: "scene-loop", text: action.loop ? "循环" : "单次" }));
+    meta.push(action.loop ? "循环" : "单次");
+    row.append(h("span", { class: "scene-loop", text: meta.join(" · ") }));
     list.append(row);
   }
   el.append(list);

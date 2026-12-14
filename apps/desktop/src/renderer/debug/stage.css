@@ -173,3 +173,57 @@
 		height: 284px;
 	}
 }
+
+
+/* ── 舞台上的会话气泡：与桌面桌宠同一份 bubble 数据 ─────── */
+.stage-bubble {
+	position: absolute;
+	top: var(--space-3);
+	left: 50%;
+	z-index: 4;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-width: calc(100% - var(--space-4) * 2);
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+	box-shadow: var(--shadow);
+	pointer-events: none;
+	opacity: 0;
+	transform: translate(-50%, -4px) scale(0.97);
+	transition:
+		opacity var(--dur-fast) ease,
+		transform var(--dur-move) var(--ease-move);
+}
+
+.stage-bubble[data-show="1"] {
+	opacity: 1;
+	transform: translate(-50%, 0) scale(1);
+}
+
+.stage-bubble[data-tone="warning"] {
+	border-color: var(--warning);
+}
+
+.stage-bubble[data-tone="danger"] {
+	border-color: var(--danger);
+}
+
+.stage-bubble-title {
+	overflow: hidden;
+	color: var(--fg);
+	font-size: var(--text-body);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.stage-bubble-detail {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

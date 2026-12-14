@@ -29,6 +29,9 @@ const stageEmpty = must("stage-empty");
 const stageName = must("stage-name");
 const stageMeta = must("stage-meta");
 const previewChip = must("preview-chip");
+const stageBubble = must("stage-bubble");
+const stageBubbleTitle = must("stage-bubble-title");
+const stageBubbleDetail = must("stage-bubble-detail");
 const previewToggle = must<HTMLButtonElement>("preview-toggle");
 const previewToggleLabel = must("preview-toggle-label");
 const titleVersion = must("tb-version");
@@ -203,7 +206,36 @@ function actionFor(character: NonNullable<DebugStatus["character"]>): ActionView
   return character.actions.find((a) => a.group === "idle") ?? character.actions[0];
 }
 
+let stageBubbleId: string | undefined;
+let stageBubbleTimer: number | undefined;
+
+function renderStageBubble(bubble: DebugStatus["bubble"]): void {
+  if (!bubble) {
+    stageBubbleId = undefined;
+    if (stageBubbleTimer !== undefined) window.clearTimeout(stageBubbleTimer);
+    stageBubbleTimer = undefined;
+    stageBubble.dataset.show = "0";
+    return;
+  }
+  if (bubble.id === stageBubbleId) return;
+  stageBubbleId = bubble.id;
+  if (stageBubbleTimer !== undefined) window.clearTimeout(stageBubbleTimer);
+  stageBubbleTimer = undefined;
+  stageBubbleTitle.textContent = bubble.title;
+  stageBubbleDetail.textContent = bubble.detail ?? "";
+  stageBubbleDetail.hidden = !bubble.detail;
+  stageBubble.dataset.tone = bubble.tone;
+  stageBubble.dataset.show = "1";
+  if (!bubble.persistent && bubble.autoHideMs && bubble.autoHideMs > 0) {
+    stageBubbleTimer = window.setTimeout(() => {
+      stageBubbleTimer = undefined;
+      stageBubble.dataset.show = "0";
+    }, bubble.autoHideMs);
+  }
+}
+
 function renderStage(status: DebugStatus): void {
+  renderStageBubble(status.bubble);
   const character = status.character;
   if (!character) {
     stageVideo.pause();

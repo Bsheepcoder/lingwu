@@ -26,6 +26,7 @@ export type PetCommand =
       /** 由 AutoDirector 自动流转产生的动作覆盖。 */
       auto?: boolean;
     }
+  | { type: "set-bubble"; bubble: PetBubble | undefined }
   | { type: "set-playback"; playing: boolean }
   /** 悬停菜单的开关；窗口隐藏时主进程会强制收起。 */
   | { type: "set-ring"; open: boolean }
@@ -332,6 +333,29 @@ export interface AgentStatus {
   sessions: AgentSessionSummary[];
 }
 
+/** Agent 焦点会话的展示上下文（给桌宠气泡与诊断用）。 */
+export interface AgentFocusView {
+  adapterId: string;
+  adapterName?: string;
+  session: string;
+  label?: string;
+  cwd?: string;
+  evidence?: string;
+  confidence: AgentConfidence;
+  state: UnifiedState;
+}
+
+/** 桌宠会话气泡。persistent=true 时不自动隐藏，等待状态变化/清空。 */
+export interface PetBubble {
+  id: string;
+  state: UnifiedState;
+  title: string;
+  detail?: string;
+  tone: "default" | "accent" | "warning" | "danger";
+  persistent?: boolean;
+  autoHideMs?: number;
+}
+
 /** open-vetta 桥接插件（lingwu-plugin-vetta）的状态。 */
 export interface OpenVettaPluginStatus {
   repo: string;
@@ -613,6 +637,8 @@ export interface HostStatus {
   log: { at: number; from: string; to: UnifiedState; reason: string }[];
   /** 无 Agent 自动流转状态（诊断用）。 */
   auto?: AutoStatus;
+  /** 当前桌宠会话气泡（诊断用）。 */
+  bubble?: PetBubble;
 }
 
 /** 无 Agent 自动流转的诊断块。 */

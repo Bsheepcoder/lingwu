@@ -34,7 +34,7 @@ import { readZipSafely } from "./zip-safe";
 import type { ApplyResult, UpdateChanges, UpdateState } from "../shared/ipc";
 
 /** 编译进主进程的版本。热更新后实际生效的版本可能比它新。 */
-export const APP_VERSION = "0.3.0";
+export const APP_VERSION = "0.3.1";
 
 /** 包内必须齐全的文件。缺一个就整包拒绝——不做"部分应用"。 */
 const REQUIRED = [

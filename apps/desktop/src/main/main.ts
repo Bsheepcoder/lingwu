@@ -58,6 +58,7 @@ import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
 import { PluginVettaService } from "./agents/plugin-vetta";
 import { loadSkillResource, skillWithCharacterContext } from "./character-skill";
+import { buildAgentBubble } from "../shared/bubble";
 import { createCharacterScaffold, createRepoFromCharacter, validateScaffoldInput } from "./character-scaffold";
 import { autoUpdater } from "electron-updater";
 import { AppUpdateService, type UpdaterLike } from "./app-update";
@@ -154,6 +155,26 @@ function boot(): void {
     devDistRoot: distRoot,
   });
 
+  let lastAgentNoticeKey: string | undefined;
+  const notifyAgentBubble = (bubble: ReturnType<typeof buildAgentBubble>): void => {
+    if (!bubble) {
+      lastAgentNoticeKey = undefined;
+      return;
+    }
+    if (bubble.state !== "waiting" && bubble.state !== "error") {
+      lastAgentNoticeKey = undefined;
+      return;
+    }
+    const key = `${bubble.state}:${bubble.detail ?? ""}`;
+    if (key === lastAgentNoticeKey) return;
+    lastAgentNoticeKey = key;
+    if (!Notification.isSupported()) return;
+    new Notification({
+      title: bubble.state === "waiting" ? "灵坞 · 需要你确认" : "灵坞 · Agent 出错了",
+      body: bubble.detail ?? bubble.title,
+    }).show();
+  };
+
   const host = new StateHost(
     (state, group, actionFile, actionId, auto) => {
       pet?.send({ type: "set-state", state, group, actionFile, actionId, ...(auto ? { auto: true } : {}) });
@@ -162,6 +183,10 @@ function boot(): void {
     {
       onStatus: () => panel?.pushStatus(),
       onCharacter: (character) => pet?.send({ type: "set-character", character }),
+      onBubble: (bubble) => {
+        pet?.send({ type: "set-bubble", bubble });
+        notifyAgentBubble(bubble);
+      },
     },
     // 面板驱动时关掉心跳衰减：否则演示中途会自动跳回 idle
     {
@@ -511,6 +536,7 @@ function boot(): void {
       actionFile: s.actionFile,
       actionId: s.actionId,
     });
+    p.send({ type: "set-bubble", bubble: s.bubble });
   };
 
   /** 载入一份渲染层到两个窗口，并等哨兵报告“页面真的跑起来了”。 */

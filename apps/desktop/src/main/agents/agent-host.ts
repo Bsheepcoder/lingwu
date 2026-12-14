@@ -17,14 +17,14 @@ import {
   type UnifiedState,
 } from "@desktop-pet/core";
 
-import type { AgentSettings, AgentStatus } from "../../shared/ipc";
+import type { AgentFocusView, AgentSettings, AgentStatus } from "../../shared/ipc";
 import type { AgentFacts } from "../../shared/perception";
 import { SessionStore, type SessionRecord } from "./session-store";
 import type { AdapterContext, AgentAdapter } from "./types";
 
 /** 编排层只依赖 StateHost 的这两个能力，便于单测用假对象。 */
 export interface AgentSink {
-  apply(state: UnifiedState, source?: string): void;
+  apply(state: UnifiedState, source?: string, focus?: AgentFocusView): void;
   setAgentActive(active: boolean): void;
   /** 焦点丢失/停用/总闸关闭时强制复位到 idle（waiting 不衰减，不重置会卡住）。 */
   resetAgent?(): void;
@@ -270,8 +270,22 @@ export class AgentHost {
     this.focusKey = rec.key;
     if (!refreshHeartbeat && !changed) return;
     this.opts.sink.setAgentActive(true);
-    this.opts.sink.apply(rec.state, `agent:${rec.adapterId}`);
+    this.opts.sink.apply(rec.state, `agent:${rec.adapterId}`, this.focusView(rec));
     this.opts.onChange?.();
+  }
+
+  private focusView(rec: SessionRecord): AgentFocusView {
+    const adapterName = this.runtimes.get(rec.adapterId)?.adapter.displayName;
+    return {
+      adapterId: rec.adapterId,
+      ...(adapterName ? { adapterName } : {}),
+      session: rec.key,
+      ...(rec.label ? { label: rec.label } : {}),
+      ...(rec.cwd ? { cwd: rec.cwd } : {}),
+      ...(rec.evidence ? { evidence: rec.evidence } : {}),
+      confidence: rec.confidence,
+      state: rec.state,
+    };
   }
 
   status(): AgentStatus {

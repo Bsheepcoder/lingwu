@@ -22,7 +22,17 @@ import {
   type UnifiedState,
 } from "@desktop-pet/core";
 
-import type { AutoStatus, CharacterRef, CharacterView, HostStatus, PanelSettings, UpdateState } from "../shared/ipc";
+import type {
+  AgentFocusView,
+  AutoStatus,
+  CharacterRef,
+  CharacterView,
+  HostStatus,
+  PanelSettings,
+  PetBubble,
+  UpdateState,
+} from "../shared/ipc";
+import { buildAgentBubble } from "../shared/bubble";
 import { AutoDirector, type AutoAction, type AutoSceneGroup } from "./auto-director";
 import type { ImportedCharacter } from "./character-store";
 
@@ -34,6 +44,8 @@ export interface StateHostEvents {
   onStatus: () => void;
   /** 角色被换掉时通知外壳（它需要把新的动作表推给渲染层）。 */
   onCharacter: (character: CharacterView | undefined) => void;
+  /** 桌宠会话气泡变化（undefined = 隐藏）。 */
+  onBubble?: (bubble: PetBubble | undefined) => void;
 }
 
 interface SelectionContext {
@@ -61,6 +73,8 @@ export class StateHost {
   private autoLocked = false;
   private selectionCache: { view: CharacterView; ctx: SelectionContext } | undefined;
   private lastEmittedState: UnifiedState | undefined;
+  private agentFocus: AgentFocusView | undefined;
+  private lastBubble: PetBubble | undefined;
 
   constructor(
     private readonly emit: (
@@ -147,6 +161,8 @@ export class StateHost {
     const t = this.machine.reset("idle", now);
     if (t) this.record(t, "agent");
     this.autoOverrideId = undefined;
+    this.agentFocus = undefined;
+    this.pushBubble("idle");
     this.autoDirector.notifyState("idle", now);
     this.recompute(true);
   }
@@ -204,7 +220,7 @@ export class StateHost {
   /**
    * 唯一的状态入口。`source` 只用于诊断显示，不参与裁决。
    */
-  apply(state: unknown, source = "panel"): void {
+  apply(state: unknown, source = "panel", focus?: AgentFocusView): void {
     if (!isUnifiedState(state)) {
       this.log.unshift({
         at: Date.now(),
@@ -220,6 +236,7 @@ export class StateHost {
     const now = Date.now();
     const before = this.machine.snapshot().state;
     const t = this.machine.apply(state, now);
+    this.agentFocus = source.startsWith("agent:") ? focus : undefined;
     if (t) {
       this.record(t, source);
       this.autoOverrideId = undefined;
@@ -238,6 +255,16 @@ export class StateHost {
       this.trimLog();
       this.events.onStatus();
     }
+    this.pushBubble(this.machine.snapshot().state);
+  }
+
+  /** 计算并下发桌宠气泡；同一内容不重复发。 */
+  private pushBubble(state: UnifiedState): void {
+    const bubble = buildAgentBubble(state, this.agentFocus);
+    if (!bubble && !this.lastBubble) return;
+    if (bubble && this.lastBubble && bubble.id === this.lastBubble.id) return;
+    this.lastBubble = bubble;
+    this.events.onBubble?.(bubble);
   }
 
   /** 随机灌一批，用于验证"高频事件不会把画面刷成幻灯片"。 */
@@ -263,6 +290,7 @@ export class StateHost {
       update: this.readUpdate(),
       log: this.log,
       auto: this.autoStatus(),
+      ...(this.lastBubble ? { bubble: this.lastBubble } : {}),
     };
   }
 
@@ -277,6 +305,7 @@ export class StateHost {
       for (const t of transitions) this.record(t, "tick");
       this.autoOverrideId = undefined;
       this.autoDirector.notifyState(this.machine.snapshot().state, now);
+      this.pushBubble(this.machine.snapshot().state);
       this.recompute();
       return;
     }

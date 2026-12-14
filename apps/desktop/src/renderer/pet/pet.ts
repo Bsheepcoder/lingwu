@@ -12,6 +12,7 @@
 import type {
   ActionView,
   CharacterView,
+  PetBubble,
   PetCommand,
   PetBridge,
   PlacementCommand,
@@ -30,6 +31,10 @@ const videos: [HTMLVideoElement, HTMLVideoElement] = [
 const ring = document.getElementById("pet-ring") as HTMLDivElement;
 const ringButtons = [...ring.querySelectorAll<HTMLButtonElement>(".ring-btn")];
 const tip = document.getElementById("ring-tip") as HTMLDivElement;
+const bubbleEl = document.getElementById("pet-bubble") as HTMLDivElement;
+const bubbleTitle = document.getElementById("pet-bubble-title") as HTMLDivElement;
+const bubbleDetail = document.getElementById("pet-bubble-detail") as HTMLDivElement;
+let bubbleTimer: number | undefined;
 
 /** 明暗跟随面板设置；`auto` 时按系统偏好解析。 */
 const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
@@ -100,6 +105,7 @@ async function boot(): Promise<void> {
 /** 接管一个角色：清空在播内容，重新从 idle 开始。 */
 function adoptCharacter(character: CharacterView): void {
   closeRing();
+  showBubble(undefined);
   actions = character.actions;
   pendingAction = undefined;
   switchHoldUntil = 0;
@@ -183,8 +189,36 @@ function handle(cmd: PetCommand): void {
     }
     return;
   }
+  if (cmd.type === "set-bubble") {
+    showBubble(cmd.bubble);
+    return;
+  }
   if (cmd.type === "set-debug-frame") {
     document.body.style.outline = cmd.enabled ? "1px solid #0f0" : "";
+  }
+}
+
+/** 桌宠会话气泡：主进程决定内容与停留时长，渲染层只负责显示/隐藏。 */
+function showBubble(bubble: PetBubble | undefined): void {
+  if (bubbleTimer !== undefined) {
+    window.clearTimeout(bubbleTimer);
+    bubbleTimer = undefined;
+  }
+  if (!bubble) {
+    bubbleEl.dataset.show = "0";
+    return;
+  }
+  bubbleTitle.textContent = bubble.title;
+  bubbleDetail.textContent = bubble.detail ?? "";
+  bubbleDetail.hidden = !bubble.detail;
+  bubbleEl.dataset.tone = bubble.tone;
+  bubbleEl.dataset.state = bubble.state;
+  bubbleEl.dataset.show = "1";
+  if (!bubble.persistent && bubble.autoHideMs && bubble.autoHideMs > 0) {
+    bubbleTimer = window.setTimeout(() => {
+      bubbleTimer = undefined;
+      bubbleEl.dataset.show = "0";
+    }, bubble.autoHideMs);
   }
 }
 
@@ -431,6 +465,7 @@ function openRing(): void {
   hideTip();
   layoutRing(v);
   ringOpen = true;
+  document.body.classList.add("ring-open");
   ring.dataset.open = "1";
   ring.setAttribute("aria-hidden", "false");
   reportGeometry(v);
@@ -445,6 +480,7 @@ function closeRing(): void {
   if (!ringOpen) return;
 
   ringOpen = false;
+  document.body.classList.remove("ring-open");
   ring.dataset.open = "0";
   ring.setAttribute("aria-hidden", "true");
   const v = current();

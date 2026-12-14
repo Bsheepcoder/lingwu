@@ -203,6 +203,14 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
       stageStartedAt: undefined,
       stuck: false,
     },
+    bubble: {
+      id: "preview:working",
+      state: "working",
+      title: "正在干活",
+      detail: "niop-atsp-doc · 工具 x1",
+      tone: "accent",
+      autoHideMs: 3500,
+    },
     log: [
       { at: Date.now() - 4200, from: "offline", to: "idle", reason: "preview" },
       { at: Date.now() - 1800, from: "idle", to: "thinking", reason: "preview" },
