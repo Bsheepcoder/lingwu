@@ -1,0 +1,201 @@
+{
+  "name": "@desktop-pet/desktop",
+  "version": "0.1.2",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "灵坞 · 桌面宠物",
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/build-renderer.mjs",
+    "dev": "npm run build && electron .",
+    "preview": "npm run build && node scripts/serve-preview.mjs",
+    "start": "electron .",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:renderer": "tsc -p tsconfig.renderer.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "smoke": "npm run build && node scripts/smoke.mjs",
+    "smoke:update": "npm run build && node scripts/smoke-update.mjs",
+    "verify:update:ui": "npm run build && node scripts/verify-update-ui.mjs",
+    "audit:ui": "npm run build && node scripts/audit-ui.mjs",
+    "update:pack": "npm run build && node scripts/build-update.mjs",
+    "dist:win": "npm run build && npm run icon && electron-builder --win --x64",
+    "dist:mac": "npm run build && npm run icon && electron-builder --mac --arm64 --x64",
+    "pack:validate": "npm run build && node scripts/pack-validate.mjs",
+    "icon": "node scripts/build-icon.mjs"
+  },
+  "dependencies": {
+    "@desktop-pet/core": "0.1.0",
+    "electron-updater": "^6.8.11",
+    "fflate": "^0.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "electron": "34.5.8",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.0"
+  },
+  "build": {
+    "appId": "com.homeport.desktop",
+    "productName": "Lingwu",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "src/renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/characters",
+        "to": "characters"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icons/icon.png"
+      },
+      {
+        "from": "build/tray.png",
+        "to": "icons/tray.png"
+      },
+      {
+        "from": "build/trayTemplate.png",
+        "to": "icons/trayTemplate.png"
+      },
+      {
+        "from": "build/trayTemplate@2x.png",
+        "to": "icons/trayTemplate@2x.png"
+      }
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "petpkg"
+        ],
+        "name": "Lingwu Character Package",
+        "description": "灵坞角色包",
+        "role": "Viewer"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "executableName": "Lingwu",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.utilities",
+      "identity": null,
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "extendInfo": {
+        "LSUIElement": true,
+        "LSMinimumSystemVersion": "13.0",
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "Lingwu Character Package",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Owner",
+            "LSItemContentTypes": [
+              "com.desktop-pet.petpkg"
+            ],
+            "CFBundleTypeExtensions": [
+              "petpkg"
+            ]
+          },
+          {
+            "CFBundleTypeName": "ZIP Archive",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.zip-archive"
+            ],
+            "CFBundleTypeExtensions": [
+              "zip"
+            ]
+          }
+        ],
+        "UTExportedTypeDeclarations": [
+          {
+            "UTTypeIdentifier": "com.desktop-pet.petpkg",
+            "UTTypeDescription": "Lingwu Character Package",
+            "UTTypeConformsTo": [
+              "public.data",
+              "public.archive"
+            ],
+            "UTTypeTagSpecification": {
+              "public.filename-extension": [
+                "petpkg"
+              ],
+              "public.mime-type": "application/x-homeport-petpkg"
+            }
+          }
+        ]
+      }
+    },
+    "extraFiles": [
+      {
+        "from": "../../LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "../../LICENSE-ASSETS.md",
+        "to": "LICENSE-ASSETS.md"
+      },
+      {
+        "from": "resources/characters/dafiyu/LICENSE-ZH.txt",
+        "to": "LICENSES/dafiyu-ZH.txt"
+      },
+      {
+        "from": "resources/characters/dafiyu/LICENSE-EN.txt",
+        "to": "LICENSES/dafiyu-EN.txt"
+      }
+    ],
+    "artifactName": "Lingwu-${version}-${os}-${arch}.${ext}",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Bsheepcoder",
+        "repo": "lingwu"
+      }
+    ],
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "shortcutName": "灵坞",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "electronDist": "../../node_modules/electron/dist",
+    "electronVersion": "34.5.8",
+    "npmRebuild": false
+  },
+  "author": {
+    "name": "Lingwu Contributors"
+  }
+}

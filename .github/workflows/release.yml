@@ -1,0 +1,139 @@
+name: Release
+
+# 双平台分别打包，产物挂到同一个 Release 上。
+#
+# 为什么不在 Mac 上交叉打 Windows 包：electron-builder 需要 wine 才能改写 exe 元数据，
+# 而它自带的 wine 4.0.1 只有 x86 版本，在 Apple Silicon 上直接 "bad CPU type"。
+# 与其折腾 Rosetta，不如让 windows-latest 打 Windows 包——那也是用户实际会跑的机器。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  # 需要 actions:write 才能让同组的旧运行被自动取消
+  actions: write
+
+# 同一个 tag 只留最新一次运行：重打 tag 时，卡在排队里的旧运行会被取消，
+# 否则旧的 queued 运行会一直占着 macOS runner，新的永远等不到。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            script: dist:win
+          - name: macos
+            os: macos-latest
+            script: dist:mac
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: 版本必须与 tag 一致
+        shell: bash
+        run: |
+          PKG=$(node -p "require('./apps/desktop/package.json').version")
+          TAG="${GITHUB_REF_NAME#v}"
+          echo "package.json=$PKG  tag=$TAG"
+          # 手动触发时没有 tag，跳过比对
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$PKG" != "$TAG" ]; then
+            echo "::error::apps/desktop/package.json 的版本 ($PKG) 与 tag ($TAG) 不一致，先改版本再打 tag"
+            exit 1
+          fi
+
+      - name: 单测（打包前最后一道闸）
+        run: npm test
+
+      - name: 打包
+        shell: bash
+        run: npm run ${{ matrix.script }} -- --publish never
+
+      - name: 产物清单
+        shell: bash
+        run: ls -lh apps/desktop/release/ || true
+
+      # 路径必须带上 apps/desktop：electron-builder 的 directories.output 是相对
+      # app 目录解析的，产物落在 apps/desktop/release，而不是仓库根的 release/。
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            # 只发 latest*.yml（更新清单）。release 目录里还有 builder-debug.yml，
+            # 那是构建调试信息，写 *.yml 会把它一起挂到 Release 上。
+            apps/desktop/release/latest*.yml
+            apps/desktop/release/*.blockmap
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 整理产物
+        shell: bash
+        run: |
+          ls -lh artifacts
+          # blockmap 是增量更新用的，体积小，一起发
+          echo "文件数：$(ls artifacts | wc -l)"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          body: |
+            ## 下载
+
+            | 平台 | 文件 |
+            |---|---|
+            | Windows 64 位 | `Lingwu-*-win-x64.exe` |
+            | macOS Apple Silicon | `Lingwu-*-mac-arm64.dmg` |
+            | macOS Intel | `Lingwu-*-mac-x64.dmg` |
+
+            ## 关于 macOS 签名
+
+            当前版本**未签名、未公证**（没有 Apple Developer ID）。首次打开会被 Gatekeeper 拦下，
+            提示"无法验证开发者"或"已损坏"。这不是文件坏了，是签名缺失。
+
+            放行方式（任意一种）：
+
+            ```bash
+            # 1) 移除隔离属性（推荐，一次就好）
+            xattr -dr com.apple.quarantine /Applications/Lingwu.app
+
+            # 2) 右键点图标 → 打开 → 再点"打开"
+            ```
+
+            ## 更新方式
+
+            - 应用本体：安装一次后，Windows 会在启动时自动检查新版本（设置 → 更新里可手动检查或关闭），
+              由你确认后下载并重启安装；macOS 未签名时请在设置里“打开发布页”手动下载。
+            - 渲染层与角色包：仍可走应用内的本地通道（面板 → 设置 → 更新目录）。

@@ -1,0 +1,14 @@
+# 归一化换行：仓库内一律 LF，检出时 Windows 上也保持 LF。
+# 原因：本项目 Windows + macOS 双端，且 .ts/.mjs 里没有需要 CRLF 的文件；
+# 让 git 自动转换会在 mac 上产生"改了但没变"的假 diff。
+* text=auto eol=lf
+
+# 二进制素材不要动
+*.png binary
+*.jpg binary
+*.webm binary
+*.mp4 binary
+*.zip binary
+*.petpkg binary
+*.icns binary
+*.ico binary

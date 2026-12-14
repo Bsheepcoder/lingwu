@@ -1,0 +1,51 @@
+Dafiyu Character Asset License
+大肥鱼 · 角色素材授权说明
+
+Applies to: every asset in this directory (states.json, three-view.png,
+portrait.png, and all .webm / .png files under the state folders).
+It does NOT apply to the source code of this repository — code is licensed
+under Apache-2.0, see the LICENSE file at the repository root.
+
+────────────────────────────────────────
+1. LICENSE
+
+These assets are licensed under the
+Creative Commons Attribution-NonCommercial 4.0 International License
+(CC BY-NC 4.0).
+Full text: https://creativecommons.org/licenses/by-nc/4.0/legalcode
+
+You are free to:
+  1. copy, redistribute and publicly communicate the assets;
+  2. adapt and build upon them (under the same license).
+
+Under the following terms:
+  1. Attribution — credit "Dafiyu © 2026 Lingwu Contributors" and link this license;
+  2. NonCommercial — you may not use the assets for commercial purposes.
+     This includes, without limitation: selling, renting or sublicensing the
+     assets; use in paid products, paid subscriptions, advertising, brand
+     promotion, crowdfunding, digital collectibles; or distributing this
+     software or a derivative as a paid product.
+  3. No additional restrictions — do not remove or alter the attribution and
+     license notice, and do not imply the original author endorses your use.
+
+2. USE INSIDE THIS SOFTWARE
+
+1. Bundling these assets as the built-in character of Lingwu, and
+   redistributing them with the software, requires no further permission;
+2. If you adapt the assets, keep the attribution in the version you actually
+   ship, and indicate that changes were made;
+3. Commercial licensing requires separate written permission from the rights
+   holder.
+
+3. NOTE ON AI-GENERATED ASSETS
+
+These assets were produced by the rights holder with generative tools.
+Copyright protection for AI-generated output differs across jurisdictions
+(in some countries such output may not qualify as a protected work). This
+notice therefore states the rights holder's licensing intent, effective to
+the extent permitted by applicable law; unlicensed commercial use may still
+constitute unfair competition or another infringement.
+
+────────────────────────────────────────
+To the extent permitted by applicable law, the user bears all consequences
+of any use that does not follow this notice.

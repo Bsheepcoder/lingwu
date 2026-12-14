@@ -1,0 +1,381 @@
+/**
+ * 面板入口。
+ *
+ * 六块内容 + 空态都由 `views.ts` 里的组件构建；这里只负责：
+ *  1. 选真实 IPC 桥或浏览器预览桥；
+ *  2. 切视图、更新左栏、更新横幅；
+ *  3. 提供 toast / 导入 / 更新这三个跨视图动作。
+ */
+
+import type { ActionView, DebugStatus, PanelView, ThemePref } from "../../shared/ipc";
+import { getDebugBridge } from "./preview";
+import {
+  createEmptyView,
+  createLibraryView,
+  createPanelView,
+  createPluginsView,
+  createScenesView,
+  createSettingsView,
+  createTreeView,
+  type ViewContext,
+  type ViewInstance,
+} from "./views";
+
+const { bridge, preview } = getDebugBridge();
+
+const stageImage = must<HTMLImageElement>("portrait");
+const stageVideo = must<HTMLVideoElement>("stage-video");
+const stageEmpty = must("stage-empty");
+const stageName = must("stage-name");
+const stageMeta = must("stage-meta");
+const previewChip = must("preview-chip");
+const previewToggle = must<HTMLButtonElement>("preview-toggle");
+const previewToggleLabel = must("preview-toggle-label");
+const appShellEl = document.querySelector<HTMLElement>(".app-shell");
+if (!appShellEl) throw new Error("缺元素 .app-shell");
+const appShell = appShellEl;
+const viewRoot = must("view-root");
+const toastEl = must("toast");
+const updateBar = must("update-bar");
+const updateText = must("update-text");
+const updateNotes = must("update-notes");
+
+let latest: DebugStatus | undefined;
+let shown: PanelView | "empty" | undefined;
+let toastTimer: number | undefined;
+let previousUpdatePhase: DebugStatus["update"]["phase"] | undefined;
+let suppressUpdateToast = false;
+/** 哪一段视频加载失败过；失败时退回静态母图，不让舞台空掉。 */
+let videoFailedFor: string | undefined;
+
+const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
+
+function effectiveTheme(pref: ThemePref): "light" | "dark" {
+  if (pref === "light" || pref === "dark") return pref;
+  return lightQuery.matches ? "light" : "dark";
+}
+
+function applyTheme(pref: ThemePref): void {
+  document.documentElement.classList.toggle("light", effectiveTheme(pref) === "light");
+}
+
+lightQuery.addEventListener("change", () => {
+  if (latest?.settings.theme === "auto") applyTheme("auto");
+});
+
+function must<T extends HTMLElement = HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`缺元素 #${id}`);
+  return el as T;
+}
+
+function toast(text: string, kind: "ok" | "error" = "ok"): void {
+  toastEl.textContent = text;
+  toastEl.dataset.kind = kind;
+  toastEl.hidden = false;
+  toastEl.dataset.on = "0";
+  requestAnimationFrame(() => {
+    toastEl.dataset.on = "1";
+  });
+  if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(
+    () => {
+      toastEl.dataset.on = "0";
+      toastEl.hidden = true;
+    },
+    kind === "error" ? 8000 : 4000,
+  );
+}
+
+async function importPack(): Promise<void> {
+  const result = await bridge.importPack();
+  if (result.ok) {
+    toast(result.warnings[0] ? `${result.message} · ${result.warnings[0]}` : result.message);
+  } else if (!/已取消/.test(result.message)) {
+    toast(result.message, "error");
+  }
+  render(await bridge.getStatus());
+}
+
+async function runUpdate(): Promise<void> {
+  const button = document.getElementById("s-update-action") as HTMLButtonElement | null;
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  suppressUpdateToast = true;
+  try {
+    const checked = await bridge.checkUpdate();
+    const phase = checked.update.phase;
+    if (phase === "available" || phase === "needs-restart" || phase === "error") {
+      const result = await bridge.applyUpdate();
+      if (result.restarted) return;
+      toast(result.message, result.ok ? "ok" : "error");
+      render(await bridge.getStatus());
+    } else {
+      bridge.openUpdateFolder();
+      render(checked);
+    }
+  } finally {
+    suppressUpdateToast = false;
+  }
+  button.disabled = false;
+}
+
+/**
+ * 回到上一版。
+ *
+ * 主进程会自己重启，所以这里不可能拿到“成功”之后的渲染时机；
+ * 只在失败时给一句回执。
+ */
+async function rollbackUpdate(): Promise<void> {
+  const result = await bridge.rollbackUpdate();
+  if (result.restarted) return;
+  if (!result.ok) toast(result.message, "error");
+  render(await bridge.getStatus());
+}
+
+/**
+ * 更新中每秒重渲染一次。
+ *
+ * 主进程只在阶段变化时推送，而界面上要显示“已用时 N 秒”——没有这个定时器，
+ * 秒数会永远停在阶段切换那一刻，反而更像卡死了。
+ */
+let applyingTicker: number | undefined;
+function syncApplyingTicker(running: boolean): void {
+  if (running && applyingTicker === undefined) {
+    applyingTicker = window.setInterval(() => {
+      if (latest) views.settings.update(latest);
+    }, 1000);
+  } else if (!running && applyingTicker !== undefined) {
+    window.clearInterval(applyingTicker);
+    applyingTicker = undefined;
+  }
+}
+
+const ctx: ViewContext = {
+  bridge,
+  toast,
+  go: (view) => {
+    void bridge.navigate(view);
+  },
+  importPack,
+  runUpdate,
+  rollbackUpdate,
+};
+
+const views: Record<PanelView, ViewInstance> = {
+  panel: createPanelView(ctx),
+  library: createLibraryView(ctx),
+  tree: createTreeView(ctx),
+  plugins: createPluginsView(ctx),
+  scenes: createScenesView(ctx),
+  settings: createSettingsView(ctx),
+};
+const emptyView = createEmptyView(ctx);
+
+for (const view of Object.values(views)) viewRoot.append(view.el);
+viewRoot.append(emptyView.el);
+
+function targetFor(status: DebugStatus): ViewInstance | undefined {
+  if (status.view === "panel" && !status.character) return emptyView;
+  return views[status.view];
+}
+
+function show(next: PanelView | "empty"): void {
+  shown = next;
+  document.body.dataset.view = next;
+  for (const [name, view] of Object.entries(views)) view.el.hidden = name !== next;
+  emptyView.el.hidden = next !== "empty";
+}
+
+function actionFor(character: NonNullable<DebugStatus["character"]>): ActionView | undefined {
+  if (character.actionId) {
+    const hit = character.actions.find((a) => a.id === character.actionId);
+    if (hit) return hit;
+  }
+  if (character.actionFile) {
+    const hit = character.actions.find((a) => a.name === character.actionFile);
+    if (hit) return hit;
+  }
+  return character.actions.find((a) => a.group === "idle") ?? character.actions[0];
+}
+
+function renderStage(status: DebugStatus): void {
+  const character = status.character;
+  if (!character) {
+    stageVideo.pause();
+    stageVideo.hidden = true;
+    stageImage.hidden = true;
+    stageEmpty.hidden = false;
+    stageName.textContent = "没有角色";
+    stageMeta.textContent = "等待一个角色包";
+    return;
+  }
+
+  stageEmpty.hidden = true;
+  stageName.textContent = character.name;
+  stageImage.alt = character.name;
+  stageMeta.textContent = status.settings.showPet ? "桌面常驻 · 右下角" : "桌面已隐藏 · 只在面板里";
+
+  const action = actionFor(character);
+  const videoUrl = action?.url ?? "";
+  const canPlay = videoUrl.length > 0 && videoFailedFor !== videoUrl;
+
+  if (canPlay) {
+    if (stageVideo.getAttribute("src") !== videoUrl) {
+      // 先换 poster 再换 src：新视频首帧到达前不会闪一块黑。
+      stageVideo.poster = character.portrait ?? "";
+      stageVideo.src = videoUrl;
+      stageVideo.loop = action?.loop ?? true;
+    }
+    stageVideo.hidden = false;
+    stageImage.hidden = true;
+    if (stageVideo.paused) void stageVideo.play().catch(() => undefined);
+    return;
+  }
+
+  stageVideo.pause();
+  stageVideo.hidden = true;
+  stageImage.hidden = false;
+  if (character.portrait) {
+    if (stageImage.getAttribute("src") !== character.portrait) stageImage.src = character.portrait;
+  } else {
+    stageImage.removeAttribute("src");
+  }
+}
+
+function renderUpdate(status: DebugStatus): void {
+  const update = status.update;
+  const action = document.getElementById("s-update-action") as HTMLButtonElement | null;
+  const label = document.getElementById("s-update-action-label");
+  const dot = document.getElementById("s-update-dot");
+
+  if (action && label && dot) {
+    action.dataset.phase = update.phase;
+    action.disabled = update.phase === "applying" || update.phase === "applied";
+    label.textContent = {
+      idle: "打开目录",
+      available: "立即更新",
+      applying: "更新中",
+      applied: "已生效",
+      "needs-restart": "重启",
+      "needs-install": "打开目录",
+      error: "重试",
+    }[update.phase];
+    dot.hidden = update.phase !== "available";
+  }
+
+  updateBar.dataset.phase = update.phase;
+  updateBar.hidden = update.phase === "idle" || update.phase === "applied";
+  updateNotes.hidden = true;
+
+  if (update.phase === "idle") {
+    previousUpdatePhase = update.phase;
+    return;
+  }
+
+  switch (update.phase) {
+    case "available":
+      updateText.textContent = `发现 ${update.version}（当前 ${update.current}）· 到「设置 → 软件更新」安装`;
+      updateNotes.textContent = "";
+      for (const line of update.notes) {
+        updateNotes.append(Object.assign(document.createElement("p"), { textContent: line }));
+      }
+      updateNotes.hidden = update.notes.length === 0;
+      break;
+    case "applying":
+      updateText.textContent = "正在更新…";
+      break;
+    case "applied":
+      updateText.textContent = `已更新到 ${update.current}，无需重启`;
+      break;
+    case "needs-restart":
+      updateText.textContent = `${update.version} 需要重启一次`;
+      break;
+    case "needs-install":
+      updateText.textContent = "这个包改动了主程序，请换安装包";
+      break;
+    case "error":
+      updateText.textContent = update.error ? `更新失败：${update.error}` : "更新失败";
+      break;
+  }
+
+  if (update.phase === "available" && previousUpdatePhase !== "available" && !suppressUpdateToast) {
+    toast(`发现 ${update.version}，可在「设置 → 软件更新」安装`);
+  }
+  previousUpdatePhase = update.phase;
+}
+
+function render(status: DebugStatus): void {
+  latest = status;
+  applyTheme(status.settings.theme);
+  renderStage(status);
+  // 放在 renderStage 之后：收起时要压住刚被 renderStage 重新播放的视频
+  applyPreviewCollapsed(status.settings.previewCollapsed === true);
+  renderUpdate(status);
+  // 更新中要让“已用时”每秒跳动，否则秒数停在阶段切换那一刻，看着像卡死
+  syncApplyingTicker(status.update.phase === "applying");
+
+
+  const target = targetFor(status);
+  if (!target) return;
+  const key = target === emptyView ? "empty" : status.view;
+  if (shown !== key) show(key);
+  target.update(status);
+  (window as unknown as { __PANEL_BOOTED__: boolean }).__PANEL_BOOTED__ = true;
+}
+
+/** 收起/展开左侧角色预览；视频只在展开时播放，收起后不白耗解码。 */
+function applyPreviewCollapsed(collapsed: boolean): void {
+  appShell.classList.toggle("preview-collapsed", collapsed);
+  previewToggle.setAttribute("aria-pressed", String(collapsed));
+  const label = collapsed ? "展开角色预览" : "收起角色预览";
+  previewToggle.setAttribute("aria-label", label);
+  previewToggle.title = label;
+  previewToggleLabel.textContent = collapsed ? "展开预览" : "收起预览";
+  if (collapsed) {
+    stageVideo.pause();
+  } else if (!stageVideo.hidden && stageVideo.getAttribute("src")) {
+    void stageVideo.play().catch(() => undefined);
+  }
+}
+
+function wire(): void {
+  must<HTMLButtonElement>("win-minimize").addEventListener("click", () => bridge.minimizePanel());
+  must<HTMLButtonElement>("win-close").addEventListener("click", () => bridge.closePanel());
+  previewToggle.addEventListener("click", () => {
+    const next = !(latest?.settings.previewCollapsed ?? false);
+    if (latest) latest = { ...latest, settings: { ...latest.settings, previewCollapsed: next } };
+    applyPreviewCollapsed(next);
+    void bridge.setPreviewCollapsed(next);
+  });
+  previewChip.hidden = !preview;
+  if (preview) {
+    previewChip.textContent = "浏览器预览 · 交互为模拟";
+    document.documentElement.dataset.preview = "1";
+  }
+  stageVideo.addEventListener("error", () => {
+    const failed = stageVideo.getAttribute("src") ?? "";
+    if (!failed) return;
+    videoFailedFor = failed;
+    stageVideo.pause();
+    stageVideo.hidden = true;
+    const character = latest?.character;
+    if (character?.portrait && stageImage.getAttribute("src") !== character.portrait) {
+      stageImage.src = character.portrait;
+    }
+    stageImage.hidden = false;
+  });
+}
+
+async function boot(): Promise<void> {
+  wire();
+  bridge.onStatus((status) => render(status));
+  bridge.onToast((entry) => toast(entry.text, entry.kind));
+  render(await bridge.getStatus());
+}
+
+// UI 审计与预览脚本共用这两个钩子。
+(window as unknown as { __toast?: typeof toast }).__toast = toast;
+(window as unknown as { __PREVIEW__?: boolean }).__PREVIEW__ = preview;
+
+void boot();

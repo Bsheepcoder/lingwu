@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' file: data: pet-media:; font-src 'self' file:; media-src 'self' pet-media:;"
+		/>
+		<title>灵坞</title>
+		<link rel="stylesheet" href="tokens.css" />
+		<link rel="stylesheet" href="base.css" />
+		<link rel="stylesheet" href="chrome.css" />
+		<link rel="stylesheet" href="stage.css" />
+		<link rel="stylesheet" href="components.css" />
+		<link rel="stylesheet" href="views.css" />
+	</head>
+	<body>
+		<div class="app-shell">
+			<!-- 无系统标题栏：这条带子只负责拖拽与关闭。 -->
+			<header class="titlebar">
+				<div class="titlebar-brand">
+					<span class="brand-mark" aria-hidden="true">
+						<svg class="i i-12" viewBox="0 0 24 24"><use href="#i-paw" /></svg>
+					</span>
+					<span class="brand-name">灵坞</span>
+				</div>
+				<button
+					id="preview-toggle"
+					class="titlebar-toggle"
+					type="button"
+					aria-pressed="false"
+					aria-label="收起角色预览"
+					title="收起角色预览"
+				>
+					<svg class="i i-14" viewBox="0 0 24 24" aria-hidden="true">
+						<use href="#i-panel-left" />
+					</svg>
+					<span id="preview-toggle-label">收起预览</span>
+				</button>
+				<span id="preview-chip" class="preview-chip" hidden></span>
+				<div class="window-controls" role="group" aria-label="窗口控制">
+					<button
+						id="win-minimize"
+						class="win-btn"
+						type="button"
+						aria-label="最小化面板"
+						title="最小化"
+					>
+						<svg class="i i-14" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-minus" />
+						</svg>
+					</button>
+					<button
+						id="win-close"
+						class="win-btn win-btn-close"
+						type="button"
+						aria-label="关闭面板"
+						title="关闭"
+					>
+						<svg class="i i-14" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x" /></svg>
+					</button>
+				</div>
+			</header>
+
+			<!-- 图标 sprite：同文档引用，file:// 下也不会被 CSP 挡。 -->
+			<svg class="sprite" aria-hidden="true">
+				<defs>
+					<g id="i-paw">
+						<circle cx="11" cy="4" r="2" />
+						<circle cx="18" cy="8" r="2" />
+						<circle cx="20" cy="16" r="2" />
+						<path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" />
+					</g>
+					<g id="i-library">
+						<path d="m16 6 4 14" />
+						<path d="M12 6v14" />
+						<path d="M8 8v12" />
+						<path d="M4 4v16" />
+					</g>
+					<g id="i-puzzle">
+						<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z" />
+					</g>
+					<g id="i-sliders">
+						<line x1="21" y1="4" x2="14" y2="4" />
+						<line x1="10" y1="4" x2="3" y2="4" />
+						<line x1="21" y1="12" x2="12" y2="12" />
+						<line x1="8" y1="12" x2="3" y2="12" />
+						<line x1="21" y1="20" x2="16" y2="20" />
+						<line x1="12" y1="20" x2="3" y2="20" />
+						<line x1="14" y1="2" x2="14" y2="6" />
+						<line x1="8" y1="10" x2="8" y2="14" />
+						<line x1="16" y1="18" x2="16" y2="22" />
+					</g>
+					<g id="i-right"><path d="m9 18 6-6-6-6" /></g>
+					<g id="i-left"><path d="m15 18-6-6 6-6" /></g>
+					<g id="i-archive">
+						<rect x="2" y="3" width="20" height="5" rx="1" />
+						<path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+						<path d="M10 12h4" />
+					</g>
+					<g id="i-monitor">
+						<rect x="2" y="3" width="20" height="14" rx="2" />
+						<line x1="8" y1="21" x2="16" y2="21" />
+						<line x1="12" y1="17" x2="12" y2="21" />
+					</g>
+					<g id="i-sun">
+						<circle cx="12" cy="12" r="4" />
+						<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+					</g>
+					<g id="i-moon"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></g>
+					<g id="i-repeat">
+						<path d="m17 2 4 4-4 4" />
+						<path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+						<path d="m7 22-4-4 4-4" />
+						<path d="M21 13v1a4 4 0 0 1-4 4H3" />
+					</g>
+					<g id="i-scene">
+						<rect x="3" y="4" width="18" height="16" rx="2" />
+						<circle cx="9" cy="10" r="2" />
+						<path d="M3 17l5-4 4 3 4-5 5 6" />
+					</g>
+					<g id="i-plus"><path d="M5 12h14M12 5v14" /></g>
+					<g id="i-minus"><path d="M5 12h14" /></g>
+					<g id="i-x"><path d="M18 6 6 18M6 6l12 12" /></g>
+					<g id="i-download">
+						<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+						<polyline points="7 10 12 15 17 10" />
+						<line x1="12" y1="15" x2="12" y2="3" />
+					</g>
+					<g id="i-chevron-down"><path d="m6 9 6 6 6-6" /></g>
+					<g id="i-play"><path d="M8 5v14l11-7Z" /></g>
+					<g id="i-panel-left">
+						<rect x="3" y="4" width="18" height="16" rx="2" />
+						<line x1="9" y1="4" x2="9" y2="20" />
+					</g>
+				</defs>
+			</svg>
+
+			<aside class="stage" id="stage">
+				<div class="stage-art">
+					<div class="stage-light"></div>
+					<div class="stage-back"></div>
+					<div class="stage-floor"></div>
+					<div class="stage-vignette"></div>
+					<div class="stage-body">
+						<video
+							id="stage-video"
+							class="portrait stage-video"
+							muted
+							loop
+							playsinline
+							aria-hidden="true"
+							hidden
+						></video>
+						<img id="portrait" class="portrait" alt="" hidden />
+						<div id="stage-empty" class="stage-empty" hidden>
+							<svg class="i i-28" viewBox="0 0 24 24"><use href="#i-paw" /></svg>
+							<p class="stage-empty-title">还没有角色</p>
+							<p class="stage-empty-note">导入一个角色包，它会站到这里</p>
+						</div>
+					</div>
+				</div>
+				<footer class="stage-caption">
+					<span id="stage-name" class="stage-name">—</span>
+					<span id="stage-meta" class="stage-meta">等待一个角色</span>
+				</footer>
+			</aside>
+
+			<main class="workbench">
+				<div class="update-bar" id="update-bar" hidden>
+					<div class="update-line">
+						<svg class="i i-14 update-icon" viewBox="0 0 24 24">
+							<use href="#i-download" />
+						</svg>
+						<span class="update-text" id="update-text">有新版本</span>
+					</div>
+					<div class="update-notes" id="update-notes" hidden></div>
+				</div>
+				<div class="view-root" id="view-root"></div>
+			</main>
+
+			<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+		</div>
+
+		<script src="debug.js"></script>
+	</body>
+</html>

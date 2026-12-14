@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://homeport.dev/spec/homeport-pack-2.schema.json",
+  "title": "Homeport character pack v2",
+  "type": "object",
+  "required": ["format", "states"],
+  "properties": {
+    "format": { "const": "homeport-pack/2" },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "稳定唯一身份；没有 id 的包只能一次性导入，不能原地更新/同步"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+){0,3}(-[0-9A-Za-z.-]+)?$",
+      "description": "semver；远程更新按它比较"
+    },
+    "channel": { "type": "string", "maxLength": 32 },
+    "name": { "type": "string", "maxLength": 80 },
+    "description": { "type": "string", "maxLength": 500 },
+    "author": { "type": "string", "maxLength": 80 },
+    "license": { "type": "string", "maxLength": 80 },
+    "homepage": { "type": "string", "format": "uri" },
+    "minApp": { "type": "string" },
+    "update": {
+      "type": "object",
+      "properties": {
+        "url": { "type": "string", "format": "uri" }
+      },
+      "additionalProperties": false
+    },
+    "portrait": { "type": "string" },
+    "states": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "label_zh": { "type": "string", "maxLength": 40 },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["animation"],
+              "properties": {
+                "scene": { "type": "string", "maxLength": 80 },
+                "animation": { "type": "string" },
+                "pack_key": { "type": "string" },
+                "loop": { "type": "boolean" }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

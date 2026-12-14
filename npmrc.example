@@ -1,0 +1,12 @@
+# 中国大陆网络环境的可选镜像配置。
+#
+# 用法：
+#   cp npmrc.example .npmrc          # 需要镜像时
+#   rm .npmrc                        # 不需要时（默认走官方源）
+#
+# 仓库里不跟踪 .npmrc：它是本机环境选择，不该强加给贡献者。
+# 镜像同步可能有延迟，遇到"装出来的包版本不对"先删掉 .npmrc 复现一次。
+
+registry=https://registry.npmmirror.com/
+electron_mirror=https://npmmirror.com/mirrors/electron/
+electron_builder_binaries_mirror=https://npmmirror.com/mirrors/electron-builder-binaries/

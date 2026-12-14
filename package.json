@@ -1,0 +1,42 @@
+{
+  "name": "lingwu",
+  "version": "0.1.0",
+  "private": true,
+  "description": "灵坞（Lingwu）：把 AI Agent 的运行状态渲染成桌面角色",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Bsheepcoder/lingwu.git"
+  },
+  "homepage": "https://github.com/Bsheepcoder/lingwu",
+  "bugs": {
+    "url": "https://github.com/Bsheepcoder/lingwu/issues"
+  },
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "npm run build -w @desktop-pet/core && npm run dev -w @desktop-pet/desktop",
+    "preview": "npm run build -w @desktop-pet/core && npm run preview -w @desktop-pet/desktop --",
+    "build": "npm run build -w @desktop-pet/core && npm run build -w @desktop-pet/desktop",
+    "test": "npm run test -w @desktop-pet/core && npm run test -w @desktop-pet/desktop",
+    "typecheck": "npm run typecheck -w @desktop-pet/core && npm run typecheck -w @desktop-pet/desktop && npm run typecheck:renderer -w @desktop-pet/desktop",
+    "smoke": "npm run smoke -w @desktop-pet/desktop --",
+    "dist:win": "npm run dist:win -w @desktop-pet/desktop --",
+    "dist:mac": "npm run dist:mac -w @desktop-pet/desktop --",
+    "audit:ui": "npm run audit:ui -w @desktop-pet/desktop --",
+    "update:pack": "npm run update:pack -w @desktop-pet/desktop --",
+    "smoke:update": "npm run smoke:update -w @desktop-pet/desktop --",
+    "verify:update:ui": "npm run verify:update:ui -w @desktop-pet/desktop",
+    "pack:validate": "npm run pack:validate -w @desktop-pet/desktop --",
+    "icon": "npm run icon -w @desktop-pet/desktop"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3"
+  },
+  "license": "Apache-2.0"
+}

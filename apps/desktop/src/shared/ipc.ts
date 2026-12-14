@@ -1,0 +1,569 @@
+/**
+ * 主进程 ↔ 渲染进程的契约。
+ *
+ * 只有这一份类型，两端都从这里 import —— 任何一侧改字段，另一侧编译期就报错。
+ */
+
+import type { AgentConfidence, UnifiedState } from "@desktop-pet/core";
+import type { PerceptionSnapshot, PlacementCommand } from "./perception";
+
+export type { UnifiedState };
+export type { PerceptionSnapshot, PlacementCommand } from "./perception";
+
+export type Rect = { x: number; y: number; width: number; height: number };
+export type Size = { width: number; height: number };
+
+/** 主 → 桌宠页：唯一的状态入口。 */
+export type PetCommand =
+  | { type: "set-character"; character: CharacterView | undefined }
+  | {
+      type: "set-state";
+      state: UnifiedState;
+      group: string | undefined;
+      actionFile: string | undefined;
+      /** 动作唯一 id；同名不同组/同组同名时用它区分。 */
+      actionId?: string;
+    }
+  | { type: "set-playback"; playing: boolean }
+  /** 悬停菜单的开关；窗口隐藏时主进程会强制收起。 */
+  | { type: "set-ring"; open: boolean }
+  /** 主进程按真实光标位置判定的“鼠标是否在角色/菜单上”。 */
+  | { type: "set-hover"; inside: boolean }
+  /** 位置感知：贴边/角落/可用空间；渲染层不再自己用 screenX 推算。 */
+  | { type: "set-placement"; placement: PlacementCommand }
+  /** 缩放：最长边的像素上限。比例 0–100 → 160–480px，50 = 320（本来的大小）。 */
+  | { type: "set-scale"; maxEdge: number }
+  /** 外观明暗跟随面板设置；`auto` 时渲染层再按系统偏好解析。 */
+  | { type: "set-theme"; theme: ThemePref }
+  | { type: "set-debug-frame"; enabled: boolean };
+
+/** 桌宠页 → 主：布局与交互回执。 */
+export interface PetBridge {
+  reportContentSize(size: Size): void;
+  reportVideoHitbox(hitbox: Rect | undefined): void;
+  beginWindowMove(anchor: { x: number; y: number }): void;
+  moveWindow(): void;
+  endWindowMove(): void;
+  openMenu(): void;
+  /** 悬停菜单：打开某个面板视图。 */
+  openPanel(view: PanelView): void;
+  /** 悬停菜单：隐藏桌面角色（仍可从设置重新打开）。 */
+  hidePet(): void;
+  onCommand(cb: (cmd: PetCommand) => void): void;
+  /** 当前已导入角色的动作清单（页面初始化时拉一次）。 */
+  getCharacter(): Promise<CharacterView | undefined>;
+}
+
+export interface ActionView {
+  /** 动作唯一 id（组 + 显示名 + 序号），用于跨组同名与热更新后的身份判断。 */
+  id: string;
+  /** 动作显示名，来自包清单里的 `name` / `scene`。 */
+  name: string;
+  /** 动作组，决定它在哪个状态下被选中。 */
+  group: string;
+  /** 可直接喂给 `<video src>` 的地址（自定义协议）。 */
+  url: string;
+  loop: boolean;
+}
+
+/**
+ * 一个场景：包里的一个状态目录，下面挂 0..N 段动作。
+ * 与 `groups` 的分别：`groups` 只有有动作的场景；`scenes` 保留包里声明过的空场景。
+ */
+export interface SceneView {
+  /** 包里的场景 key：idle / working / resting / feedback（或自定义）。 */
+  key: string;
+  /** 中文名，来自 label_zh；没有就用 key。 */
+  label: string;
+  /**
+   * 场景动作的归类键：基础场景是翻译后的 core 组名（idle/work/rest/alert），
+   * 自定义场景就是它的 key。状态机只认前者，自定义场景不会被选中。
+   */
+  group: string;
+  /** 该场景下的动作；允许为空。 */
+  actions: ActionView[];
+  /** 是否四个基础场景之一。 */
+  required: boolean;
+  /**
+   * 空场景的回落链展示文案（如 "work → think → idle"），由数据层用 core 映射推导。
+   * 非空场景为 undefined——UI 不手写回落链。
+   */
+  fallback?: string;
+}
+
+export interface CharacterView {
+  id: string;
+  name: string;
+  description: string;
+  actions: ActionView[];
+  /** 有动作的场景集合，状态回落链读它。 */
+  groups: string[];
+  /** 包里声明过的完整场景列表（含空场景），场景页读它。 */
+  scenes: SceneView[];
+}
+
+/** 角色包的来源。 */
+export type PackSource = "builtin" | "imported" | "remote" | "sync";
+
+/**
+ * 一个已安装角色包的元数据。
+ *
+ * `id` 是安装身份（目录名），`packId` 是清单里声明的稳定身份；
+ * 两者在导入包里通常相同，内置/热更角色会加 `builtin_` / `hot_` 前缀。
+ */
+export interface PackMeta {
+  id: string;
+  packId?: string;
+  version?: string;
+  channel?: string;
+  source: PackSource;
+  updateUrl?: string;
+  license?: string;
+  legacy: boolean;
+}
+
+/** 导入/更新的统一回执。`code` 给程序判断，`message` 给人看。 */
+export interface ImportResult {
+  ok: boolean;
+  code: string;
+  message: string;
+  meta?: PackMeta;
+  warnings: string[];
+  /** 是否原地更新了已安装的同 id 角色。 */
+  updated?: boolean;
+  previousVersion?: string;
+}
+
+/** 角色更新状态：一个角色一条。 */
+export type CharacterUpdatePhase =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "applying"
+  | "error";
+
+export interface CharacterUpdateEntry {
+  /** 已安装身份（PackMeta.id）。 */
+  id: string;
+  name: string;
+  currentVersion: string | undefined;
+  version: string;
+  phase: CharacterUpdatePhase;
+  notes: string[];
+  sourceUrl?: string;
+  error?: string;
+}
+
+export type CharacterUpdateBehavior = "notify" | "download" | "auto";
+
+export interface CharacterUpdateStatus {
+  enabled: boolean;
+  behavior: CharacterUpdateBehavior;
+  lastCheckAt: number | undefined;
+  entries: CharacterUpdateEntry[];
+}
+
+/** GitHub 同步配置。令牌不在这里，只存在本机加密文件里。 */
+export interface GitHubSyncConfig {
+  /** 总开关。关闭时不发起任何同步请求。 */
+  enabled: boolean;
+  /** 同步设置：主题、比例、显示、自启与当前角色。 */
+  syncSettings: boolean;
+  /** 同步角色库：角色包与版本。 */
+  syncCharacters: boolean;
+  owner: string;
+  repo: string;
+  branch: string;
+}
+
+/** 「测试连接」的输入：只需要仓库地址、分支与 Token。 */
+export interface GitHubSyncTestInput {
+  /** `https://github.com/owner/repo` 或 `owner/repo`。 */
+  repoUrl: string;
+  branch: string;
+  /** 留空表示沿用本机已保存的令牌。 */
+  token?: string;
+}
+
+export interface GitHubSyncStatus {
+  configured: boolean;
+  connected: boolean;
+  user?: string;
+  /** 未授权时的设备码；面板据此引导用户。 */
+  pending?: { userCode: string; verificationUri: string; expiresIn: number };
+  lastSyncAt?: number;
+  syncing: boolean;
+  error?: string;
+  /** 最近一次同步做了什么（给人看的短句）。 */
+  summary?: string;
+}
+
+/** 面板的视图。左栏的角色不随它变。 */
+export type PanelView = "panel" | "library" | "tree" | "plugins" | "scenes" | "settings";
+
+/** 外观偏好。`auto` 跟随系统深浅。 */
+export type ThemePref = "auto" | "light" | "dark";
+
+/**
+ * 存在 userData/settings.json 里的东西。
+ *
+ * `scale` 是滑条位置 0–100，**不是**给用户看的数字：50 = 它本来的大小。
+ * 内部存位置而不是百分比，是因为"能不给用户看数就不看"——
+ * 这个值只在换算成像素时才有意义。
+ */
+export interface PanelSettings {
+  theme: ThemePref;
+  scale: number;
+  autostart: boolean;
+  /** 是否在桌面上显示角色。关闭后只保留面板里的预览。 */
+  showPet: boolean;
+  /** 是否在系统托盘（隐藏图标区）显示图标。 */
+  tray: boolean;
+  /** 面板左侧的角色预览是否收起；只影响面板布局，不参与多端同步。 */
+  previewCollapsed?: boolean;
+  position?: { x: number; y: number };
+  /** 上次在用哪个角色；没有就按"导入的优先、内置兜底"的顺序找。 */
+  characterId?: string;
+  /** 启动/定时检查角色更新。 */
+  updateCheck: boolean;
+  /** 发现更新后的默认行为。 */
+  updateBehavior: CharacterUpdateBehavior;
+  /**
+   * 每个角色自己的更新通道覆盖，键是 `packId`（没有时退回安装 id）。
+   * 值可以是单角色清单地址，也可以是包含该角色的 registry。
+   */
+  characterUpdateSources?: Record<string, string>;
+  /** 多端同步配置（不含令牌）。 */
+  sync?: GitHubSyncConfig;
+  /** 本机设备标识，首次生成后固定。 */
+  deviceId?: string;
+  /** Agent 接入配置。 */
+  agents?: AgentSettings;
+  /** 启动后自动检查应用本体更新（electron-updater）。 */
+  appAutoUpdate?: boolean;
+}
+
+/** 应用自动更新阶段。 */
+export type AppUpdatePhase =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "installing"
+  | "not-available"
+  | "error";
+
+/** 应用本体自动更新状态。 */
+export interface AppUpdateStatus {
+  enabled: boolean;
+  currentVersion: string;
+  phase: AppUpdatePhase;
+  latestVersion?: string;
+  /** 0–100；下载/就绪时有效。 */
+  progress?: number;
+  error?: string;
+  /** 当前平台是否允许自动安装（macOS 未签名时为 false，只能打开发布页）。 */
+  canInstall: boolean;
+  /** 发布页地址。 */
+  releaseUrl: string;
+}
+
+/** Agent 接入的总配置。默认开启，探测不到适配器时静默降级。 */
+export interface AgentSettings {
+  /** 总开关；关闭时不启动任何适配器。 */
+  enabled: boolean;
+  /** 单个适配器开关；缺省视为开启。 */
+  adapters?: Record<string, { enabled: boolean }>;
+}
+
+/** 一个适配器的运行摘要（诊断面板）。 */
+export interface AgentAdapterSummary {
+  id: string;
+  displayName: string;
+  /** 配置上是否启用。 */
+  enabled: boolean;
+  /** 探测是否可用（路径/进程存在）。 */
+  available: boolean;
+  running: boolean;
+  lastError?: string;
+}
+
+/** 一个会话的实时摘要（诊断面板）。 */
+export interface AgentSessionSummary {
+  key: string;
+  adapterId: string;
+  label?: string;
+  cwd?: string;
+  state: UnifiedState;
+  confidence: AgentConfidence;
+  updatedAt: number;
+  evidence?: string;
+  /** 是否在活跃窗口内、参与焦点仲裁。 */
+  active: boolean;
+}
+
+/** Agent 接入总览。 */
+export interface AgentStatus {
+  enabled: boolean;
+  /** 当前上屏焦点会话的 key（没有则 undefined）。 */
+  focusKey?: string;
+  adapters: AgentAdapterSummary[];
+  sessions: AgentSessionSummary[];
+}
+
+/** 角色库里的一行。 */
+export interface CharacterSummary {
+  id: string;
+  name: string;
+  /** 已有组，例如 alert / idle / rest。 */
+  groups: string[];
+  /** 场景数（含空场景），角色库列表用。 */
+  sceneCount: number;
+  actions: number;
+  builtin: boolean;
+  active: boolean;
+  /** 面板母图（`pet-media://`），没有就是 undefined。 */
+  portrait: string | undefined;
+  /** 包元数据（版本/来源/更新地址）。 */
+  meta: PackMeta;
+  /** 当前生效的更新通道：本机覆盖优先，其次包内 `update.url`。 */
+  updateSource?: string;
+  /** 更新通道是否来自本机设置（而不是角色包自身）。 */
+  updateSourceOverride?: boolean;
+  /** 是否有一版可回退。 */
+  canRollback: boolean;
+}
+
+export interface CharacterRef {
+  id: string;
+  name: string;
+  description: string;
+  groups: string[];
+  /** 面板场景页用；桌宠页不用。 */
+  scenes: SceneView[];
+  portrait: string | undefined;
+  /** 面板左栏要播和桌面上同一段动画，所以动作表也得带过来。 */
+  actions: ActionView[];
+  /** 当前在播的动作名；面板据此切视频。 */
+  actionFile: string | undefined;
+  /** 当前在播的动作 id；同名动作靠它区分。 */
+  actionId: string | undefined;
+}
+
+/**
+ * 本地热更新。
+ *
+ * 设计成"能热的部分就热"：
+ *  - 只换渲染层（面板 + 桌宠页）与角色资源 → 窗口 reload 就行，进程不退出；
+ *  - 改了主进程 → 打包态只能换安装包（`needs-install`），开发态重启一次。
+ * 不假装主进程能热替换，那是 Electron 做不到的事。
+ *
+ * 一个显式的阶段，代替原来的 available/applied 两个布尔：
+ * 面板要能区分"正在写""已生效""需换安装包""失败已回滚"，布尔组合表达不了。
+ */
+export type UpdatePhase =
+  /** 没有可用的包。 */
+  | "idle"
+  /** 有更新，等用户点。 */
+  | "available"
+  /** 正在解压/替换。 */
+  | "applying"
+  /** 已热更生效。 */
+  | "applied"
+  /** 开发态：改了主进程，重启一次。 */
+  | "needs-restart"
+  /** 打包态：改了主进程，必须换新的安装包。 */
+  | "needs-install"
+  /** 失败；若发生过回滚，current 已是回滚后的版本。 */
+  | "error";
+
+/** 更新包里换了什么。面板用它解释"为什么不用重启"。 */
+export interface UpdateChanges {
+  renderer: number;
+  characters: number;
+  main: number;
+  preload: number;
+}
+
+/** 一次应用要跨过的四步。卡住时阶段名就是唯一的排障信息。 */
+export type ApplyStage = "extract" | "characters" | "swap" | "state";
+
+export interface UpdateState {
+  phase: UpdatePhase;
+  /** 包里的版本；没有可用包时等于 current。 */
+  version: string;
+  /** 当前实际生效的版本（可能是上次热更新上去的）。 */
+  current: string;
+  releasedAt: string | undefined;
+  notes: string[];
+  /** 按包内容判定的结果，不是 update.json 的自述。 */
+  requiresRestart: boolean;
+  changes: UpdateChanges;
+  /** 回滚目标（上一版），没有就 undefined。 */
+  previous: { version: string; appliedAt: number } | undefined;
+  appliedAt: number | undefined;
+  error: string | undefined;
+  /** 投递目录。面板要显示它、要能一键打开——这是本地通道的说明书。 */
+  inboxDir: string;
+  /** 仅在 applying 时有值：当前在做什么。 */
+  stage: ApplyStage | undefined;
+  /** 本阶段的开始时间（epoch ms）；界面用它算“已用时”。 */
+  stageStartedAt: number | undefined;
+  /** 当前阶段超过 90 秒。不中断，只如实告知。 */
+  stuck: boolean;
+}
+
+/** 回执的两种语气：成功用陈述，失败用告警色并停久一点。 */
+export type ToastKind = "ok" | "error";
+
+/** 应用一次更新的结果。`restarted` 为真时进程正在退出，调用方不要再碰 DOM。 */
+export interface ApplyResult {
+  ok: boolean;
+  phase: UpdatePhase;
+  message: string;
+  restarted: boolean;
+}
+
+/** 导出角色包的结果。取消时 `ok` 为 false、message 为「已取消」。 */
+export interface ExportResult {
+  ok: boolean;
+  message: string;
+  path?: string;
+  warnings: string[];
+}
+
+/** 状态宿主吐出来的那部分（面板负责再补 view 与 characters）。 */
+export interface HostStatus {
+  state: UnifiedState;
+  pending: UnifiedState | undefined;
+  group: string | undefined;
+  actionFile: string | undefined;
+  actionId: string | undefined;
+  /** 本态实际按顺序试过的组；命中的那个是最后一个（全没命中则空）。 */
+  tried: string[];
+  character: CharacterRef | undefined;
+  settings: PanelSettings;
+  /** 开机自启在开发态（未打包）写不进开机项，面板要如实标注。 */
+  autostartEffective: boolean;
+  update: UpdateState;
+  /** 最近 30 条"收到什么 → 判成什么"。 */
+  log: { at: number; from: string; to: UnifiedState; reason: string }[];
+}
+
+export interface DebugStatus extends HostStatus {
+  view: PanelView;
+  characters: CharacterSummary[];
+  /** 位置感知快照；服务未启动时 undefined。 */
+  perception?: PerceptionSnapshot;
+  /** 状态树正在观察哪个角色；没有指定时渲染层退回当前角色。 */
+  treeCharacterId?: string;
+  /** 编译进主进程的版本；设置页兜底用。 */
+  appVersion?: string;
+  /** 当前实际生效的版本（可能被本地热更新抬高）。 */
+  effectiveVersion?: string;
+  /** 角色更新状态。 */
+  characterUpdates: CharacterUpdateStatus;
+  /** GitHub 多端同步状态。 */
+  sync: GitHubSyncStatus;
+  /** Agent 接入总览（dev-panel 组装的中间态可能暂无此字段）。 */
+  agents?: AgentStatus;
+  /** 应用本体自动更新状态。 */
+  appUpdate?: AppUpdateStatus;
+}
+
+/** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
+export interface DebugBridge {
+  setState(state: UnifiedState): void;
+  /** 手动试播某段动作：面板预览与桌面角色一起换，直到下一次状态变化。 */
+  playAction(actionId: string): Promise<DebugStatus>;
+  flood(count: number): void;
+  getStatus(): Promise<DebugStatus>;
+  onStatus(cb: (s: DebugStatus) => void): void;
+  navigate(view: PanelView): Promise<DebugStatus>;
+  /** 读取任意已装角色的完整视图（场景/动作），给状态树用。 */
+  loadCharacterDetail(id: string): Promise<CharacterView | undefined>;
+  /** 打开某个角色的状态树。 */
+  openCharacterTree(id: string): Promise<DebugStatus>;
+  setTheme(theme: ThemePref): Promise<DebugStatus>;
+  setScale(pos: number): Promise<DebugStatus>;
+  setAutostart(on: boolean): Promise<DebugStatus>;
+  setShowPet(on: boolean): Promise<DebugStatus>;
+  /** 显示/隐藏系统托盘图标。 */
+  setTray(on: boolean): Promise<DebugStatus>;
+  /** 收起/展开左侧角色预览。 */
+  setPreviewCollapsed(on: boolean): Promise<DebugStatus>;
+  useCharacter(id: string): Promise<DebugStatus>;
+  importPack(): Promise<ImportResult>;
+  /** 按 URL 导入角色包（HTTPS）。 */
+  importPackFromUrl(url: string): Promise<ImportResult>;
+  /** 重新扫一次更新目录。 */
+  checkUpdate(): Promise<DebugStatus>;
+  /** 应用已发现的更新；返回是否需要重启。 */
+  applyUpdate(): Promise<ApplyResult>;
+  /** 打开投递目录，让用户知道包该放哪儿。 */
+  openUpdateFolder(): void;
+  /** 用系统浏览器打开一个 HTTPS 链接（GitHub 授权页）。 */
+  openExternal(url: string): void;
+  /** 检查所有已安装角色的远程更新。 */
+  checkCharacterUpdates(): Promise<CharacterUpdateStatus>;
+  /** 只检查一个角色自己配置的更新通道。 */
+  checkCharacterUpdate(id: string): Promise<CharacterUpdateStatus>;
+  /** 应用某个角色的更新（下载好的或现下的）。 */
+  applyCharacterUpdate(id: string): Promise<ImportResult>;
+  /** 手动选择一个包，原地更新指定角色；不会切换当前角色。 */
+  importCharacterUpdate(id: string): Promise<ImportResult>;
+  /** 保存/清除某个角色的本机更新通道；空字符串表示恢复跟随包内地址。 */
+  setCharacterUpdateSource(id: string, url: string): Promise<DebugStatus>;
+  /** 回退角色到上一版。 */
+  rollbackCharacter(id: string): Promise<ImportResult>;
+  /** 把角色包导出到用户选择的位置（v2 包，可直接再导入）。 */
+  exportCharacter(id: string): Promise<ExportResult>;
+  /** 修改角色更新偏好。 */
+  setUpdatePrefs(patch: {
+    updateCheck?: boolean;
+    updateBehavior?: CharacterUpdateBehavior;
+  }): Promise<DebugStatus>;
+  /** 开始 GitHub Device Flow，返回设备码。 */
+  syncConnect(): Promise<GitHubSyncStatus>;
+  /** 用「仓库地址 + 分支 + Token」测试连接；失败时返回 error。 */
+  syncTest(input: GitHubSyncTestInput): Promise<GitHubSyncStatus>;
+  /** PAT 兜底：直接粘贴 GitHub Token（只存本机）。 */
+  syncSetToken(token: string): Promise<GitHubSyncStatus>;
+  /** 轮询授权结果。 */
+  syncPoll(): Promise<GitHubSyncStatus>;
+  /** 保存/断开仓库配置。 */
+  setSyncConfig(config: GitHubSyncConfig): Promise<DebugStatus>;
+  /** 立即同步。 */
+  syncNow(): Promise<GitHubSyncStatus>;
+  /** 断开 GitHub（本机令牌与配置）。 */
+  syncDisconnect(): Promise<DebugStatus>;
+  /**
+   * 回到上一版。
+   *
+   * 这是整个面板里**唯一必须重启**的操作：渲染层路径变了，已加载的页面不会自己换。
+   * 返回 `restarted` 为真时进程正在退出，调用方不要再碰 DOM。
+   */
+  rollbackUpdate(): Promise<ApplyResult>;
+  /** 主进程发来的一句回执（双击坏包、切换失败之类，界面上必须有解释）。 */
+  onToast(cb: (t: { text: string; kind: ToastKind }) => void): void;
+  /** 开关 Agent 接入总闸。 */
+  setAgentsEnabled(on: boolean): Promise<DebugStatus>;
+  /** 开关单个 Agent 适配器。 */
+  setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
+  /** 检查应用本体更新。 */
+  checkAppUpdate(): Promise<AppUpdateStatus>;
+  /** 下载已发现的应用更新。 */
+  downloadAppUpdate(): Promise<AppUpdateStatus>;
+  /** 重启并安装已下载的更新；返回是否已触发。 */
+  installAppUpdate(): Promise<boolean>;
+  /** 打开最新 Release 下载页。 */
+  openAppRelease(): void;
+  /** 开关启动自动检查应用更新。 */
+  setAppAutoUpdate(on: boolean): Promise<DebugStatus>;
+  minimizePanel(): void;
+  closePanel(): void;
+  quit(): void;
+}

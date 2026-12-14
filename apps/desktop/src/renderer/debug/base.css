@@ -1,0 +1,190 @@
+/*
+ * 基础层：reset、页面骨架、预览容器、右栏布局与图标。
+ * 不含具体视图样式；窗口 chrome 在 chrome.css。
+ */
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	height: 100%;
+	margin: 0;
+	overflow: hidden;
+}
+
+body {
+	background: var(--bg);
+	color: var(--fg);
+	font-family: var(--font-sans);
+	font-size: var(--text-base);
+	line-height: 1.5;
+	-webkit-font-smoothing: antialiased;
+	user-select: none;
+}
+
+button,
+input {
+	font: inherit;
+}
+
+button {
+	color: inherit;
+}
+
+button:focus-visible,
+input:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: 3px;
+}
+
+[hidden] {
+	display: none !important;
+}
+
+::selection {
+	background: var(--primary);
+	color: var(--on-primary);
+}
+
+.app-shell {
+	position: relative;
+	display: grid;
+	grid-template-columns: 332px minmax(0, 1fr);
+	gap: var(--space-4);
+	width: 100%;
+	height: 100%;
+	/* 标题栏独立成行，内容不再和窗口按钮抢右上角 */
+	padding: calc(var(--titlebar-h) + var(--space-3)) var(--space-4) var(--space-4);
+	transition:
+		grid-template-columns var(--dur-move) var(--ease-move),
+		gap var(--dur-move) var(--ease-move);
+}
+
+/*
+ * 浏览器预览：真实窗口固定 900×560，不能被浏览器视口拉高。
+ * 否则左栏舞台会跟着变高、角色显得越来越小，看起来像整页被缩小了。
+ */
+html[data-preview="1"] body {
+	display: grid;
+	place-items: center;
+	background: var(--stage-bg);
+}
+
+html[data-preview="1"] .app-shell {
+	width: 900px;
+	height: 560px;
+	background: var(--bg);
+	border-radius: var(--radius-md);
+	overflow: hidden;
+	box-shadow:
+		0 0 0 1px var(--line-strong),
+		var(--shadow);
+}
+
+/* 收起角色预览：左栏归零，右栏吃掉全部宽度 */
+.app-shell.preview-collapsed {
+	grid-template-columns: 0 minmax(0, 1fr);
+	gap: 0;
+}
+
+.app-shell.preview-collapsed .stage {
+	width: 0;
+	min-width: 0;
+	opacity: 0;
+	pointer-events: none;
+}
+
+/* ── 图标 ─────────────────────────────────────────────── */
+
+.sprite {
+	position: absolute;
+	width: 0;
+	height: 0;
+	overflow: hidden;
+}
+
+.i {
+	display: block;
+	flex: none;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.7;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+.i-12 {
+	width: 12px;
+	height: 12px;
+}
+
+.i-14 {
+	width: 14px;
+	height: 14px;
+}
+
+.i-16 {
+	width: 16px;
+	height: 16px;
+}
+
+.i-24 {
+	width: 24px;
+	height: 24px;
+}
+
+.i-28 {
+	width: 28px;
+	height: 28px;
+}
+
+
+/* ── 右栏 ─────────────────────────────────────────────── */
+
+.workbench {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+
+.view-root {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+
+.view {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-height: 0;
+}
+
+.view-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	scrollbar-width: thin;
+	scrollbar-color: var(--line-strong) transparent;
+}
+
+.view-foot {
+	flex: none;
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.6;
+}
+
+/* 窄窗口只影响舞台宽度；右栏最小宽度由窗口固定值保证。 */
+@media (max-width: 920px) {
+	.app-shell {
+		grid-template-columns: 320px minmax(0, 1fr);
+		gap: var(--space-4);
+	}
+}

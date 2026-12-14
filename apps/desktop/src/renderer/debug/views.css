@@ -1,0 +1,1270 @@
+/*
+ * 视图层：面板、角色库、场景动作、插件、设置、调试。
+ * 依赖 components.css 的通用皮，不反过来覆盖组件。
+ */
+/* ── 面板 ─────────────────────────────────────────────── */
+
+.view-panel {
+	padding: 2px 2px 0;
+}
+
+.panel-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	height: 100%;
+	min-height: 0;
+	padding: 2px 0;
+}
+
+.panel-hero {
+	flex: none;
+	padding: 0 2px;
+}
+
+.status-line {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 20px;
+}
+
+.status-name {
+	color: var(--muted);
+	font-size: var(--text-body);
+}
+
+.status-gloss {
+	overflow: hidden;
+	color: var(--quiet);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.hero-title {
+	margin: var(--space-1) 0 0;
+	font-family: var(--font-display);
+	font-size: var(--text-display);
+	font-weight: 600;
+	line-height: 1.14;
+	letter-spacing: -0.035em;
+}
+
+.hero-meta {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-body);
+}
+
+.hero-desc {
+	display: -webkit-box;
+	margin: var(--space-2) 0 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.6;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.now-strip {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--space-2);
+	height: 36px;
+	padding: 0 var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel);
+}
+
+.now-label {
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.now-value {
+	overflow: hidden;
+	color: var(--fg);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.now-group {
+	margin-left: auto;
+	flex: none;
+	color: var(--muted);
+	font-size: var(--text-caption);
+}
+
+/* 「它在哪里」：缩略图按虚拟桌面等比缩放，屏幕与角色都用百分比定位 */
+.place-card {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.place-card[hidden] {
+	display: none;
+}
+
+.place-head {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.place-title {
+	color: var(--muted);
+	font-size: var(--text-caption);
+}
+
+.place-display {
+	overflow: hidden;
+	margin-left: auto;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.place-map {
+	position: relative;
+	width: 100%;
+	/* 16:9，和绝大多数桌面一致；多屏时整体按包围盒缩放 */
+	aspect-ratio: 16 / 9;
+	max-height: 96px;
+	border-radius: var(--radius-xs);
+	background: var(--panel-2);
+}
+
+.place-screens {
+	position: absolute;
+	inset: var(--space-1);
+}
+
+.place-screen {
+	position: absolute;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-xs);
+	background: color-mix(in srgb, var(--panel-3) 62%, transparent);
+}
+
+.place-screen.current {
+	border-color: color-mix(in srgb, var(--primary) 45%, var(--line-strong));
+	background: var(--primary-weak);
+}
+
+.place-dot {
+	position: absolute;
+	width: 6px;
+	height: 6px;
+	margin: -3px 0 0 -3px;
+	border-radius: 50%;
+	background: var(--primary);
+	box-shadow: 0 0 0 2px var(--panel-2);
+}
+
+.place-note {
+	margin: 0;
+	overflow: hidden;
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 入口贴底：中间留一块安静的空白，不再用均分把内容拉散 */
+.nav-grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: var(--space-2);
+	margin-top: auto;
+}
+
+.nav-tile {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	height: var(--row-h);
+	padding: 0 var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+	text-align: left;
+	cursor: pointer;
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease;
+}
+
+.nav-tile:hover {
+	border-color: var(--line-strong);
+	background: var(--panel-2);
+}
+
+/*
+ * 入口图标：不坐染色方块。
+ * 这四个入口是“去哪儿”，不是“什么在发生”；染色方块让它们看起来像四个告警。
+ * 玉色只在 hover 时出现，作为“可以点”的反馈。
+ */
+.nav-icon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	flex: none;
+	color: var(--quiet);
+	transition: color var(--dur-fast) ease;
+}
+
+.nav-tile:hover .nav-icon {
+	color: var(--primary);
+}
+
+.nav-copy {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+}
+
+.nav-label {
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 500;
+}
+
+.nav-note {
+	overflow: hidden;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.nav-chevron {
+	display: flex;
+	margin-left: auto;
+	flex: none;
+	color: var(--tick);
+}
+
+.nav-dot {
+	width: 6px;
+	height: 6px;
+	margin-left: auto;
+	flex: none;
+	border-radius: 50%;
+	background: var(--primary);
+}
+
+.nav-dot + .nav-chevron {
+	margin-left: 0;
+}
+
+/* ── 角色库 ───────────────────────────────────────────── */
+
+.library-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: 0;
+}
+
+.library-prefs-card {
+	flex: none;
+}
+
+.library-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: 0;
+}
+
+.entry {
+	display: flex;
+	align-items: center;
+	gap: var(--space-4);
+	width: 100%;
+	min-height: 92px;
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+	text-align: left;
+	cursor: pointer;
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease;
+}
+
+.entry:hover {
+	border-color: var(--line-strong);
+	background: var(--panel-2);
+}
+
+.entry-import {
+	border-style: dashed;
+	background: transparent;
+}
+
+.entry-import:hover {
+	background: var(--panel);
+}
+
+.entry-thumb {
+	display: block;
+	width: 64px;
+	height: 64px;
+	flex: none;
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+	object-fit: cover;
+}
+
+.entry-thumb-empty {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--line);
+	color: var(--tick);
+}
+
+.entry-copy {
+	display: flex;
+	min-width: 0;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--space-1);
+}
+
+.entry-name {
+	overflow: hidden;
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.entry-note,
+.entry-stats {
+	overflow: hidden;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.entry-stats {
+	color: var(--quiet);
+}
+
+.entry-live,
+.entry-switch,
+.entry-tail {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex: none;
+	font-size: var(--text-caption);
+}
+
+.entry-live {
+	color: var(--primary);
+}
+
+.entry-switch,
+.entry-tail {
+	color: var(--muted);
+}
+
+.character-card {
+	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease;
+}
+
+.character-card:hover {
+	border-color: var(--line-strong);
+}
+
+.character-card.active {
+	border-color: color-mix(in srgb, var(--primary) 40%, var(--line));
+	background: color-mix(in srgb, var(--panel) 90%, var(--primary-weak));
+}
+
+.character-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 92px;
+	padding: var(--space-3) var(--space-4);
+}
+
+.character-main {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: var(--space-4);
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.character-main:disabled {
+	cursor: default;
+}
+
+.character-main:not(:disabled):hover .entry-name {
+	color: var(--primary);
+}
+
+.character-main:focus-visible {
+	outline-offset: 2px;
+}
+
+.character-thumb {
+	display: block;
+	flex: none;
+}
+
+.character-copy {
+	gap: var(--space-1);
+}
+
+.character-name-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.character-version {
+	flex: none;
+}
+
+.character-tail {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	margin-left: auto;
+	flex: none;
+}
+
+.character-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex: none;
+}
+
+.character-update-badge {
+	flex: none;
+}
+
+.character-update-panel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-3) var(--space-4) var(--space-4);
+	border-top: 1px solid var(--line);
+	background: var(--panel-2);
+}
+
+.character-update-panel[hidden] {
+	display: none;
+}
+
+.character-panel-head .setting-sub {
+	margin-top: 2px;
+}
+
+.character-source-row {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.character-source-input {
+	flex: 1;
+	width: auto;
+	min-width: 0;
+}
+
+.character-source-hint,
+.character-panel-status {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+}
+
+.character-panel-status.error {
+	color: var(--danger);
+}
+
+.character-panel-actions {
+	gap: var(--space-2);
+}
+
+.character-apply {
+	border-color: transparent;
+	background: var(--warning);
+	color: var(--on-warning);
+}
+
+.character-apply:hover {
+	background: var(--warning);
+	filter: brightness(1.08);
+	color: var(--on-warning);
+}
+
+/* ── 状态树 ───────────────────────────────────────────── */
+
+/*
+ * 两层树：状态不用「圆角卡片」，改用一条贯穿的竖线把分支连起来，
+ * 读起来才像一棵树而不是一叠列表。命中/回落靠颜色与徽标区分，
+ * 不靠缩进猜层级。
+ */
+.tree-body {
+	padding: 0;
+}
+
+.tree-hint {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-canvas {
+	min-width: 0;
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.tree-root-row {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	padding-bottom: var(--space-2);
+	border-bottom: 1px solid var(--line);
+}
+
+.tree-root-name {
+	color: var(--fg);
+	font-family: var(--font-display);
+	font-size: var(--text-lead);
+	font-weight: 600;
+}
+
+.tree-root-title {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.tree-root-now {
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-full);
+	background: var(--primary-weak);
+	color: var(--primary);
+	font-size: var(--text-caption);
+}
+
+.tree-root-note {
+	margin-left: auto;
+	flex: none;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-branches {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-top: var(--space-2);
+}
+
+/* 主干：从根节点向下贯穿；位置对齐节点圆点中心 */
+.tree-branches::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	bottom: 22px;
+	left: 22px;
+	width: 1px;
+	background: var(--line);
+}
+
+.tree-branch {
+	position: relative;
+	border-radius: var(--radius-sm);
+}
+
+.tree-branch-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	min-height: 28px;
+	padding: var(--space-1) var(--space-2) var(--space-1) 0;
+	border: 0;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--fg);
+	text-align: left;
+	cursor: pointer;
+}
+
+.tree-branch-row:hover {
+	background: var(--panel-2);
+}
+
+.tree-branch-row:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: -1px;
+}
+
+/* 圆点就是分支与主干的交点；背景色要盖住竖线 */
+.tree-node-dot {
+	position: relative;
+	z-index: 1;
+	width: 9px;
+	height: 9px;
+	margin-left: 18px;
+	flex: none;
+	border: 2px solid var(--panel);
+	border-radius: 50%;
+	background: var(--tick);
+}
+
+.tree-node-dot.live {
+	background: var(--primary);
+	box-shadow: 0 0 0 3px var(--primary-weak);
+}
+
+.tree-branch-name {
+	font-size: var(--text-body);
+	font-weight: 500;
+}
+
+.tree-branch-state {
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+.tree-hit {
+	margin-left: auto;
+	color: var(--muted);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+.tree-hit.fallback {
+	color: var(--warning);
+}
+
+.tree-hit.missing {
+	color: var(--quiet);
+}
+
+.tree-now {
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-full);
+	background: var(--primary-weak);
+	color: var(--primary);
+	font-size: var(--text-caption);
+}
+
+.tree-branch.empty .tree-branch-name {
+	color: var(--quiet);
+}
+
+.tree-branch.current {
+	background: color-mix(in srgb, var(--panel) 82%, var(--primary-weak));
+}
+
+/* 叶子：短横线 + 场景名 + 组名 + 动作数 */
+.tree-leaves {
+	display: flex;
+	flex-direction: column;
+	margin-left: 22px;
+	padding-left: var(--space-4);
+	border-left: 1px solid var(--line);
+}
+
+.tree-leaf {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 24px;
+	color: var(--muted);
+	font-size: var(--text-caption);
+}
+
+.tree-leaf-line {
+	width: var(--space-3);
+	height: 1px;
+	flex: none;
+	background: var(--line);
+}
+
+.tree-leaf-name {
+	overflow: hidden;
+	color: var(--fg);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tree-leaf-group {
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+.tree-leaf-count {
+	margin-left: auto;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-leaf-badge {
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-full);
+	background: var(--primary-weak);
+	color: var(--primary);
+	font-size: var(--text-caption);
+}
+
+.tree-leaf.current .tree-leaf-name {
+	color: var(--primary);
+	font-weight: 500;
+}
+
+.tree-leaf.skipped .tree-leaf-name {
+	color: var(--quiet);
+	text-decoration: line-through;
+}
+
+.tree-leaf.blank .tree-leaf-count {
+	color: var(--warning);
+}
+
+/* 选中分支的详情：缩进到叶子下面，仍属于这棵树 */
+.tree-branch-detail {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: var(--space-1) 0 var(--space-2) 22px;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+}
+
+.tree-branch-summary {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.tree-chain {
+	overflow: hidden;
+	color: var(--fg);
+	font-family: var(--mono);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tree-hit-note {
+	margin-left: auto;
+	flex: none;
+	color: var(--muted);
+	font-size: var(--text-caption);
+}
+
+.tree-branch-empty {
+	margin: 0;
+	color: var(--warning);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+}
+
+.tree-branch-note {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+}
+
+.tree-section {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.tree-action {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 30px;
+	padding: 0 var(--space-2);
+	border: 0;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--muted);
+	font-size: var(--text-body);
+	text-align: left;
+	cursor: pointer;
+}
+
+.tree-action:hover {
+	background: var(--panel-2);
+	color: var(--fg);
+}
+
+.tree-action-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tree-action-loop {
+	margin-left: auto;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-custom {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	padding-top: var(--space-2);
+	border-top: 1px solid var(--line);
+}
+
+.tree-custom-row {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+}
+
+.tree-custom-name {
+	color: var(--fg);
+	font-size: var(--text-body);
+}
+
+.tree-custom-note {
+	margin-left: auto;
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+/* ── 场景动作 ─────────────────────────────────────────── */
+
+.scene-list {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	grid-auto-rows: minmax(144px, 1fr);
+	align-content: stretch;
+	gap: var(--space-2);
+	padding: 1px 2px;
+}
+
+.scene-card {
+	display: flex;
+	min-height: 144px;
+	flex-direction: column;
+	padding: var(--space-4);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.scene-card.custom {
+	background: color-mix(in srgb, var(--panel) 72%, transparent);
+}
+
+.scene-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.scene-title {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: var(--text-lead);
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.scene-count {
+	margin-left: auto;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+/* 动作列表：只在头部下画一条线，行与行靠留白分开，不每行都描 */
+.scene-actions {
+	display: flex;
+	flex-direction: column;
+	margin-top: var(--space-2);
+	padding-top: 2px;
+	border-top: 1px solid var(--line);
+}
+
+.scene-action {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	min-height: 32px;
+	padding: 0 var(--space-2);
+	border: 0;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+	transition: background-color var(--dur-fast) ease;
+}
+
+.scene-action:hover {
+	background: var(--panel-2);
+}
+
+.scene-action:active {
+	background: var(--panel-3);
+}
+
+.scene-action > .i {
+	color: var(--tick);
+	transition: color var(--dur-fast) ease;
+}
+
+.scene-action:hover > .i,
+.scene-action.active > .i {
+	color: var(--primary);
+}
+
+.scene-action-name {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.scene-action.active .scene-action-name {
+	color: var(--fg);
+}
+
+.scene-live {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--primary);
+	font-size: var(--text-caption);
+}
+
+.scene-loop {
+	margin-left: auto;
+	flex: none;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+/* 空位用比卡片更深的底：让它读成“一个坑”，而不是一个抬起来的框 */
+.scene-blank {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
+	margin-top: var(--space-2);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+	text-align: center;
+}
+
+.scene-blank-title {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-body);
+}
+
+.scene-blank-note {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+/* ── 插件 ─────────────────────────────────────────────── */
+
+.plugin-body {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	justify-content: center;
+	padding: 0 2px;
+}
+
+/* ── 设置 ─────────────────────────────────────────────── */
+
+.view-settings {
+	gap: var(--space-3);
+}
+
+.settings-layout {
+	display: grid;
+	grid-template-columns: 104px minmax(0, 1fr);
+	gap: var(--space-3);
+	flex: 1;
+	min-height: 0;
+}
+
+.settings-rail {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	padding: 0 2px;
+}
+
+.settings-tab {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	height: 36px;
+	padding: 0 var(--space-2);
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--muted);
+	font-size: var(--text-body);
+	text-align: left;
+	cursor: pointer;
+	transition:
+		background-color var(--dur-fast) ease,
+		color var(--dur-fast) ease;
+}
+
+.settings-tab:hover {
+	background: var(--panel-2);
+	color: var(--fg);
+}
+
+.settings-tab[aria-selected="true"] {
+	background: var(--panel-3);
+	color: var(--fg);
+}
+
+.settings-tab:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: -1px;
+}
+
+.settings-tab-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.settings-tab-dot {
+	width: 6px;
+	height: 6px;
+	margin-left: auto;
+	flex: none;
+	border-radius: 50%;
+	background: var(--primary);
+}
+
+.settings-tab-dot.danger {
+	background: var(--danger);
+}
+
+.settings-panel {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-height: 0;
+}
+
+.settings-group {
+	flex: none;
+}
+
+.update-dot {
+	width: 6px;
+	height: 6px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--primary);
+}
+
+/*
+ * 更新按钮的三种状态。基础皮由 .button.field 提供，这里只管“有更新”与“出错”两种。
+ * 可用更新是**待办**，用琥珀（--warning）；具体号与“正在运行”的玉色分开。
+ */
+#s-update-action[data-phase="available"] {
+	border-color: transparent;
+	background: var(--warning);
+	color: var(--on-warning);
+}
+
+#s-update-action[data-phase="available"]:hover {
+	background: var(--warning);
+	filter: brightness(1.08);
+}
+
+#s-update-action[data-phase="error"] {
+	color: var(--danger);
+}
+
+#s-update-action:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+
+.update-action-inner {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.settings-footer {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	margin-top: auto;
+	padding: var(--space-1) var(--space-1) 0;
+}
+
+.version {
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+/* 设置页变长后必须内滚；窗口尺寸不变 */
+.settings-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	padding-right: 2px;
+}
+
+.field-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.sync-body {
+	display: flex;
+	flex-direction: column;
+}
+
+.sync-body > .section-label {
+	padding: var(--space-3) var(--space-4) var(--space-1);
+}
+
+.sync-status-panel {
+	margin: var(--space-3) var(--space-4) 0;
+	padding: var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+}
+
+.sync-status-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.sync-status-title {
+	margin: 0;
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 500;
+}
+
+.sync-status-note {
+	margin: 5px 0 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+}
+
+.sync-status-note.error {
+	color: var(--danger);
+}
+
+.sync-selection-hint {
+	margin: var(--space-1) var(--space-4) 0;
+	color: var(--warning);
+	font-size: var(--text-caption);
+	line-height: 1.5;
+}
+
+.sync-selection-hint[hidden] {
+	display: none;
+}
+
+.sync-actions {
+	padding: var(--space-3) var(--space-4);
+}
+
+.sync-help {
+	padding: 0 var(--space-4) var(--space-2);
+	overflow: visible;
+	line-height: 1.55;
+	text-overflow: clip;
+	white-space: normal;
+}

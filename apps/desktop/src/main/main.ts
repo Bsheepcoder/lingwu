@@ -1,0 +1,1554 @@
+/**
+ * 主进程入口。
+ *
+ * 这里只做四件事：注册协议 → 建窗 → 装配状态宿主 → 接 IPC。
+ * 具体逻辑都在 pet-window.ts / state-host.ts / character-store.ts 里。
+ */
+
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  net,
+  Notification,
+  screen,
+  shell,
+  type MenuItemConstructorOptions,
+} from "electron";
+import { existsSync, mkdirSync } from "node:fs";
+import path from "node:path";
+
+import { UNIFIED_STATES, type UnifiedState } from "@desktop-pet/core";
+
+import {
+  buildExportPack,
+  importPack,
+  listBuiltin,
+  listInstalled,
+  loadBuiltinCharacter,
+  loadInstalled,
+  loadInstalledAt,
+  rollbackInstalled,
+  toImportResult,
+  type ImportedCharacter,
+} from "./character-store";
+import { DevPanel } from "./dev-panel";
+import { AppTray } from "./tray";
+import { PetWindow } from "./pet-window";
+import { PerceptionService } from "./perception";
+import { capturePngWithTimeout } from "./boot-wait";
+import { SettingsStore, isThemePref, isUpdateBehavior } from "./settings";
+import {
+  allowMediaRoot,
+  defaultCharacterRoot,
+  handleMediaProtocol,
+  registerMediaScheme,
+} from "./media-protocol";
+import { StateHost } from "./state-host";
+import { APP_VERSION, UpdateService } from "./update";
+import { GitHubSyncService } from "./github-sync";
+import { createAgentHost } from "./agents";
+import { autoUpdater } from "electron-updater";
+import { AppUpdateService, type UpdaterLike } from "./app-update";
+import {
+  assertHttps,
+  CharacterUpdateService,
+  fetchBytes,
+  type FetchLike,
+  type FetchResponse,
+} from "./remote-update";
+import type {
+  ApplyResult,
+  CharacterSummary,
+  DebugStatus,
+  ExportResult,
+  GitHubSyncConfig,
+  GitHubSyncTestInput,
+  ImportResult,
+  PanelView,
+} from "../shared/ipc";
+import { parseRepoAddress } from "../shared/repo-address";
+import type { PerceptionSnapshot, PlacementCommand } from "../shared/perception";
+
+/**
+ * 测试/冒烟用的数据目录覆盖。必须在任何 `app.getPath("userData")` 之前设置——
+ * 模块顶层的 `defaultCharacterRoot()` 就是第一个调用点。
+ */
+if (process.env.PET_USER_DATA) {
+  const dir = path.resolve(process.env.PET_USER_DATA);
+  mkdirSync(dir, { recursive: true });
+  app.setPath("userData", dir);
+}
+
+// 编译目标是 CommonJS，`__dirname` 直接可用
+const here = __dirname;
+const appRoot = path.join(here, "..", "..");
+// Windows 任务栏/通知图标按 AppUserModelId 归类，保持与安装包 appId 一致。
+if (process.platform === "win32") app.setAppUserModelId("com.homeport.desktop");
+const preloadDir = path.join(here, "..", "preload");
+/** 图标目录：开发态读 build/，打包态由 extraResources 落到 resources/icons。 */
+const iconDir = app.isPackaged ? path.join(process.resourcesPath, "icons") : path.join(appRoot, "build");
+const appIcon = path.join(iconDir, "icon.png");
+/** dist 根：开发态允许更新包覆盖主进程产物。 */
+const distRoot = path.join(here, "..");
+
+const charactersRoot = defaultCharacterRoot();
+allowMediaRoot(charactersRoot);
+
+/**
+ * 随包发布的角色（`resources/characters/<名字>/`）。
+ *
+ * 打包后走 extraResources，落在 `process.resourcesPath/characters`，是普通文件，
+ * 不进 asar——这样 pet-media:// 的 stat + createReadStream 与开发态行为一致。
+ */
+const builtinRoot = app.isPackaged
+  ? path.join(process.resourcesPath, "characters")
+  : path.join(appRoot, "resources", "characters");
+allowMediaRoot(builtinRoot);
+
+// 必须在 ready 之前
+registerMediaScheme();
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.exit(0);
+} else {
+  boot();
+}
+
+function boot(): void {
+  let pet: PetWindow | undefined;
+  let panel: DevPanel | undefined;
+  let tray: AppTray | undefined;
+  let perception: PerceptionService | undefined;
+  // 启动恢复的待定位置：渲染层会分两次上报内容尺寸（默认 320 → 目标比例），
+  // 以中心为锚缩放会让窗口漂移，故每次尺寸落定后都按该位置重新对齐。
+  let restorePos: { x: number; y: number } | undefined;
+
+  // 设置要先读出来：启动位置、比例都靠它
+  const settings = new SettingsStore(path.join(app.getPath("userData"), "settings.json"));
+
+  // 本地热更新：update.json + zip 放在 userData/updates/ 里
+  const userData = app.getPath("userData");
+  const updates = new UpdateService({
+    inboxDir: path.join(userData, "updates"),
+    appliedDir: path.join(userData, "update"),
+    packaged: app.isPackaged,
+    charactersRoot,
+    devDistRoot: distRoot,
+  });
+
+  const host = new StateHost(
+    (state, group, actionFile, actionId) => {
+      pet?.send({ type: "set-state", state, group, actionFile, actionId });
+      panel?.pushStatus();
+    },
+    {
+      onStatus: () => panel?.pushStatus(),
+      onCharacter: (character) => pet?.send({ type: "set-character", character }),
+    },
+    // 面板驱动时关掉心跳衰减：否则演示中途会自动跳回 idle
+    {
+      disableDecay: true,
+      settings: () => settings.all(),
+      // 未打包时 setLoginItemSettings 写不进开机项，面板不能假装成功
+      autostartEffective: app.isPackaged,
+      update: () => updates.get(),
+    },
+  );
+
+  // macOS：Finder 双击角色包在这里进（可能早于 app.ready）；
+  // Windows：第二次启动会把文件路径放在 second-instance 的 argv 里。
+  const pendingOpen: string[] = [];
+
+  const queueOpen = (file: string): void => {
+    if (!pendingOpen.includes(file)) pendingOpen.push(file);
+  };
+
+  /** 双击/命令行导入：成功和失败都当面回话，并打开角色库让用户看到结果。 */
+  const importPaths = async (paths: string[]): Promise<void> => {
+    if (!panel) {
+      for (const p of paths) queueOpen(p);
+      return;
+    }
+    for (const p of paths) {
+      const r = await panel.importFromPath(p);
+      console.error(`[pack] ${p} → ${r.message}`);
+      panel.open("library");
+      panel.toast(r.message, r.ok ? "ok" : "error");
+    }
+  };
+
+  app.on("second-instance", (_event, argv) => {
+    const file = argv.find((a) => /\.(zip|petpkg)$/i.test(a));
+    if (file) void importPaths([file]);
+    else panel?.open("panel");
+  });
+
+  app.on("open-file", (event, filePath) => {
+    event.preventDefault();
+    if (app.isReady() && panel) void importPaths([filePath]);
+    else queueOpen(filePath);
+  });
+
+  /**
+   * 已装的所有角色：内置的 + 用户导入的，并标出当前在用哪只。
+   * 顺序是"内置在前"——它是产品的默认选项，不是意外。
+   */
+  const listCharacters = async (): Promise<CharacterSummary[]> => {
+    const active = host.getCharacter();
+    const out: CharacterSummary[] = [];
+    const overrides = settings.all().characterUpdateSources ?? {};
+    const withUpdateSource = (summary: CharacterSummary): CharacterSummary => {
+      const key = summary.meta.packId ?? summary.id;
+      const override = overrides[key];
+      return {
+        ...summary,
+        updateSource: override ?? summary.meta.updateUrl,
+        updateSourceOverride: Boolean(override),
+      };
+    };
+
+    const builtins = await listBuiltin(builtinRoot);
+    const installed = await listInstalled(charactersRoot);
+    const builtinIds = new Set(builtins.map((b) => b.id));
+    const installedIds = new Set(installed.map((i) => i.id));
+
+    for (const b of builtins) {
+      const base = b.id.startsWith("builtin_") ? b.id.slice("builtin_".length) : b.id;
+      const hotId = `hot_${base}`;
+      // 内置角色热更后会多出 hot_ 目录；同一只角色只留当前生效的那张卡。
+      if (installedIds.has(hotId) && active?.id !== b.id) continue;
+      const { load: _load, ...summary } = b;
+      out.push(withUpdateSource({ ...summary, active: active?.id === b.id }));
+    }
+
+    for (const i of installed) {
+      if (i.id.startsWith("hot_")) {
+        const builtinId = `builtin_${i.id.slice("hot_".length)}`;
+        if (builtinIds.has(builtinId) && active?.id === builtinId) continue;
+      }
+      out.push(withUpdateSource({ ...i, active: active?.id === i.id }));
+    }
+
+    return out;
+  };
+
+  /** 按 id 加载一个角色（内置或已导入）。 */
+  const loadById = async (id: string): Promise<ImportedCharacter | undefined> => {
+    if (id.startsWith("builtin_")) {
+      const hit = (await listBuiltin(builtinRoot)).find((b) => b.id === id);
+      return hit ? hit.load() : undefined;
+    }
+    return loadInstalledAt(charactersRoot, id);
+  };
+
+  /** Electron 的 net.fetch 走系统代理/证书；类型对齐成可注入的 FetchLike。 */
+  const netFetch: FetchLike = (url, init) =>
+    net.fetch(url, init as unknown as RequestInit) as unknown as Promise<FetchResponse>;
+
+  /** 安装成功后，如果换的正是当前角色，直接把内存里的资源换掉，避免画面停在旧包。 */
+  const refreshInstalledCharacter = (installed: ImportedCharacter): void => {
+    const current = host.getView();
+    if (!current) return;
+    const target = installed.meta.id;
+    const wasCurrent =
+      current.id === target ||
+      (current.id.startsWith("builtin_") && target.startsWith("hot_"));
+    if (!wasCurrent) return;
+    host.setCharacter(installed);
+    settings.setCharacterId(installed.view.id);
+    pet?.send({ type: "set-playback", playing: true });
+    panel?.invalidateCharacters();
+    void panel?.pushStatus();
+  };
+
+  const characterUpdates = new CharacterUpdateService({
+    settings: () => settings.all(),
+    appVersion: APP_VERSION,
+    cacheDir: path.join(userData, "character-updates"),
+    installed: listCharacters,
+    install: (bytes, expectedPackId, targetId) =>
+      importPack(bytes, charactersRoot, { expectedPackId, targetId, source: "remote" }),
+    fetchImpl: netFetch,
+    // 内置公钥留空：当前只强制 sha256；将来加签名时在这里放 PEM
+    trustedKeys: [],
+    notify: (title, body) => {
+      if (Notification.isSupported()) new Notification({ title, body }).show();
+      panel?.toast(`${title}：${body}`);
+    },
+    onApplied: refreshInstalledCharacter,
+    onChange: () => void panel?.pushStatus(),
+  });
+
+  // Agent 接入：把外部 Agent 状态灌进 host（唯一写入口）。只装配，不认识具体 Agent。
+  const agents = createAgentHost({
+    host,
+    settings: () => settings.all(),
+    onChange: () => void panel?.pushStatus(),
+    // 会话表是唯一真相：投影给感知层，避免两套 Agent 模型分叉。
+    onSessions: (facts) => perception?.setAgents(facts),
+  });
+
+  // 应用本体自动更新：GitHub Releases（Bsheepcoder/lingwu）。Windows 完整安装；mac 未签名只提示。
+  const appUpdate = new AppUpdateService({
+    updater: autoUpdater as unknown as UpdaterLike,
+    currentVersion: APP_VERSION,
+    releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+    canRun: app.isPackaged,
+    canInstall: process.platform !== "darwin",
+    autoCheckEnabled: () => settings.all().appAutoUpdate !== false,
+    onChange: () => void panel?.pushStatus(),
+    notify: (title, body) => {
+      if (Notification.isSupported()) new Notification({ title, body }).show();
+      panel?.toast(`${title}：${body}`);
+    },
+    onBeforeInstall: () => settings.flush(),
+  });
+
+  const sync = new GitHubSyncService({
+    clientId: process.env.HOMEPORT_GITHUB_CLIENT_ID ?? "",
+    fetchImpl: netFetch,
+    stateFile: path.join(userData, "sync-state.json"),
+    tokenFile: path.join(userData, "sync-token.bin"),
+    charactersRoot,
+    getSettings: () => settings.all(),
+    applySettings: (patch) => {
+      if (patch.theme && isThemePref(patch.theme)) settings.setTheme(patch.theme);
+      if (typeof patch.scale === "number") {
+        restorePos = undefined;
+        settings.setScale(patch.scale);
+      }
+      if (typeof patch.autostart === "boolean") settings.setAutostart(patch.autostart);
+      if (typeof patch.showPet === "boolean") settings.setShowPet(patch.showPet);
+      pet?.send({ type: "set-theme", theme: settings.all().theme });
+      pet?.send({ type: "set-scale", maxEdge: settings.edge() });
+      pet?.setVisible(settings.all().showPet);
+      void panel?.pushStatus();
+    },
+    applyCharacterId: async (id) => {
+      const next = await loadById(id);
+      if (!next) return false;
+      host.setCharacter(next);
+      settings.setCharacterId(next.view.id);
+      await panel?.pushStatus();
+      return true;
+    },
+    setSyncConfig: (config) => settings.setSync(config),
+    listInstalled: () => listInstalled(charactersRoot),
+    importPack: (bytes, opts) => importPack(bytes, charactersRoot, opts),
+    buildExport: async (id) => {
+      const character = await loadById(id);
+      if (!character) throw new Error("找不到要导出的角色");
+      return buildExportPack(character);
+    },
+    onChange: () => void panel?.pushStatus(),
+  });
+
+  /** 按 URL 导入：先下载，再走同一套校验/落盘。 */
+  const importFromUrl = async (url: string): Promise<ImportResult> => {
+    try {
+      const bytes = await fetchBytes(url, netFetch);
+      const character = await importPack(bytes, charactersRoot);
+      host.setCharacter(character);
+      settings.setCharacterId(character.view.id);
+      pet?.send({ type: "set-playback", playing: true });
+      panel?.invalidateCharacters();
+      await panel?.pushStatus();
+      const version = character.meta.version ? ` ${character.meta.version}` : "";
+      return {
+        ok: true,
+        code: character.updated ? "UPDATED" : "IMPORTED",
+        message: `${character.updated ? "已更新" : "已导入"}：${character.view.name}${version}（${character.view.actions.length} 个动作）`,
+        meta: character.meta,
+        warnings: character.warnings,
+        updated: character.updated,
+        previousVersion: character.previousVersion,
+      };
+    } catch (e) {
+      return toImportResult(e);
+    }
+  };
+
+  /**
+   * 更新包可能带来同名角色的新动作。内置角色不在 userData 里，不能被覆盖，
+   * 更新服务会把它落成 `hot_<name>`；这里只在当前用的是内置/热更角色时
+   * 自动切到新资源。用户自己导入的 `char_*` 不抢，避免更新把用户角色换掉。
+   *
+   * 清单随 state.json 持久化，所以主进程更新导致的重启也不会漏掉这一步。
+   */
+  const reloadCurrentCharacter = async (): Promise<boolean> => {
+    const current = host.getView();
+    if (!current) return false;
+
+    const changed = updates.updatedCharacters();
+    if (changed.length === 0) return false;
+
+    let next: ImportedCharacter | undefined;
+    if (current.id.startsWith("builtin_")) {
+      // 内置 id 是 `builtin_<目录名>`，热更 id 是 `hot_<目录名>`；
+      // 用目录名对齐，避免显示名与目录名不一致时切错角色。
+      const hotId = `hot_${current.id.slice("builtin_".length)}`;
+      if (changed.includes(hotId)) next = await loadInstalledAt(charactersRoot, hotId);
+    } else if (current.id.startsWith("hot_") && changed.includes(current.id)) {
+      next = await loadById(current.id);
+    }
+    if (!next) return false;
+
+    host.setCharacter(next);
+    settings.setCharacterId(next.view.id);
+    return true;
+  };
+
+  /** IPC 回来的一律是这一份：宿主的裁决 + 面板的视图与角色清单。 */
+  const status = async (): Promise<DebugStatus> => {
+    const base = panel
+      ? await panel.build()
+      : {
+          ...host.status(),
+          view: "panel" as PanelView,
+          treeCharacterId: undefined,
+          characters: await listCharacters(),
+        };
+    return {
+      ...base,
+      appVersion: APP_VERSION,
+      effectiveVersion: updates.get().current,
+      characterUpdates: characterUpdates.status(),
+      sync: sync.getStatus(),
+      perception: perception?.snapshot(),
+      agents: agents.status(),
+      appUpdate: appUpdate.status(),
+    };
+  };
+
+  /**
+   * 桌宠页重新加载之后，这三样必须重新灌一遍。
+   * 成功路径与回滚路径共用它——分开写一定会有一边漏参数。
+   *
+   * 角色不在这里重发：桌宠页 boot() 已经通过 `pet:character` 拉过当前角色。
+   * 重发 set-character 会把刚恢复的画面重置回 idle，所以这里只补
+   * 比例、位置和当前状态。
+   */
+  const reapplyPetState = (p: PetWindow): void => {
+    p.send({ type: "set-scale", maxEdge: settings.edge() });
+    p.send({ type: "set-theme", theme: settings.all().theme });
+    const saved = settings.all().position;
+    restorePos = saved;
+    if (saved) p.moveTo(saved);
+    const s = host.status();
+    p.send({
+      type: "set-state",
+      state: s.state,
+      group: s.group,
+      actionFile: s.actionFile,
+      actionId: s.actionId,
+    });
+  };
+
+  /** 载入一份渲染层到两个窗口，并等哨兵报告“页面真的跑起来了”。 */
+  const loadRenderer = async (root: string): Promise<boolean> => {
+    await panel?.reload(path.join(root, "debug", "index.html"));
+
+    const panelOk = panel ? await panel.waitBooted("window.__PANEL_BOOTED__ === true") : true;
+    if (!panelOk) return false;
+
+    if (pet) {
+      await pet.load(path.join(root, "pet", "index.html"));
+      const petOk = await pet.waitBooted("window.__PET_BOOTED__ === true");
+      if (!petOk) return false;
+      reapplyPetState(pet);
+    }
+    return true;
+  };
+
+  /**
+   * 应用更新。这是“不关程序”的实现点：
+   *  - 只换渲染层 → 两个窗口 loadFile 一次，进程不动；
+   *  - 动了主进程 → 打包态只能换安装包，开发态 relaunch；
+   *  - 新渲染层没通过启动检查 → 回滚，并如实报失败。
+   */
+  const applyUpdateFlow = async (): Promise<ApplyResult> => {
+    const r = await updates.apply();
+    if (!r.ok) {
+      await panel?.pushStatus();
+      return r;
+    }
+
+    if (r.phase === "needs-restart") {
+      await settings.flush();
+      app.relaunch();
+      app.exit(0);
+      return { ...r, restarted: true, message: `${r.message}，正在重启` };
+    }
+
+    const root = await updates.rendererRoot(path.join(appRoot, "src", "renderer"));
+    const healthy = await loadRenderer(root);
+
+    if (!healthy) {
+      const back = await updates.rollback("新渲染层未通过启动检查");
+      await loadRenderer(back ?? path.join(appRoot, "src", "renderer"));
+      panel?.invalidateCharacters();
+      await panel?.pushStatus();
+      return { ok: false, phase: "error", message: "更新未通过启动检查，已回滚", restarted: false };
+    }
+
+    // 新渲染层已经真的启动：清除 pendingVerify，之后重启不再回滚。
+    await updates.confirm();
+    await reloadCurrentCharacter();
+
+    // 角色可能被换过，清单缓存必须作废
+    panel?.invalidateCharacters();
+    panel?.toast(r.message, "ok");
+    await panel?.pushStatus();
+    return { ...r, restarted: false };
+  };
+
+  app.whenReady().then(async () => {
+    handleMediaProtocol();
+    installAppMenu();
+
+    await settings.load();
+    await updates.init();
+    await updates.check();
+
+    pet = new PetWindow(path.join(preloadDir, "pet.js"), appIcon);
+    // 先按上次设置决定是否显示，再 load；否则隐藏状态会先闪一下。
+    pet.setVisible(settings.all().showPet);
+
+    /**
+     * 感知服务：只读，不改状态。
+     *
+     * `PET_PERCEPTION=0` 时整体不启动，面板卡片自动隐藏、桌宠页继续走旧逻辑。
+     */
+    if (process.env.PET_PERCEPTION !== "0") {
+      perception = new PerceptionService({
+        screens: {
+          getDisplayMatching: (rect) => screen.getDisplayMatching(rect),
+          getAllDisplays: () => screen.getAllDisplays(),
+          getPrimaryDisplay: () => screen.getPrimaryDisplay(),
+        },
+        getBounds: () => pet?.getBoundsRect() ?? { x: 0, y: 0, width: 0, height: 0 },
+        getBody: () => pet?.getVideoHitbox(),
+        isDragging: () => pet?.isDragging() ?? false,
+        onChange: (snapshot) => {
+          pet?.send({ type: "set-placement", placement: placementOf(snapshot) });
+          void panel?.pushStatus();
+        },
+      });
+      // 屏幕增删、缩放变化：立刻重算，跳过节流。
+      const onAdded = (): void => void perception?.refreshDisplays();
+      const onRemoved = (): void => {
+        const saved = settings.all().position;
+        if (saved) pet?.moveTo(saved);
+        perception?.refreshDisplays();
+      };
+      const onMetrics = (): void => {
+        const saved = settings.all().position;
+        if (saved) pet?.moveTo(saved);
+        perception?.refreshDisplays();
+      };
+      screen.on("display-added", onAdded);
+      screen.on("display-removed", onRemoved);
+      screen.on("display-metrics-changed", onMetrics);
+      perception.start(() => {
+        screen.removeListener("display-added", onAdded);
+        screen.removeListener("display-removed", onRemoved);
+        screen.removeListener("display-metrics-changed", onMetrics);
+      });
+    }
+
+    tray = new AppTray({
+      iconDir,
+      tooltip: "灵坞",
+      onActivate: () => panel?.open("panel"),
+      menu: trayMenu,
+    });
+    applyTray();
+
+    // 渲染层根：热更新过就用 userData 里那份，否则用安装目录
+    const rendererRoot = await updates.rendererRoot(path.join(appRoot, "src", "renderer"));
+
+    panel = new DevPanel({
+      preloadPath: path.join(preloadDir, "debug.js"),
+      iconPath: appIcon,
+      htmlPath: path.join(rendererRoot, "debug", "index.html"),
+      charactersRoot,
+      host,
+      /**
+       * 导入成功后做两件事：
+       *  1. 把"当前在用哪只"写进设置——否则重启后按目录名排序兜底，
+       *     可能回到上一次导入的那只，用户会以为"我的角色被换了"；
+       *  2. 让桌宠页恢复播放（导入前可能处于暂停）。
+       */
+      onCharacterImported: () => {
+        const id = host.getView()?.id;
+        if (id) settings.setCharacterId(id);
+        pet?.send({ type: "set-playback", playing: true });
+      },
+      listCharacters,
+      loadCharacter: loadById,
+      characterUpdates: () => characterUpdates.status(),
+      sync: () => sync.getStatus(),
+      importUrl: importFromUrl,
+      versionInfo: () => ({
+        appVersion: APP_VERSION,
+        effectiveVersion: updates.get().current,
+      }),
+    });
+
+    // 默认角色：上次在用的 > 用户导入的 > 内置的那一只。
+    // 这条顺序就是"内置 = 默认选项"的可执行定义。
+    const wanted = settings.all().characterId;
+    let current = wanted ? await loadById(wanted) : undefined;
+    if (!current) {
+      current = (await loadInstalled(charactersRoot)) ?? (await loadBuiltinCharacter(builtinRoot));
+    }
+    if (current) host.setCharacter(current);
+    console.log(`[pack] 当前角色：${current ? `${current.view.name}（${current.view.id}）` : "无"}`);
+
+    await pet.load(path.join(rendererRoot, "pet", "index.html"));
+    // 首次位置落定后再推一次：算上启动恢复的那次 moveTo。
+    perception?.refreshDisplays();
+
+    // 新渲染层是否真的跑起来，决定 pendingVerify 是确认还是回滚。
+    // 这一步以前只在“应用更新”时做，启动时不做，所以计划内重启会被误判成坏更新。
+    const petOk = await pet.waitBooted("window.__PET_BOOTED__ === true");
+    const panelOk = updates.needsVerification()
+      ? await panel?.probe(path.join(rendererRoot, "debug", "index.html")) ?? true
+      : true;
+    if ((!petOk || !panelOk) && updates.needsVerification()) {
+      const back = await updates.rollback("新渲染层未通过启动检查");
+      const fallback = back ?? path.join(appRoot, "src", "renderer");
+      await panel?.reload(path.join(fallback, "debug", "index.html"));
+      await pet.load(path.join(fallback, "pet", "index.html"));
+      panel?.invalidateCharacters();
+      await panel?.pushStatus();
+    } else if (petOk && panelOk && updates.needsVerification()) {
+      await updates.confirm();
+      await reloadCurrentCharacter();
+    } else if (!petOk) {
+      console.error("[update] 桌宠页未通过启动检查，但没有可回滚的更新");
+    } else if (!panelOk) {
+      console.error("[update] 面板渲染层未通过启动检查，但没有可回滚的更新");
+    }
+
+    // 比例、位置和当前状态先灌进去，再让首帧上屏
+    reapplyPetState(pet);
+
+    // 投递箱里有新东西就推面板：放进去自己出现，用户不用点刷新
+    const stopWatch = updates.watch(() => {
+      panel?.invalidateCharacters();
+      void panel?.pushStatus();
+    });
+    app.on("will-quit", stopWatch);
+    app.on("will-quit", () => tray?.destroy());
+    app.on("will-quit", () => void agents.stop());
+    app.on("will-quit", () => perception?.stop());
+    app.on("will-quit", () => appUpdate.stop());
+
+    host.start();
+    // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。
+    void agents.start();
+    // 只在打包态且开启自动检查时才会真正排期（dev 态空转无害）。
+    appUpdate.start();
+
+    await sync.init();
+    const startupSync = settings.all().sync;
+    if (
+      startupSync?.enabled &&
+      (startupSync.syncSettings || startupSync.syncCharacters) &&
+      sync.getStatus().connected
+    ) {
+      void sync
+        .syncNow()
+        .then(async () => {
+          // 同步可能替换了当前角色的角色包；从磁盘重载一次，别让画面停在旧资源。
+          const currentId = host.getView()?.id;
+          if (!currentId) return;
+          const next = await loadById(currentId);
+          if (next) host.setCharacter(next);
+          panel?.invalidateCharacters();
+          await panel?.pushStatus();
+        })
+        .catch((e) => console.error(`[sync] 启动同步后刷新角色失败：${String(e)}`));
+    }
+    if (settings.all().updateCheck) characterUpdates.start();
+
+    // 真的没有角色才开面板引导导入（内置角色在，就不弹）。
+    // `--panel` 是开发入口：不点托盘也能直接看到面板。
+    if (!current || !settings.all().showPet || process.argv.includes("--panel")) {
+      panel.open("panel");
+    }
+
+    // 命令行指定的包（win/linux）与 Finder 双击（mac）走同一条导入路径
+    const fromArgv = process.argv.find(
+      (a) => !/^https?:\/\//i.test(a) && /\.(zip|petpkg)$/i.test(a),
+    );
+    await importPaths([...(fromArgv ? [fromArgv] : []), ...pendingOpen]);
+    pendingOpen.length = 0;
+
+    // CLI：--import-url <https://...>；适合脚本/CI 直接投递
+    const urlIndex = process.argv.indexOf("--import-url");
+    const urlArg = urlIndex >= 0 ? process.argv[urlIndex + 1] : undefined;
+    if (urlArg && /^https:\/\//i.test(urlArg)) {
+      const r = await importFromUrl(urlArg);
+      panel.open("library");
+      panel.toast(r.message, r.ok ? "ok" : "error");
+    }
+
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) panel?.open("panel");
+    });
+
+    // ── 冒烟模式：只用于 CI/本地验证，正常启动不会进这里 ──
+    if (process.env.PET_SMOKE_OUT) {
+      await runSmoke(host, pet, panel);
+    }
+
+    // ── UI 审计：逐视图测量尺寸/溢出/对比度，产出 report.json + 截图 ──
+    if (process.env.PET_UI_AUDIT) {
+      await runUiAudit({ outDir: process.env.PET_UI_AUDIT, panel }).catch((e) => {
+        console.error(`[ui-audit] 失败：${String(e)}`);
+        app.exit(3);
+      });
+    }
+
+    // ── 更新冒烟：真窗口 + 真包，证明热更与回滚都能用 ──
+    if (process.env.PET_UPDATE_SMOKE) {
+      await runUpdateSmoke({
+        outDir: process.env.PET_UPDATE_SMOKE,
+        updates,
+        panel,
+        apply: applyUpdateFlow,
+      });
+    }
+  });
+
+  // ── IPC：状态入口（面板 + 将来的适配器共用） ──────────────
+  ipcMain.handle("state:apply", async (_e, state: unknown) => {
+    host.apply(state, "panel");
+    return status();
+  });
+
+  ipcMain.handle("debug:flood", async (_e, count: unknown) => {
+    const n = typeof count === "number" ? Math.max(1, Math.min(200, count)) : 30;
+    host.flood(n, UNIFIED_STATES as readonly UnifiedState[]);
+    return status();
+  });
+
+  ipcMain.handle("debug:status", () => status());
+
+  ipcMain.handle("debug:import", async () => panel?.pickAndImport() ?? { ok: false, message: "面板未就绪" });
+
+  // ── IPC：面板视图与设置 ──────────────────────────────
+  ipcMain.handle("panel:view", async (_e, view: unknown) => {
+    if (isPanelView(view)) panel?.setView(view);
+    return status();
+  });
+
+  /** 状态树：读任意已装角色（不必切换它），并记住观察对象。 */
+  ipcMain.handle("characters:detail", async (_e, id: unknown) => {
+    if (typeof id !== "string") return undefined;
+    const character = await loadById(id);
+    return character?.view;
+  });
+
+  ipcMain.handle("characters:open-tree", async (_e, id: unknown) => {
+    if (typeof id === "string") {
+      const found = (await listCharacters()).some((c) => c.id === id);
+      if (found) {
+        panel?.setTreeCharacter(id);
+        panel?.setView("tree");
+      }
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:theme", async (_e, theme: unknown) => {
+    if (isThemePref(theme)) {
+      settings.setTheme(theme);
+      // 桌宠页不在面板里，必须单独通知，否则只有面板变、悬停按钮不变。
+      pet?.send({ type: "set-theme", theme });
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:scale", async (_e, pos: unknown) => {
+    if (typeof pos === "number" && Number.isFinite(pos)) {
+      // 用户主动调比例：按中心锚点缩放，不再套用启动恢复位置。
+      restorePos = undefined;
+      settings.setScale(pos);
+      pet?.send({ type: "set-scale", maxEdge: settings.edge() });
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:autostart", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setAutostart(on);
+      // 开发态没有真正的 exe，写了也是错的，干脆不写
+      if (app.isPackaged) {
+        app.setLoginItemSettings({ openAtLogin: on, openAsHidden: true });
+      }
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:show-pet", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setShowPet(on);
+      pet?.setVisible(on);
+      tray?.refreshMenu();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:tray", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setTray(on);
+      applyTray();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:preview-collapsed", async (_e, on: unknown) => {
+    if (typeof on === "boolean") settings.setPreviewCollapsed(on);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:update-prefs", async (_e, patch: unknown) => {
+    if (patch && typeof patch === "object") {
+      const p = patch as Record<string, unknown>;
+      settings.setUpdatePrefs({
+        updateCheck: typeof p.updateCheck === "boolean" ? p.updateCheck : undefined,
+        updateBehavior: isUpdateBehavior(p.updateBehavior) ? p.updateBehavior : undefined,
+      });
+      if (settings.all().updateCheck) characterUpdates.start();
+      else characterUpdates.stop();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("import:url", async (_e, url: unknown): Promise<ImportResult> => {
+    if (typeof url !== "string" || !url.trim()) {
+      return { ok: false, code: "BAD_URL", message: "地址为空", warnings: [] };
+    }
+    const r = await importFromUrl(url.trim());
+    panel?.open("library");
+    panel?.toast(r.message, r.ok ? "ok" : "error");
+    return r;
+  });
+
+  ipcMain.handle("characters:check-updates", async () => {
+    const s = await characterUpdates.check(true);
+    await panel?.pushStatus();
+    return s;
+  });
+
+  ipcMain.handle("characters:check-update", async (_e, id: unknown) => {
+    if (typeof id !== "string") return characterUpdates.status();
+    const s = await characterUpdates.checkOne(id);
+    await panel?.pushStatus();
+    return s;
+  });
+
+  ipcMain.handle("characters:update-source", async (_e, id: unknown, url: unknown) => {
+    if (typeof id !== "string") return status();
+    const summary = (await listCharacters()).find((c) => c.id === id);
+    if (!summary) return status();
+    const raw = typeof url === "string" ? url.trim() : "";
+    if (raw) {
+      try {
+        assertHttps(raw);
+      } catch (e) {
+        panel?.toast(e instanceof Error ? e.message : "更新地址不合法", "error");
+        return status();
+      }
+    }
+    settings.setCharacterUpdateSource(summary.meta.packId ?? summary.id, raw);
+    panel?.invalidateCharacters();
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("characters:import-update", async (_e, id: unknown): Promise<ImportResult> => {
+    if (typeof id !== "string") {
+      return { ok: false, code: "BAD_ID", message: "角色 id 非法", warnings: [] };
+    }
+    const summary = (await listCharacters()).find((c) => c.id === id);
+    if (!summary) {
+      return { ok: false, code: "NOT_FOUND", message: "找不到这个角色", warnings: [] };
+    }
+    const r = await panel?.pickAndImportUpdate(summary) ?? {
+      ok: false,
+      code: "NO_PANEL",
+      message: "面板未就绪",
+      warnings: [],
+    };
+    panel?.invalidateCharacters();
+    await panel?.pushStatus();
+    return r;
+  });
+
+  ipcMain.handle("characters:apply-update", async (_e, id: unknown): Promise<ImportResult> => {
+    if (typeof id !== "string") {
+      return { ok: false, code: "BAD_ID", message: "角色 id 非法", warnings: [] };
+    }
+    const r = await characterUpdates.apply(id);
+    if (r.ok) panel?.invalidateCharacters();
+    await panel?.pushStatus();
+    return r;
+  });
+
+  ipcMain.handle("characters:rollback", async (_e, id: unknown): Promise<ImportResult> => {
+    if (typeof id !== "string") {
+      return { ok: false, code: "BAD_ID", message: "角色 id 非法", warnings: [] };
+    }
+    try {
+      const restored = await rollbackInstalled(charactersRoot, id);
+      if (!restored) {
+        return { ok: false, code: "NO_PREVIOUS", message: "没有可回退的上一版", warnings: [] };
+      }
+      if (host.getView()?.id === id) {
+        host.setCharacter(restored);
+        settings.setCharacterId(restored.view.id);
+      }
+      panel?.invalidateCharacters();
+      await panel?.pushStatus();
+      return {
+        ok: true,
+        code: "ROLLED_BACK",
+        message: `已回退到 ${restored.meta.version ?? "上一版"}`,
+        meta: restored.meta,
+        warnings: restored.warnings,
+      };
+    } catch (e) {
+      return toImportResult(e);
+    }
+  });
+
+  ipcMain.handle("characters:export", async (_e, id: unknown): Promise<ExportResult> => {
+    if (typeof id !== "string") {
+      return { ok: false, message: "角色 id 非法", warnings: [] };
+    }
+    try {
+      return (
+        (await panel?.exportCharacter(id)) ?? {
+          ok: false,
+          message: "面板未就绪",
+          warnings: [],
+        }
+      );
+    } catch (e) {
+      return {
+        ok: false,
+        message: e instanceof Error ? e.message : String(e),
+        warnings: [],
+      };
+    }
+  });
+
+  // ── GitHub 多端同步 ──────────────────────────────────────
+  const syncConfigOf = (v: unknown): GitHubSyncConfig | undefined => {
+    if (!v || typeof v !== "object") return undefined;
+    const c = v as Record<string, unknown>;
+    if (
+      typeof c.owner !== "string" ||
+      typeof c.repo !== "string" ||
+      typeof c.branch !== "string"
+    ) {
+      return undefined;
+    }
+    const ref = parseRepoAddress(`${c.owner.trim()}/${c.repo.trim()}`);
+    const branch = c.branch.trim() || "main";
+    if (!ref || /[\s~^:?*[\]\\]/.test(branch) || branch.length > 250) return undefined;
+    return {
+      enabled: typeof c.enabled === "boolean" ? c.enabled : false,
+      syncSettings: typeof c.syncSettings === "boolean" ? c.syncSettings : true,
+      syncCharacters: typeof c.syncCharacters === "boolean" ? c.syncCharacters : true,
+      owner: ref.owner,
+      repo: ref.repo,
+      branch,
+    };
+  };
+
+  ipcMain.handle("sync:connect", async () => {
+    const s = await sync.connect();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:poll", async () => {
+    const s = await sync.poll();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:set-token", async (_e, token: unknown) => {
+    const s = typeof token === "string" ? await sync.setToken(token) : sync.getStatus();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:test", async (_e, input: unknown) => {
+    if (!input || typeof input !== "object") return sync.getStatus();
+    const raw = input as Record<string, unknown>;
+    const repoUrl = typeof raw.repoUrl === "string" ? raw.repoUrl : "";
+    const branch = typeof raw.branch === "string" ? raw.branch : "main";
+    const token = typeof raw.token === "string" ? raw.token : undefined;
+    if (!parseRepoAddress(repoUrl)) {
+      panel?.toast("仓库地址应形如 https://github.com/owner/repo", "error");
+      return sync.getStatus();
+    }
+    const typed: GitHubSyncTestInput = { repoUrl, branch, token };
+    const s = await sync.test(typed);
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:config", async (_e, cfg: unknown) => {
+    const parsed = syncConfigOf(cfg);
+    if (parsed) await sync.configure(parsed);
+    await panel?.pushStatus();
+    return status();
+  });
+  ipcMain.handle("sync:now", async () => {
+    const s = await sync.syncNow();
+    // 同步可能更新了当前角色的包：从磁盘重载一次，避免画面还停在旧资源
+    const current = host.getView();
+    if (current) {
+      const next = await loadById(current.id);
+      if (next) host.setCharacter(next);
+    }
+    panel?.invalidateCharacters();
+    await panel?.pushStatus();
+    return s;
+  });
+  ipcMain.handle("sync:disconnect", async () => {
+    await sync.disconnect();
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("action:play", async (_e, actionId: unknown) => {
+    if (typeof actionId === "string") host.playAction(actionId);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("characters:use", async (_e, id: unknown) => {
+    if (typeof id === "string") {
+      const loaded = await loadById(id);
+      if (loaded) {
+        host.setCharacter(loaded);
+        settings.setCharacterId(loaded.view.id);
+        pet?.send({ type: "set-playback", playing: true });
+      } else {
+        console.error(`[pack] 切换角色失败：${id}`);
+        panel?.toast(`「${id}」加载失败，还在用上一只`, "error");
+      }
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("app:version", () => ({ app: APP_VERSION, effective: updates.get().current }));
+
+  // ── IPC：Agent 接入开关 ─────────────────────────────────
+  ipcMain.handle("agents:set-enabled", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setAgentsEnabled(on);
+      await agents.applySettings();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("agents:adapter-enabled", async (_e, id: unknown, on: unknown) => {
+    if (typeof id === "string" && typeof on === "boolean") {
+      settings.setAgentAdapterEnabled(id, on);
+      await agents.applySettings();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  // ── IPC：应用本体自动更新 ───────────────────────────────
+  ipcMain.handle("app-update:check", async () => {
+    const s = await appUpdate.check();
+    await panel?.pushStatus();
+    return s;
+  });
+
+  ipcMain.handle("app-update:download", async () => {
+    const s = await appUpdate.download();
+    await panel?.pushStatus();
+    return s;
+  });
+
+  ipcMain.handle("app-update:install", async () => {
+    const ok = await appUpdate.install();
+    await panel?.pushStatus();
+    return ok;
+  });
+
+  ipcMain.on("app-update:open-release", () => {
+    void shell.openExternal(appUpdate.status().releaseUrl);
+  });
+
+  ipcMain.handle("settings:app-auto-update", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setAppAutoUpdate(on);
+      appUpdate.syncSchedule();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("update:check", async () => {
+    await updates.check();
+    await panel?.pushStatus();
+    return status();
+  });
+
+  /**
+   * 应用更新。这是"不关程序"的实现点：
+   *  - 只换渲染层 → 两个窗口 loadFile 一次，进程不动；
+   *  - 动了主进程 → app.relaunch()，如实重启。
+   */
+  ipcMain.handle("update:apply", () => applyUpdateFlow());
+
+  ipcMain.on("update:open-folder", () => {
+    void shell.openPath(updates.get().inboxDir);
+  });
+
+  ipcMain.on("shell:open-external", (_e, url: unknown) => {
+    if (typeof url === "string" && /^https:\/\//i.test(url)) void shell.openExternal(url);
+  });
+
+  /**
+   * 手动回滚到上一版。
+   *
+   * 渲染层路径变了，已加载的页面不会自己换，所以这里必须重启——是全面板
+   * 唯一一个“点了就得重启”的操作，文案要说清楚。
+   */
+  ipcMain.handle("update:rollback", async (): Promise<ApplyResult> => {
+    const prev = updates.get().previous;
+    if (!prev) {
+      return { ok: false, phase: "idle", message: "没有可回退的上一版", restarted: false };
+    }
+    const back = await updates.rollback(`手动回退到 ${prev.version}`);
+    if (back === undefined && updates.get().phase === "error") {
+      const msg = updates.get().error ?? "回滚失败";
+      await panel?.pushStatus();
+      return { ok: false, phase: "error", message: msg, restarted: false };
+    }
+    await settings.flush();
+    app.relaunch();
+    app.exit(0);
+    return {
+      ok: true,
+      phase: "applied",
+      message: `已回退到 ${prev.version}，正在重启`,
+      restarted: true,
+    };
+  });
+
+  ipcMain.on("panel:minimize", () => panel?.minimize());
+  ipcMain.on("panel:close", () => panel?.close());
+
+  ipcMain.on("app:quit", () => {
+    void settings.flush().finally(() => app.quit());
+  });
+
+  // ── IPC：桌宠页回执 ──────────────────────────────────
+  ipcMain.on("pet:content-size", (_e, size: { width: number; height: number }) => {
+    pet?.setContentSize(size, restorePos ? "topLeft" : "center");
+    if (restorePos) pet?.moveTo(restorePos);
+    perception?.notifyPetChanged();
+  });
+
+  ipcMain.on("pet:video-hitbox", (_e, hitbox: { x: number; y: number; width: number; height: number } | undefined) => {
+    pet?.setVideoHitbox(hitbox);
+    perception?.notifyPetChanged();
+  });
+
+  ipcMain.on("pet:drag-begin", () => {
+    pet?.beginDrag();
+    perception?.notifyPetChanged();
+  });
+  ipcMain.on("pet:drag-move", () => {
+    pet?.dragMove();
+    perception?.notifyPetChanged();
+  });
+  ipcMain.on("pet:drag-end", () => {
+    restorePos = undefined;
+    pet?.endDrag();
+    // 位置不是设置项，是它自己的记性：松手就记，不清空
+    const b = pet?.win.getBounds();
+    if (b) settings.setPosition({ x: b.x, y: b.y });
+    // 松手立刻推一次，不等 100ms 节流。
+    perception?.refreshDisplays();
+  });
+
+  ipcMain.on("pet:open-menu", () => {
+    if (!pet) return;
+    pet.popupMenu([
+      { label: "打开面板…", click: () => panel?.open("panel") },
+      { label: "角色库…", click: () => panel?.open("library") },
+      {
+        label: "隐藏桌宠",
+        click: () => hidePet(true),
+      },
+      {
+        label: "导入角色包…",
+        click: () => {
+          void (async () => {
+            const p = panel;
+            if (!p) return;
+            const r = await p.pickAndImport();
+            if (r.message === "已取消") return;
+            p.open("library");
+            p.toast(r.message, r.ok ? "ok" : "error");
+          })();
+        },
+      },
+      { label: "设置…", click: () => panel?.open("settings") },
+      { type: "separator" },
+      { label: "退出", role: "quit" },
+    ]);
+  });
+
+  ipcMain.on("pet:open-panel", (_e, view: unknown) => {
+    if (isPanelView(view)) panel?.open(view);
+  });
+
+  ipcMain.on("pet:hide", () => hidePet(false));
+
+  function hidePet(openSettings: boolean): void {
+    settings.setShowPet(false);
+    pet?.setVisible(false);
+    tray?.refreshMenu();
+    if (openSettings) panel?.open("settings");
+    panel?.toast("桌宠已隐藏，可在「设置 → 在桌面显示」重新打开");
+    void panel?.pushStatus();
+  }
+
+  function applyTray(): void {
+    if (!tray) return;
+    if (settings.all().tray) {
+      if (!tray.create()) console.warn("[tray] 创建失败，已跳过");
+    } else {
+      tray.destroy();
+    }
+  }
+
+  function trayMenu(): MenuItemConstructorOptions[] {
+    const visible = settings.all().showPet;
+    return [
+      { label: "打开面板…", click: () => panel?.open("panel") },
+      { label: "角色库…", click: () => panel?.open("library") },
+      {
+        label: visible ? "隐藏桌宠" : "显示桌宠",
+        click: () => {
+          const next = !settings.all().showPet;
+          settings.setShowPet(next);
+          pet?.setVisible(next);
+          tray?.refreshMenu();
+          void panel?.pushStatus();
+        },
+      },
+      { label: "设置…", click: () => panel?.open("settings") },
+      { type: "separator" },
+      { label: "退出", click: () => app.quit() },
+    ];
+  }
+
+  ipcMain.handle("pet:character", () => host.getView());
+
+  app.on("window-all-closed", () => {
+    host.stop();
+    void settings.flush();
+    if (process.platform !== "darwin") app.quit();
+  });
+}
+
+/** 把快照收敛成桌宠页真正会用的那几项。 */
+function placementOf(snapshot: PerceptionSnapshot): PlacementCommand {
+  const display = snapshot.displays.find((d) => d.id === snapshot.pet.displayId);
+  return {
+    edges: snapshot.pet.edges,
+    corner: snapshot.pet.corner,
+    visibleRatio: snapshot.pet.visibleRatio,
+    space: snapshot.pet.space,
+    displayWidth: display?.workArea.width ?? 0,
+    displayHeight: display?.workArea.height ?? 0,
+  };
+}
+
+/** 面板视图的白名单。`unknown` 从 IPC 过来，不能直接信。 */
+function isPanelView(v: unknown): v is PanelView {
+  return (
+    v === "panel" ||
+    v === "library" ||
+    v === "tree" ||
+    v === "plugins" ||
+    v === "scenes" ||
+    v === "settings"
+  );
+}
+
+/**
+ * macOS 必须有应用菜单：Cmd+Q / Cmd+C / Cmd+V 由菜单 role 提供，
+ * 没有菜单这些快捷键全部失效。Windows 上 frameless 窗口看不见菜单，置空无妨。
+ */
+function installAppMenu(): void {
+  if (process.platform !== "darwin") {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      { role: "appMenu" },
+      { role: "editMenu" },
+      { role: "windowMenu" },
+    ]),
+  );
+}
+
+/**
+ * UI 审计：把六个视图逐个打开，注入 scripts/ui-probe.js 测量，并存一张截图。
+ *
+ * 为什么不是"看一眼"：尺寸、溢出、字号、点击目标、对比度都能算出来。
+ * 算出来的东西可以复测，肉眼不能。
+ */
+async function runUiAudit(opts: { outDir: string; panel: DevPanel | undefined }): Promise<void> {
+  const { mkdir, readFile, writeFile } = await import("node:fs/promises");
+  await mkdir(opts.outDir, { recursive: true });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const panel = opts.panel;
+  if (!panel) {
+    await writeFile(path.join(opts.outDir, "report.json"), JSON.stringify({ error: "面板未就绪" }, null, 2), "utf8");
+    app.exit(1);
+    return;
+  }
+
+  // 审计探针不在安装包里（scripts/ 不进 asar）：打包态跑到这里说明是误用，
+  // 直接说清楚并退出，不要留下一个"进程活着但什么都不做"的悬挂窗口。
+  if (app.isPackaged || !existsSync(path.join(appRoot, "scripts", "ui-probe.js"))) {
+    await writeFile(
+      path.join(opts.outDir, "report.json"),
+      JSON.stringify({ error: "UI 审计只能在开发态运行（需要 scripts/ui-probe.js）" }, null, 2),
+      "utf8",
+    );
+    console.error("[ui-audit] 打包态不支持 UI 审计，请用 npm run audit:ui");
+    app.exit(2);
+    return;
+  }
+
+  const probe = await readFile(path.join(appRoot, "scripts", "ui-probe.js"), "utf8");
+  const views: PanelView[] = ["panel", "library", "tree", "plugins", "scenes", "settings"];
+  const report: Record<string, unknown>[] = [];
+
+  panel.open("panel");
+  await wait(1000);
+
+  // 开机导入留下的回执（双击坏包要靠它解释），在视图切换之前取样
+  const toastAtStart = await panel.evaluate(`(() => {
+    const el = document.getElementById("toast");
+    if (!el) return null;
+    return { hidden: el.hidden, kind: el.dataset.kind || "", text: el.textContent || "" };
+  })()`);
+
+  for (const view of views) {
+    panel.setView(view);
+    await wait(650);
+    // 状态树默认是收起的：展开第一条分支，让详情区也进入测量。
+    if (view === "tree") {
+      await panel.evaluate(
+        `document.querySelector(".tree-branch-row")?.click(), true`,
+      );
+      await wait(200);
+    }
+    const data = await panel.evaluate(`(() => {
+${probe}
+})()`);
+    const png = await panel.capturePng();
+    if (png) await writeFile(path.join(opts.outDir, `${view}.png`), png);
+    report.push({ view, data });
+  }
+
+  // 操作回执：出现要可见、要在窗口内、几秒后要自己消失
+  const toastCheck = await panel.evaluate(`(async () => {
+    const el = document.getElementById("toast");
+    if (!el) return { error: "页面里没有 #toast" };
+    if (typeof window.__toast !== "function") return { error: "没有 __toast 钩子" };
+    window.__toast("这是一条测试回执：导入角色包会在这里回话", "ok");
+    await new Promise((r) => setTimeout(r, 320));
+    const b = el.getBoundingClientRect();
+    const shown = {
+      hidden: el.hidden,
+      on: el.dataset.on,
+      w: Math.round(b.width),
+      h: Math.round(b.height),
+      right: Math.round(b.right),
+      bottom: Math.round(b.bottom),
+      text: el.textContent || "",
+      font: getComputedStyle(el).fontSize,
+    };
+    const shiftsLayout = document.documentElement.scrollHeight > innerHeight + 1;
+    await new Promise((r) => setTimeout(r, 4200));
+    return { shown, shiftsLayout, after: { hidden: el.hidden, on: el.dataset.on } };
+  })()`);
+
+  const payload = { views: report, toastAtStart, toast: toastCheck };
+  await writeFile(path.join(opts.outDir, "report.json"), JSON.stringify(payload, null, 2), "utf8");
+  console.log(`[ui-audit] ${report.length} 个视图 → ${opts.outDir}`);
+  await wait(150);
+  app.exit(0);
+}
+
+/**
+ * 更新冒烟：检查 → 应用 → 健康检查 / 回滚，然后把结果写成报告。
+ *
+ * 为什么必须跑真窗口：回滚能不能兜住坏渲染层，只有"真的把页面加载进去
+ * 并等哨兵"才能回答。单测只能证明文件换对了。
+ */
+async function runUpdateSmoke(opts: {
+  outDir: string;
+  updates: UpdateService;
+  panel: DevPanel | undefined;
+  apply: () => Promise<ApplyResult>;
+}): Promise<void> {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  await mkdir(opts.outDir, { recursive: true });
+
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // 面板要真开着，截图上才能看到横幅
+  opts.panel?.open("panel");
+  await wait(900);
+
+  const checked = await opts.updates.check();
+  // 应用前先量一次提示点：有更新必须看得见，否则"有更新就提示"无从验证
+  const beforeApply = await opts.panel?.evaluate(
+    `(() => {
+      const a = document.getElementById("s-update-action");
+      return {
+        action: a ? (a.textContent || "").trim() : "",
+        dot: !document.getElementById("s-update-dot")?.hidden,
+      };
+    })()`,
+  );
+  const result = await opts.apply();
+  await wait(600);
+
+  const png = await opts.panel?.capturePng();
+  if (png) await writeFile(`${opts.outDir}/panel.png`, png);
+
+  // 设置页的"软件更新"行：必须确认它没有把卡片顶出去、页脚还在
+  opts.panel?.setView("settings");
+  await wait(500);
+  // 设置页现在是分类 Tab，更新行在「更新」页里；先切过去再量。
+  await opts.panel?.evaluate(
+    `document.querySelector('[data-settings-tab="update"]')?.click(), true`,
+  );
+  await wait(250);
+  const settingsPng = await opts.panel?.capturePng();
+  if (settingsPng) await writeFile(`${opts.outDir}/settings.png`, settingsPng);
+
+  // OCR 认不出小字，所以直接问 DOM：那一行到底有没有被排版进来、有没有被裁掉
+  const probe = await opts.panel?.evaluate(
+    `(() => {
+      const d = document.getElementById("s-update-dir");
+      const b = d.getBoundingClientRect();
+      const a = document.getElementById("s-update-action");
+      const scroller = d.closest(".view-scroll");
+      const sr = scroller ? scroller.getBoundingClientRect() : null;
+      const doc = document.documentElement;
+      const scrollTop = scroller ? scroller.scrollTop : 0;
+      return {
+        width: Math.round(b.width),
+        bottom: Math.round(b.bottom),
+        text: d.textContent || "",
+        title: d.title || "",
+        action: a ? (a.textContent || "").trim() : "",
+        dot: !document.getElementById("s-update-dot")?.hidden,
+        // 设置页是内滚的（.view-scroll），"在首屏"不等于"没被裁"：
+        // 换成内容坐标：视口位置 - 容器顶 + 已滚动量 = 它在内容里的绝对底部
+        contentBottom: Math.round(b.bottom - (sr ? sr.top : 0) + scrollTop),
+        contentHeight: scroller ? scroller.scrollHeight : Math.round(doc.scrollHeight),
+        scrollable: scroller ? scroller.scrollHeight > scroller.clientHeight + 1 : false,
+        overflowX: doc.scrollWidth > window.innerWidth + 1,
+        overflowY: doc.scrollHeight > window.innerHeight + 1,
+      };
+    })()`,
+  );
+
+  const report = {
+    checked: {
+      phase: checked.phase,
+      version: checked.version,
+      current: checked.current,
+      changes: checked.changes,
+      error: checked.error,
+    },
+    apply: result,
+    beforeApply,
+    final: opts.updates.get(),
+    settingsRow: probe,
+  };
+  await writeFile(`${opts.outDir}/report.json`, JSON.stringify(report, null, 2), "utf8");
+  console.log("[smoke:update] " + JSON.stringify(report));
+
+  await wait(200);
+  app.exit(0);
+}
+
+/**
+ * 冒烟：把 8 个状态逐个灌进去，每个状态截一张 PNG。
+ *
+ * 这是唯一能证明"真的解出了 alpha 画面"的手段——单测只能证明串到了哪一步。
+ */
+async function runSmoke(
+  host: StateHost,
+  pet: PetWindow,
+  panel: DevPanel | undefined,
+): Promise<void> {
+  const outDir = process.env.PET_SMOKE_OUT as string;
+  const { mkdir, writeFile } = await import("node:fs/promises");
+
+  await mkdir(outDir, { recursive: true });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const results: { state: string; group?: string; action?: string; bytes: number }[] = [];
+
+  for (const state of UNIFIED_STATES) {
+    host.apply(state, "smoke");
+    await wait(900); // 让状态机驻留 + 首帧解码完成
+
+    const status = host.status();
+    const png = await capturePngWithTimeout(pet.win);
+    if (png) await writeFile(`${outDir}/${state}.png`, png);
+    results.push({
+      state,
+      group: status.group,
+      action: status.actionFile ?? undefined,
+      bytes: png?.byteLength ?? 0,
+    });
+  }
+
+  await writeFile(`${outDir}/report.json`, JSON.stringify(results, null, 2), "utf8");
+  console.log("[smoke] " + JSON.stringify(results));
+  panel?.pushStatus();
+
+  await wait(300);
+  app.exit(0);
+}

@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 类型 + 单测：两个目标平台都跑，因为平台分支虽少但不是零
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      # 注意：@desktop-pet/core 通过 prepare 钩子在 npm ci 时构建。
+      # 若某天换成 npm install --ignore-scripts，这里会以 TS2307 失败。
+      - name: 类型检查
+        run: npm run typecheck
+
+      - name: 单测
+        run: npm test
+
+  # 面板 UI 审计：只在 macOS 跑（需要真窗口），不阻塞合并
+  ui-audit:
+    name: ui-audit (macOS)
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: 测量六个视图
+        run: npm run audit:ui
+
+      - name: 带更新横幅再测一轮
+        run: |
+          VERSION=$(node -p "const p=require('./apps/desktop/package.json').version.split('.').map(Number); p[p.length-1]++; p.join('.')")
+          npm run update:pack -- --version "$VERSION" --notes "ci"
+          npm run audit:ui -- --banner
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-audit
+          path: apps/desktop/.ui-audit/
+          retention-days: 7

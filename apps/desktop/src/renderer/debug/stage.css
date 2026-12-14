@@ -1,0 +1,175 @@
+/*
+ * 左栏舞台：光、影、地面、角色与场景切换。
+ * 只消费 tokens.css 的变量。
+ */
+/* ── 左栏舞台 ─────────────────────────────────────────── */
+
+.stage {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-lg);
+	background: var(--stage-bg);
+	box-shadow: inset 0 0 0 1px var(--stage-edge);
+	transition: opacity var(--dur-fast) ease;
+}
+
+.stage-art {
+	position: relative;
+	display: flex;
+	flex: 1;
+	align-items: flex-end;
+	justify-content: center;
+	min-height: 0;
+	overflow: hidden;
+	padding: var(--space-2) var(--space-2) 2px;
+}
+
+.stage-light,
+.stage-back,
+.stage-floor,
+.stage-vignette {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.stage-light {
+	background:
+		radial-gradient(60% 42% at 50% 12%, var(--stage-glow), transparent 70%),
+		radial-gradient(50% 38% at 75% 35%, var(--stage-glow), transparent 72%);
+}
+
+.stage-back {
+	background:
+		radial-gradient(52% 40% at 50% 45%, color-mix(in srgb, var(--stage-bg) 55%, transparent), transparent 72%);
+}
+
+.stage-floor {
+	inset: auto 0 0;
+	height: 38%;
+	background: linear-gradient(to top, var(--stage-floor), transparent);
+}
+
+.stage-vignette {
+	box-shadow: inset 0 0 90px 28px var(--stage-vignette);
+}
+
+.light .stage-vignette {
+	box-shadow: inset 0 0 80px 24px var(--stage-vignette);
+}
+
+.stage-body {
+	position: relative;
+	z-index: 1;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	padding-bottom: var(--space-1);
+}
+
+.stage-body::after {
+	content: "";
+	position: absolute;
+	left: 50%;
+	bottom: 2px;
+	width: 196px;
+	height: 24px;
+	transform: translateX(-50%);
+	border-radius: 50%;
+	background: radial-gradient(closest-side, var(--stage-contact), transparent 72%);
+	filter: blur(3px);
+	pointer-events: none;
+}
+
+.light .stage-body::after {
+	background: radial-gradient(closest-side, var(--stage-contact), transparent 72%);
+}
+
+.portrait {
+	position: relative;
+	z-index: 1;
+	width: 296px;
+	height: 296px;
+	object-fit: contain;
+	filter: drop-shadow(0 4px 10px var(--stage-drop));
+}
+
+.stage-video {
+	display: block;
+	background: transparent;
+}
+
+.light .portrait {
+	filter: drop-shadow(0 4px 10px var(--stage-drop));
+}
+
+.stage-empty {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	color: var(--quiet);
+	text-align: center;
+}
+
+.stage-empty .i {
+	margin-bottom: 4px;
+	color: var(--tick);
+}
+
+.stage-empty-title {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-body);
+}
+
+.stage-empty-note {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.stage-caption {
+	position: relative;
+	z-index: 2;
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4) var(--space-4);
+	border-top: 1px solid var(--line);
+	background: color-mix(in srgb, var(--stage-bg) 86%, var(--panel));
+}
+
+.stage-name {
+	overflow: hidden;
+	color: var(--fg);
+	font-family: var(--font-display);
+	font-size: var(--text-base);
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.stage-meta {
+	flex: none;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+@media (max-width: 920px) {
+	.portrait {
+		width: 284px;
+		height: 284px;
+	}
+}

@@ -1,0 +1,614 @@
+/**
+ * 浏览器预览桥。
+ *
+ * `index.html` 被直接打开时没有 preload，`window.debug` 不存在。
+ * 这里提供一份同形状的假桥，让六个视图、主题、滑条和回执都能在浏览器里
+ * 单独验收；所有会改系统的操作都只回一句“预览模式”。
+ */
+
+import type {
+  ActionView,
+  AppUpdateStatus,
+  CharacterView,
+  CharacterSummary,
+  DebugBridge,
+  DebugStatus,
+  PanelView,
+  SceneView,
+  ThemePref,
+  UnifiedState,
+} from "../../shared/ipc";
+import type { PerceptionSnapshot } from "../../shared/perception";
+
+/** 预览服务把 resources/characters 挂在 /media 下，所以浏览器里也能播真动画。 */
+const MEDIA = "/media/dafiyu";
+
+const ACTIONS: Record<string, ActionView[]> = {
+  idle: [
+    {
+      id: "preview-idle-1",
+      name: "东张西望",
+      group: "idle",
+      url: `${MEDIA}/idle/act_7edad9fdfef9.webm`,
+      loop: true,
+    },
+  ],
+  rest: [
+    {
+      id: "preview-rest-1",
+      name: "抱腿坐着打盹",
+      group: "rest",
+      url: `${MEDIA}/resting/act_8b21cf2aa529.webm`,
+      loop: true,
+    },
+  ],
+  alert: [
+    {
+      id: "preview-alert-1",
+      name: "放大镜",
+      group: "alert",
+      url: `${MEDIA}/feedback/act_56dacc726cad.webm`,
+      loop: true,
+    },
+    {
+      id: "preview-alert-2",
+      name: "跳跳举手",
+      group: "alert",
+      url: `${MEDIA}/feedback/act_617447a5d4c9.webm`,
+      loop: true,
+    },
+  ],
+};
+
+const ALL_ACTIONS = [...ACTIONS.idle!, ...ACTIONS.rest!, ...ACTIONS.alert!];
+
+const SCENES: SceneView[] = [
+  { key: "idle", label: "待机", group: "idle", actions: ACTIONS.idle!, required: true },
+  {
+    key: "working",
+    label: "工作",
+    group: "work",
+    actions: [],
+    required: true,
+    fallback: "work → think → idle",
+  },
+  { key: "resting", label: "休息", group: "rest", actions: ACTIONS.rest!, required: true },
+  { key: "feedback", label: "反馈", group: "alert", actions: ACTIONS.alert!, required: true },
+];
+
+const SUMMARY: CharacterSummary = {
+  id: "builtin_dafiyu",
+  name: "大肥鱼",
+  groups: ["idle", "rest", "alert"],
+  sceneCount: SCENES.length,
+  actions: ALL_ACTIONS.length,
+  builtin: true,
+  active: true,
+  portrait: "assets/dafiyu.png",
+  meta: {
+    id: "builtin_dafiyu",
+    packId: "dafiyu",
+    version: "0.0.0",
+    source: "builtin",
+    legacy: false,
+  },
+  canRollback: false,
+};
+
+const STATE_TO_GROUP: Record<UnifiedState, string> = {
+  offline: "idle",
+  idle: "idle",
+  thinking: "work",
+  working: "work",
+  waiting: "alert",
+  done: "idle",
+  paused: "rest",
+  error: "idle",
+};
+
+const GROUP_TRIED: Record<string, string[]> = {
+  idle: ["idle"],
+  rest: ["rest"],
+  alert: ["alert"],
+  work: ["work", "think", "idle"],
+};
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+/** 预览用的固定快照：一块主屏、角色落在右下角。 */
+const PERCEPTION: PerceptionSnapshot = {
+  schema: 1,
+  seq: 1,
+  at: Date.now(),
+  stale: false,
+  pet: {
+    bounds: { x: 2183, y: 1046, width: 320, height: 320 },
+    body: { x: 52, y: 0, width: 216, height: 320 },
+    displayId: 1,
+    normalized: { x: 0.95, y: 0.93 },
+    margins: { left: 2183, right: 8, top: 1046, bottom: 12 },
+    edges: { horizontal: "right", vertical: "bottom" },
+    corner: "br",
+    visibleRatio: 1,
+    dragging: false,
+    space: { left: 2183, right: 8, top: 1046, bottom: 12 },
+  },
+  displays: [
+    {
+      id: 1,
+      bounds: { x: 0, y: 0, width: 2560, height: 1440 },
+      workArea: { x: 0, y: 0, width: 2560, height: 1400 },
+      scaleFactor: 1.25,
+      rotation: 0,
+      primary: true,
+      label: "主屏",
+    },
+  ],
+  system: {
+    platform: "win32",
+    idleSeconds: 0,
+    onBattery: undefined,
+    darkMode: true,
+    locale: "zh-CN",
+    timezone: "Asia/Shanghai",
+  },
+  agents: [],
+};
+
+function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
+  return {
+    view,
+    state: "offline",
+    pending: undefined,
+    group: "idle",
+    actionFile: ACTIONS.idle![0]!.name,
+    actionId: ACTIONS.idle![0]!.id,
+    tried: ["idle"],
+    character: {
+      id: SUMMARY.id,
+      name: SUMMARY.name,
+      description: "一条住在桌面右下角的大肥鱼。",
+      groups: SUMMARY.groups,
+      scenes: SCENES,
+      portrait: SUMMARY.portrait,
+      actions: ALL_ACTIONS,
+      actionFile: ACTIONS.idle![0]!.name,
+      actionId: ACTIONS.idle![0]!.id,
+    },
+    settings: {
+      theme,
+      scale: 50,
+      autostart: false,
+      showPet: true,
+      tray: true,
+      previewCollapsed: false,
+      updateCheck: true,
+      updateBehavior: "download",
+      deviceId: "preview",
+    },
+    autostartEffective: false,
+    update: {
+      phase: "idle",
+      version: "0.1.1",
+      current: "0.1.1",
+      releasedAt: undefined,
+      notes: [],
+      requiresRestart: false,
+      changes: { renderer: 0, characters: 0, main: 0, preload: 0 },
+      previous: undefined,
+      appliedAt: undefined,
+      error: undefined,
+      inboxDir: "~/Library/Application Support/Lingwu/updates",
+      stage: undefined,
+      stageStartedAt: undefined,
+      stuck: false,
+    },
+    log: [
+      { at: Date.now() - 4200, from: "offline", to: "idle", reason: "preview" },
+      { at: Date.now() - 1800, from: "idle", to: "thinking", reason: "preview" },
+      { at: Date.now() - 900, from: "thinking", to: "idle", reason: "preview" },
+    ],
+    characters: [SUMMARY],
+    appVersion: "0.1.1",
+    effectiveVersion: "0.1.1",
+    characterUpdates: { enabled: true, behavior: "download", lastCheckAt: undefined, entries: [] },
+    sync: { configured: false, connected: false, syncing: false },
+    perception: PERCEPTION,
+    appUpdate: {
+      enabled: true,
+      currentVersion: "0.1.1",
+      phase: "idle",
+      canInstall: true,
+      releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+    },
+    agents: {
+      enabled: true,
+      focusKey: "deepseek-harness:s1",
+      adapters: [
+        { id: "deepseek-harness", displayName: "DeepSeek Harness", enabled: true, available: true, running: true },
+      ],
+      sessions: [
+        {
+          key: "deepseek-harness:s1",
+          adapterId: "deepseek-harness",
+          label: "demo-workspace",
+          cwd: "C:\\demo\\workspace",
+          state: "working",
+          confidence: "observed",
+          updatedAt: Date.now(),
+          evidence: "工具 x1",
+          active: true,
+        },
+      ],
+    },
+  };
+}
+
+export interface PreviewBridge {
+  bridge: DebugBridge;
+  preview: boolean;
+}
+
+export function createPreviewBridge(): PreviewBridge {
+  const params = new URLSearchParams(window.location.search);
+  const requestedView = params.get("view");
+  const requestedTheme = params.get("theme");
+  const view: PanelView =
+    requestedView === "library" ||
+    requestedView === "tree" ||
+    requestedView === "plugins" ||
+    requestedView === "scenes" ||
+    requestedView === "settings"
+      ? requestedView
+      : "panel";
+  const theme: ThemePref = requestedTheme === "light" || requestedTheme === "dark" ? requestedTheme : "auto";
+  let status = initialStatus(view, theme);
+  const statusListeners: ((s: DebugStatus) => void)[] = [];
+  const toastListeners: ((t: { text: string; kind: "ok" | "error" }) => void)[] = [];
+
+  const snapshot = (): DebugStatus => clone(status);
+  const emit = (): void => {
+    const next = snapshot();
+    queueMicrotask(() => {
+      for (const listener of statusListeners) listener(next);
+    });
+  };
+  const toast = (text: string, kind: "ok" | "error" = "ok"): void => {
+    queueMicrotask(() => {
+      for (const listener of toastListeners) listener({ text, kind });
+    });
+  };
+  const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const setState = (state: UnifiedState): void => {
+    const from = status.state;
+    const group = STATE_TO_GROUP[state];
+    const actions = ACTIONS[group] ?? ACTIONS.idle!;
+    const action = actions[0]!;
+    status = {
+      ...status,
+      state,
+      pending: undefined,
+      group,
+      actionFile: action.name,
+      actionId: action.id,
+      tried: GROUP_TRIED[group] ?? [group],
+      log: [...status.log, { at: Date.now(), from, to: state, reason: "preview" }].slice(-30),
+    };
+    if (status.character) {
+      status.character = {
+        ...status.character,
+        actionFile: action.name,
+        actionId: action.id,
+      };
+    }
+    emit();
+  };
+
+  const bridge: DebugBridge = {
+    setState,
+    async loadCharacterDetail(id: string): Promise<CharacterView | undefined> {
+      if (id !== SUMMARY.id) return undefined;
+      return status.character ? clone(status.character) : undefined;
+    },
+    async openCharacterTree(id: string): Promise<DebugStatus> {
+      status = { ...status, view: "tree", treeCharacterId: id };
+      emit();
+      return snapshot();
+    },
+    async playAction(actionId: string): Promise<DebugStatus> {
+      const action = status.character?.actions.find((a) => a.id === actionId);
+      if (!action) return snapshot();
+      status = {
+        ...status,
+        group: action.group,
+        actionFile: action.name,
+        actionId: action.id,
+        character: { ...status.character!, actionFile: action.name, actionId: action.id },
+      };
+      emit();
+      return snapshot();
+    },
+    flood(count: number): void {
+      const states: UnifiedState[] = ["thinking", "working", "idle", "waiting", "done"];
+      for (let i = 0; i < Math.max(1, Math.min(20, count)); i += 1) {
+        setState(states[i % states.length]!);
+      }
+    },
+    async getStatus(): Promise<DebugStatus> {
+      return snapshot();
+    },
+    onStatus(cb): void {
+      statusListeners.push(cb);
+    },
+    async navigate(view: PanelView): Promise<DebugStatus> {
+      status = { ...status, view };
+      emit();
+      return snapshot();
+    },
+    async setTheme(theme: ThemePref): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, theme } };
+      emit();
+      return snapshot();
+    },
+    async setScale(scale: number): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, scale } };
+      emit();
+      return snapshot();
+    },
+    async setAutostart(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, autostart: on } };
+      toast("预览模式：不会写入系统登录项");
+      emit();
+      return snapshot();
+    },
+    async setShowPet(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, showPet: on } };
+      toast(on ? "预览模式：桌宠会重新出现" : "预览模式：桌宠只在面板里预览");
+      emit();
+      return snapshot();
+    },
+    async setAgentsEnabled(on: boolean): Promise<DebugStatus> {
+      const agents = status.agents ?? { enabled: on, adapters: [], sessions: [] };
+      status = { ...status, agents: { ...agents, enabled: on } };
+      emit();
+      return snapshot();
+    },
+    async setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus> {
+      if (status.agents) {
+        status = {
+          ...status,
+          agents: {
+            ...status.agents,
+            adapters: status.agents.adapters.map((a) => (a.id === id ? { ...a, enabled: on } : a)),
+          },
+        };
+        emit();
+      }
+      return snapshot();
+    },
+    async checkAppUpdate(): Promise<AppUpdateStatus> {
+      const base: AppUpdateStatus = status.appUpdate ?? {
+        enabled: true,
+        currentVersion: "0.1.1",
+        phase: "idle",
+        canInstall: true,
+        releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+      };
+      const next: AppUpdateStatus = { ...base, phase: "not-available", error: undefined };
+      status = { ...status, appUpdate: next };
+      emit();
+      return next;
+    },
+    async downloadAppUpdate(): Promise<AppUpdateStatus> {
+      const base: AppUpdateStatus = status.appUpdate ?? {
+        enabled: true,
+        currentVersion: "0.1.1",
+        phase: "idle",
+        canInstall: true,
+        releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+      };
+      const next: AppUpdateStatus = { ...base, phase: "ready", progress: 100 };
+      status = { ...status, appUpdate: next };
+      emit();
+      return next;
+    },
+    async installAppUpdate(): Promise<boolean> {
+      toast("预览模式：不会真的重启安装");
+      return false;
+    },
+    openAppRelease(): void {
+      toast("预览模式：会打开 GitHub Releases 下载页");
+    },
+    async setAppAutoUpdate(on: boolean): Promise<DebugStatus> {
+      if (status.appUpdate) {
+        status = {
+          ...status,
+          settings: { ...status.settings, appAutoUpdate: on },
+          appUpdate: { ...status.appUpdate, enabled: on },
+        };
+        emit();
+      }
+      return snapshot();
+    },
+    async setTray(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, tray: on } };
+      emit();
+      return snapshot();
+    },
+    async setPreviewCollapsed(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, previewCollapsed: on } };
+      emit();
+      return snapshot();
+    },
+    async useCharacter(id: string): Promise<DebugStatus> {
+      const hit = status.characters.find((c) => c.id === id);
+      if (hit) toast(`预览模式：继续用「${hit.name}」`);
+      return snapshot();
+    },
+    async importPack() {
+      await delay(260);
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式不支持导入；桌面版里选一个 zip 或 petpkg",
+        warnings: [],
+      };
+    },
+    async importPackFromUrl() {
+      await delay(200);
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式不支持网络导入",
+        warnings: [],
+      };
+    },
+    async checkUpdate(): Promise<DebugStatus> {
+      toast("预览模式没有更新通道");
+      return snapshot();
+    },
+    async applyUpdate() {
+      return { ok: false, phase: "idle" as const, message: "预览模式没有更新通道", restarted: false };
+    },
+    openUpdateFolder(): void {
+      toast("预览模式：桌面版会打开更新目录");
+    },
+    openExternal(): void {
+      toast("预览模式：不会打开浏览器");
+    },
+    async checkCharacterUpdates() {
+      toast("预览模式没有角色更新通道");
+      return snapshot().characterUpdates;
+    },
+    async checkCharacterUpdate() {
+      toast("预览模式没有角色更新通道");
+      return snapshot().characterUpdates;
+    },
+    async applyCharacterUpdate() {
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式没有角色更新通道",
+        warnings: [],
+      };
+    },
+    async importCharacterUpdate() {
+      await delay(200);
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式不支持手动导入角色更新",
+        warnings: [],
+      };
+    },
+    async setCharacterUpdateSource() {
+      toast("预览模式不保存角色更新通道");
+      return snapshot();
+    },
+    async rollbackCharacter() {
+      return {
+        ok: false,
+        code: "PREVIEW",
+        message: "预览模式没有可回退的角色",
+        warnings: [],
+      };
+    },
+    async exportCharacter() {
+      await delay(160);
+      return {
+        ok: false,
+        message: "预览模式不导出角色包",
+        warnings: [],
+      };
+    },
+    async setUpdatePrefs(patch) {
+      status = {
+        ...status,
+        settings: { ...status.settings, ...patch },
+        characterUpdates: {
+          ...status.characterUpdates,
+          enabled: patch.updateCheck ?? status.characterUpdates.enabled,
+          behavior: patch.updateBehavior ?? status.characterUpdates.behavior,
+        },
+      };
+      toast("预览模式：偏好不会写入");
+      emit();
+      return snapshot();
+    },
+    async syncConnect() {
+      toast("预览模式不连接 GitHub");
+      return {
+        configured: false,
+        connected: false,
+        syncing: false,
+        error: "预览模式不连接 GitHub",
+      };
+    },
+    async syncPoll() {
+      return status.sync;
+    },
+    async syncSetToken() {
+      toast("预览模式不连接 GitHub");
+      return {
+        configured: false,
+        connected: false,
+        syncing: false,
+        error: "预览模式不连接 GitHub",
+      };
+    },
+    async syncTest() {
+      toast("预览模式不连接 GitHub");
+      return {
+        configured: false,
+        connected: false,
+        syncing: false,
+        error: "预览模式不连接 GitHub",
+      };
+    },
+    async setSyncConfig(config) {
+      status = { ...status, settings: { ...status.settings, sync: config } };
+      toast("预览模式：配置不会写入磁盘");
+      emit();
+      return snapshot();
+    },
+    async syncNow() {
+      toast("预览模式不同步");
+      return status.sync;
+    },
+    async syncDisconnect() {
+      status = { ...status, settings: { ...status.settings, sync: undefined } };
+      toast("预览模式不同步");
+      emit();
+      return snapshot();
+    },
+    async rollbackUpdate() {
+      return {
+        ok: false,
+        phase: "idle" as const,
+        message: "预览模式没有可回退的版本",
+        restarted: false,
+      };
+    },
+    onToast(cb): void {
+      toastListeners.push(cb);
+    },
+    minimizePanel(): void {
+      toast("预览模式：窗口不会最小化");
+    },
+    closePanel(): void {
+      toast("预览模式：窗口不会关闭");
+    },
+    quit(): void {
+      toast("预览模式：应用不会退出");
+    },
+  };
+
+  return { bridge, preview: true };
+}
+
+export function getDebugBridge(): PreviewBridge {
+  const real = (window as Window & { debug?: DebugBridge }).debug;
+  if (real) return { bridge: real, preview: false };
+  return createPreviewBridge();
+}

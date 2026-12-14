@@ -1,0 +1,17 @@
+{
+  "name": "@desktop-pet/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "统一状态模型、状态机、状态到动作组的映射（无运行时依赖）",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepare": "npm run build"
+  }
+}

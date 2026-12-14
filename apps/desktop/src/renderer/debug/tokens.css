@@ -1,0 +1,139 @@
+/*
+ * 灵坞面板 · Desktop UI
+ *
+ * 约束：
+ *  1. 单一强调色 --primary，只表示“活着 / 可用 / 当前”。
+ *  2. 层级靠留白、字重与 1px 分隔线，不靠重边框。
+ *  3. 最小字号 11px；中文按 11px 验收。
+ *  4. 明暗只换变量，不换任何布局尺寸。
+ *  5. 900×560 固定窗口；内容区内滚，不把窗口撑大。
+ */
+
+@font-face {
+	font-family: "Stack Sans Headline";
+	src: url("fonts/stack-sans-headline-latin-wght-normal.woff2") format("woff2");
+	font-weight: 200 800;
+	font-display: swap;
+}
+
+@font-face {
+	font-family: "Stack Sans Text";
+	src: url("fonts/stack-sans-text-latin-wght-normal.woff2") format("woff2");
+	font-weight: 200 800;
+	font-display: swap;
+}
+
+:root {
+	color-scheme: dark;
+
+	/* ── 颜色：只在这里出现字面量 ─────────────────────── */
+	--bg: #0d0c0a;
+	--surface: #12110e;
+	--panel: #1a1815;
+	--panel-2: #211e1a;
+	--panel-3: #27241f;
+	--fg: #f4f0e7;
+	--muted: #b4ab9d;
+	--quiet: #8e8578;
+	--tick: #5a5449;
+	--line: rgba(255, 250, 240, 0.075);
+	--line-strong: rgba(255, 250, 240, 0.14);
+	--primary: #67d9ac;
+	--primary-strong: #83edc1;
+	--primary-weak: rgba(103, 217, 172, 0.13);
+	--on-primary: #07120d;
+	--danger: #e87367;
+	--danger-weak: rgba(232, 115, 103, 0.12);
+	--on-danger: #1c0a08;
+
+	/* 可更新是“待办”，与“正在运行”的玉色分开 */
+	--warning: #e0a75a;
+	--warning-weak: rgba(224, 167, 90, 0.14);
+	--on-warning: #1a1206;
+
+	/* ── 舞台：四层光 + 两层影 ────────────────────────── */
+	--stage-bg: #151310;
+	--stage-glow: rgba(255, 214, 160, 0.08);
+	--stage-floor: rgba(0, 0, 0, 0.34);
+	--stage-edge: rgba(255, 255, 255, 0.015);
+	--stage-vignette: rgba(0, 0, 0, 0.24);
+	--stage-contact: rgba(0, 0, 0, 0.4);
+	--stage-drop: rgba(0, 0, 0, 0.34);
+
+	--shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+
+	/* ── 圆角：五档，规则里只准引用档名 ───────────────── */
+	--radius-xs: 8px;
+	--radius-sm: 10px;
+	--radius-md: 14px;
+	--radius-lg: 20px;
+	--radius-full: 999px;
+
+	/* ── 字号：六档。中文 11px 是下限 ─────────────────── */
+	--text-caption: 11px;
+	--text-body: 12px;
+	--text-base: 13px;
+	--text-lead: 14px;
+	--text-title: 20px;
+	--text-display: 28px;
+
+	/* ── 动效：两种时长。颜色快、位移慢，同一条曲线 ───── */
+	--dur-fast: 120ms;
+	--dur-move: 200ms;
+	--ease-move: cubic-bezier(0.22, 1, 0.36, 1);
+
+	/* ── 尺寸 ─────────────────────────────────────────── */
+	--titlebar-h: 36px;
+	--row-h: 60px;
+	/* 4px 基准的间距档位；新布局只用这几档 */
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-6: 24px;
+
+	/* ── 字体 ─────────────────────────────────────────── */
+	--font-display: "Stack Sans Headline", "PingFang SC", "Microsoft YaHei", ui-sans-serif,
+		system-ui, sans-serif;
+	--font-sans: "Stack Sans Text", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui,
+		sans-serif;
+	--mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+/* 亮色只覆盖颜色与光效，不覆盖圆角/字号/动效/尺寸——那几组是两套主题共用的 */
+:root.light {
+	color-scheme: light;
+
+	--bg: #eee9df;
+	--surface: #f5f1e8;
+	--panel: #fdfaf3;
+	--panel-2: #f4efe5;
+	--panel-3: #ebe4d7;
+	--fg: #231f18;
+	--muted: #6d6457;
+	--quiet: #6f6556;
+	--tick: #c9c1b1;
+	--line: rgba(48, 38, 24, 0.1);
+	--line-strong: rgba(48, 38, 24, 0.18);
+	--primary: #0c7a58;
+	--primary-strong: #09664a;
+	--primary-weak: rgba(12, 122, 88, 0.1);
+	--on-primary: #f6fffa;
+	--danger: #b23c31;
+	--danger-weak: rgba(178, 60, 49, 0.1);
+	--on-danger: #fff8f6;
+
+	--warning: #9a5f12;
+	--warning-weak: rgba(154, 95, 18, 0.12);
+	--on-warning: #fffaf0;
+
+	--stage-bg: #e6dfd2;
+	--stage-glow: rgba(255, 255, 255, 0.6);
+	--stage-floor: rgba(94, 75, 47, 0.16);
+	--stage-edge: rgba(60, 46, 28, 0.02);
+	--stage-vignette: rgba(110, 86, 52, 0.08);
+	--stage-contact: rgba(90, 72, 46, 0.18);
+	--stage-drop: rgba(83, 63, 35, 0.2);
+
+	--shadow: 0 8px 24px rgba(83, 63, 35, 0.12);
+}

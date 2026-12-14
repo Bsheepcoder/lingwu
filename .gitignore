@@ -1,0 +1,45 @@
+node_modules/
+
+# 本机环境选择（镜像源），仓库只提供 npmrc.example
+.npmrc
+
+dist/
+out/
+release/
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tsbuildinfo
+coverage/
+
+# 渲染层打包产物（build-renderer.mjs 生成）
+apps/desktop/src/renderer/**/*.js
+
+# 本地调试用角色包（体积大，不进仓库）
+packs/*.petpkg
+packs/*.zip
+packs/dev/
+
+# 冒烟测试产物（截图 + 临时 userData）
+apps/desktop/.smoke-userdata/
+apps/desktop/.smoke-shots/
+
+# 本地热更新包（出包脚本产物）
+apps/desktop/updates-out/
+apps/desktop/.smoke-update/
+apps/desktop/.ui-audit/
+# 更新界面验证的隔离数据与截图
+apps/desktop/.verify-update/
+
+# 内部设计/产品文档与设计器工作区：不进公开仓库
+*.vetd/
+.verify/
+docs/design/
+docs/MVP方案.md
+docs/产品命名方案.md
+docs/产品定位分析.md
+
+# 根部零散素材大图（来路未定，按需再单独提交）
+/物料大图.png

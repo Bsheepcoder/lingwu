@@ -1,0 +1,155 @@
+/*
+ * 窗口 chrome：拖拽带、最小化/关闭、预览徽标。
+ *
+ * 这一层只负责“窗口边缘”，不碰面板内容和设计令牌。
+ * 令牌与主题在 tokens.css；本文件通过 CSS 变量消费它们。
+ */
+
+.titlebar {
+	position: fixed;
+	inset: 0 0 auto;
+	z-index: 40;
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	height: var(--titlebar-h);
+	padding: 0 var(--space-2) 0 var(--space-4);
+	background: var(--surface);
+	border-bottom: 1px solid var(--line);
+	user-select: none;
+	-webkit-app-region: drag;
+}
+
+.titlebar-brand {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex: none;
+}
+
+.titlebar-toggle {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: var(--space-2);
+	height: 28px;
+	padding: 0 var(--space-2);
+	border: 1px solid transparent;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--muted);
+	font-size: var(--text-body);
+	cursor: pointer;
+	-webkit-app-region: no-drag;
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease,
+		color var(--dur-fast) ease;
+}
+
+.titlebar-toggle:hover {
+	border-color: var(--line);
+	background: var(--panel-3);
+	color: var(--fg);
+}
+
+.titlebar-toggle:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: 1px;
+}
+
+.brand-mark {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: var(--radius-xs);
+	background: var(--primary-weak);
+	color: var(--primary);
+}
+
+.brand-name {
+	color: var(--muted);
+	font-size: var(--text-body);
+	font-weight: 600;
+	letter-spacing: 0.04em;
+}
+
+.window-controls {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	margin-left: auto;
+	flex: none;
+	opacity: 0.86;
+	transition: opacity var(--dur-fast) ease;
+	-webkit-app-region: no-drag;
+}
+
+.window-controls:hover,
+.window-controls:focus-within {
+	opacity: 1;
+}
+
+.win-btn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 44px;
+	height: 30px;
+	padding: 0;
+	border: 0;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--quiet);
+	cursor: pointer;
+	-webkit-app-region: no-drag;
+	transition:
+		color var(--dur-fast) ease,
+		background-color var(--dur-fast) ease,
+		transform var(--dur-fast) ease;
+}
+
+.win-btn:hover {
+	background: var(--panel-3);
+	color: var(--fg);
+}
+
+.win-btn:active {
+	transform: scale(0.92);
+}
+
+.win-btn-close:hover {
+	background: var(--danger);
+	color: var(--on-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.win-btn {
+		transition: none;
+	}
+
+	.win-btn:active {
+		transform: none;
+	}
+}
+
+.preview-chip {
+	position: static;
+	flex: none;
+	padding: var(--space-1) var(--space-2);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-full);
+	background: color-mix(in srgb, var(--panel) 82%, transparent);
+	color: var(--muted);
+	font-size: var(--text-caption);
+	line-height: 1.4;
+	letter-spacing: 0.01em;
+	pointer-events: none;
+}
+
+/* 浏览器预览时，标题栏跟着固定尺寸的面板走，而不是贴浏览器视口。 */
+html[data-preview="1"] .titlebar {
+	position: absolute;
+}
