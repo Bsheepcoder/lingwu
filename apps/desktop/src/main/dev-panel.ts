@@ -1,5 +1,5 @@
 /**
- * 应用面板。**一个固定窗口，五个视图**。
+ * 应用面板。**一个固定窗口，六个视图**。
  *
  * 四条尺寸规则（改之前先读）：
  *  1. **窗口尺寸固定 900×560**。切视图不改变窗口，所以左栏的角色永远是同一块、
@@ -40,6 +40,8 @@ const HEIGHT = 560;
 export class DevPanel {
   private win: BrowserWindow | undefined;
   private view: PanelView = "panel";
+  /** 状态树观察的角色；切到别的视图后仍保留，回来时不至于丢上下文。 */
+  private treeCharacterId: string | undefined;
   /** 渲染层入口。热更新后会指向 userData 里的那份。 */
   private htmlPath: string;
 
@@ -139,6 +141,15 @@ export class DevPanel {
   setView(view: PanelView): void {
     this.view = view;
     void this.pushStatus();
+  }
+
+  setTreeCharacter(id: string): void {
+    this.treeCharacterId = id;
+  }
+
+  /** 状态树观察的角色；没指定时由渲染层退回当前角色。 */
+  getTreeCharacter(): string | undefined {
+    return this.treeCharacterId;
   }
 
   /** 热更新后重新加载渲染层（不重建窗口，位置与尺寸不变）。 */
@@ -367,6 +378,7 @@ export class DevPanel {
     return {
       ...this.opts.host.status(),
       view: this.view,
+      treeCharacterId: this.treeCharacterId,
       characters: this.cache.list,
       characterUpdates: this.opts.characterUpdates(),
       sync: this.opts.sync(),

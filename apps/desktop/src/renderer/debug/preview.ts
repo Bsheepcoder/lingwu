@@ -8,6 +8,7 @@
 
 import type {
   ActionView,
+  CharacterView,
   CharacterSummary,
   DebugBridge,
   DebugStatus,
@@ -184,6 +185,7 @@ export function createPreviewBridge(): PreviewBridge {
   const requestedTheme = params.get("theme");
   const view: PanelView =
     requestedView === "library" ||
+    requestedView === "tree" ||
     requestedView === "plugins" ||
     requestedView === "scenes" ||
     requestedView === "settings"
@@ -235,6 +237,15 @@ export function createPreviewBridge(): PreviewBridge {
 
   const bridge: DebugBridge = {
     setState,
+    async loadCharacterDetail(id: string): Promise<CharacterView | undefined> {
+      if (id !== SUMMARY.id) return undefined;
+      return status.character ? clone(status.character) : undefined;
+    },
+    async openCharacterTree(id: string): Promise<DebugStatus> {
+      status = { ...status, view: "tree", treeCharacterId: id };
+      emit();
+      return snapshot();
+    },
     async playAction(actionId: string): Promise<DebugStatus> {
       const action = status.character?.actions.find((a) => a.id === actionId);
       if (!action) return snapshot();

@@ -6,6 +6,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type {
   ApplyResult,
+  CharacterView,
   CharacterUpdateBehavior,
   CharacterUpdateStatus,
   DebugBridge,
@@ -34,6 +35,10 @@ const bridge: DebugBridge = {
     ipcRenderer.on("debug:status", (_e, s: DebugStatus) => cb(s));
   },
   navigate: (view: PanelView) => ipcRenderer.invoke("panel:view", view) as Promise<DebugStatus>,
+  loadCharacterDetail: (id: string) =>
+    ipcRenderer.invoke("characters:detail", id) as Promise<CharacterView | undefined>,
+  openCharacterTree: (id: string) =>
+    ipcRenderer.invoke("characters:open-tree", id) as Promise<DebugStatus>,
   setTheme: (theme: ThemePref) => ipcRenderer.invoke("settings:theme", theme) as Promise<DebugStatus>,
   setScale: (pos: number) => ipcRenderer.invoke("settings:scale", pos) as Promise<DebugStatus>,
   setAutostart: (on: boolean) =>

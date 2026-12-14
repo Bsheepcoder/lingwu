@@ -458,6 +458,363 @@
 	color: var(--on-warning);
 }
 
+/* ── 状态树 ───────────────────────────────────────────── */
+
+/*
+ * 两层树：状态不用「圆角卡片」，改用一条贯穿的竖线把分支连起来，
+ * 读起来才像一棵树而不是一叠列表。命中/回落靠颜色与徽标区分，
+ * 不靠缩进猜层级。
+ */
+.tree-body {
+	padding: 0;
+}
+
+.tree-hint {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-canvas {
+	min-width: 0;
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.tree-root-row {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	padding-bottom: var(--space-2);
+	border-bottom: 1px solid var(--line);
+}
+
+.tree-root-name {
+	color: var(--fg);
+	font-family: var(--font-display);
+	font-size: var(--text-lead);
+	font-weight: 600;
+}
+
+.tree-root-title {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.tree-root-now {
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-full);
+	background: var(--primary-weak);
+	color: var(--primary);
+	font-size: var(--text-caption);
+}
+
+.tree-root-note {
+	margin-left: auto;
+	flex: none;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-branches {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding-top: var(--space-2);
+}
+
+/* 主干：从根节点向下贯穿；位置对齐节点圆点中心 */
+.tree-branches::before {
+	content: "";
+	position: absolute;
+	top: 0;
+	bottom: 22px;
+	left: 22px;
+	width: 1px;
+	background: var(--line);
+}
+
+.tree-branch {
+	position: relative;
+	border-radius: var(--radius-sm);
+}
+
+.tree-branch-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	width: 100%;
+	min-height: 28px;
+	padding: var(--space-1) var(--space-2) var(--space-1) 0;
+	border: 0;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--fg);
+	text-align: left;
+	cursor: pointer;
+}
+
+.tree-branch-row:hover {
+	background: var(--panel-2);
+}
+
+.tree-branch-row:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: -1px;
+}
+
+/* 圆点就是分支与主干的交点；背景色要盖住竖线 */
+.tree-node-dot {
+	position: relative;
+	z-index: 1;
+	width: 9px;
+	height: 9px;
+	margin-left: 18px;
+	flex: none;
+	border: 2px solid var(--panel);
+	border-radius: 50%;
+	background: var(--tick);
+}
+
+.tree-node-dot.live {
+	background: var(--primary);
+	box-shadow: 0 0 0 3px var(--primary-weak);
+}
+
+.tree-branch-name {
+	font-size: var(--text-body);
+	font-weight: 500;
+}
+
+.tree-branch-state {
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+.tree-hit {
+	margin-left: auto;
+	color: var(--muted);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+.tree-hit.fallback {
+	color: var(--warning);
+}
+
+.tree-hit.missing {
+	color: var(--quiet);
+}
+
+.tree-now {
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-full);
+	background: var(--primary-weak);
+	color: var(--primary);
+	font-size: var(--text-caption);
+}
+
+.tree-branch.empty .tree-branch-name {
+	color: var(--quiet);
+}
+
+.tree-branch.current {
+	background: color-mix(in srgb, var(--panel) 82%, var(--primary-weak));
+}
+
+/* 叶子：短横线 + 场景名 + 组名 + 动作数 */
+.tree-leaves {
+	display: flex;
+	flex-direction: column;
+	margin-left: 22px;
+	padding-left: var(--space-4);
+	border-left: 1px solid var(--line);
+}
+
+.tree-leaf {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 24px;
+	color: var(--muted);
+	font-size: var(--text-caption);
+}
+
+.tree-leaf-line {
+	width: var(--space-3);
+	height: 1px;
+	flex: none;
+	background: var(--line);
+}
+
+.tree-leaf-name {
+	overflow: hidden;
+	color: var(--fg);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tree-leaf-group {
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+.tree-leaf-count {
+	margin-left: auto;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-leaf-badge {
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-full);
+	background: var(--primary-weak);
+	color: var(--primary);
+	font-size: var(--text-caption);
+}
+
+.tree-leaf.current .tree-leaf-name {
+	color: var(--primary);
+	font-weight: 500;
+}
+
+.tree-leaf.skipped .tree-leaf-name {
+	color: var(--quiet);
+	text-decoration: line-through;
+}
+
+.tree-leaf.blank .tree-leaf-count {
+	color: var(--warning);
+}
+
+/* 选中分支的详情：缩进到叶子下面，仍属于这棵树 */
+.tree-branch-detail {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin: var(--space-1) 0 var(--space-2) 22px;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+}
+
+.tree-branch-summary {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.tree-chain {
+	overflow: hidden;
+	color: var(--fg);
+	font-family: var(--mono);
+	font-size: var(--text-body);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tree-hit-note {
+	margin-left: auto;
+	flex: none;
+	color: var(--muted);
+	font-size: var(--text-caption);
+}
+
+.tree-branch-empty {
+	margin: 0;
+	color: var(--warning);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+}
+
+.tree-branch-note {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+}
+
+.tree-section {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.tree-action {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	min-height: 30px;
+	padding: 0 var(--space-2);
+	border: 0;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	color: var(--muted);
+	font-size: var(--text-body);
+	text-align: left;
+	cursor: pointer;
+}
+
+.tree-action:hover {
+	background: var(--panel-2);
+	color: var(--fg);
+}
+
+.tree-action-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.tree-action-loop {
+	margin-left: auto;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
+.tree-custom {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	padding-top: var(--space-2);
+	border-top: 1px solid var(--line);
+}
+
+.tree-custom-row {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+}
+
+.tree-custom-name {
+	color: var(--fg);
+	font-size: var(--text-body);
+}
+
+.tree-custom-note {
+	margin-left: auto;
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
 /* ── 场景动作 ─────────────────────────────────────────── */
 
 .scene-list {

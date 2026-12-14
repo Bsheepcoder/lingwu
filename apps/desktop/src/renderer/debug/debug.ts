@@ -1,7 +1,7 @@
 /**
  * 面板入口。
  *
- * 五块内容 + 空态都由 `views.ts` 里的组件构建；这里只负责：
+ * 六块内容 + 空态都由 `views.ts` 里的组件构建；这里只负责：
  *  1. 选真实 IPC 桥或浏览器预览桥；
  *  2. 切视图、更新左栏、更新横幅；
  *  3. 提供 toast / 导入 / 更新这三个跨视图动作。
@@ -16,6 +16,7 @@ import {
   createPluginsView,
   createScenesView,
   createSettingsView,
+  createTreeView,
   type ViewContext,
   type ViewInstance,
 } from "./views";
@@ -164,6 +165,7 @@ const ctx: ViewContext = {
 const views: Record<PanelView, ViewInstance> = {
   panel: createPanelView(ctx),
   library: createLibraryView(ctx),
+  tree: createTreeView(ctx),
   plugins: createPluginsView(ctx),
   scenes: createScenesView(ctx),
   settings: createSettingsView(ctx),

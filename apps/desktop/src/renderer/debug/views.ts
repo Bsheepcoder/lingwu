@@ -1,11 +1,13 @@
 /**
- * 五个视图 + 空态。
+ * 六个视图 + 空态。
  *
  * 每个视图都返回 `{ el, update(status) }`：结构只建一次，状态推送只改文本、
  * 属性和列表内容。这样滑条拖动不会被 100ms 一次的状态推送重建。
  */
 
 import type {
+  ActionView,
+  CharacterView,
   CharacterSummary,
   CharacterUpdateBehavior,
   CharacterUpdateEntry,
@@ -17,6 +19,14 @@ import type {
   ThemePref,
   UnifiedState,
 } from "../../shared/ipc";
+import {
+  STATE_LABEL,
+  buildStateTree,
+  chainOf,
+  describeHit,
+  type StateBranch,
+  type StateTree,
+} from "../../shared/state-tree";
 import {
   badge,
   button,
@@ -55,16 +65,7 @@ export interface ViewInstance {
   update: (status: DebugStatus) => void;
 }
 
-export const STATE_LABEL: Record<UnifiedState, { name: string; gloss: string }> = {
-  offline: { name: "未连接", gloss: "还没有 Agent 接入" },
-  idle: { name: "待机", gloss: "没新消息，就坐着" },
-  thinking: { name: "思考", gloss: "在琢磨，别催" },
-  working: { name: "干活", gloss: "真的在忙" },
-  waiting: { name: "等你", gloss: "它需要你" },
-  done: { name: "完成", gloss: "刚收尾" },
-  paused: { name: "暂停", gloss: "被叫停了" },
-  error: { name: "出错", gloss: "出事了" },
-};
+export { STATE_LABEL };
 
 const GROUP_LABEL: Record<string, string> = {
   idle: "待机",
@@ -114,8 +115,9 @@ interface CharacterCard {
 /**
  * 一个角色一张卡：版本、来源和"这个角色自己的更新通道"都在卡里。
  *
- * 行本身负责切换角色，右侧的滑杆按钮展开更新配置；输入框与展开状态留在
- * 同一份 DOM 上，状态推送不会把用户正在编辑的地址冲掉。
+ * 点主体进入这个角色的状态树；右侧明确分成「使用 / 导出 / 更新」三个动作，
+ * 不让"点一下到底会切换还是展开"靠猜。输入框与展开状态留在同一份 DOM 上，
+ * 状态推送不会把用户正在编辑的地址冲掉。
  */
 function createCharacterCard(ctx: ViewContext): CharacterCard {
   let current: CharacterSummary | undefined;
@@ -143,14 +145,29 @@ function createCharacterCard(ctx: ViewContext): CharacterCard {
   const live = h("span", { class: "entry-live", hidden: true });
   live.append(dot("live"), h("span", { text: "使用中" }));
   const switchHint = h("span", { class: "entry-switch" });
-  switchHint.append(h("span", { text: "切换" }), icon("right", 14));
+  switchHint.append(h("span", { text: "状态树" }), icon("right", 14));
   tail.append(live, switchHint);
   main.append(thumb, copy, tail);
   main.addEventListener("click", () => {
-    if (current && !current.active) void ctx.bridge.useCharacter(current.id);
+    if (current) void ctx.bridge.openCharacterTree(current.id);
   });
 
   const actions = h("div", { class: "character-actions" });
+  const useBtn = button({
+    label: "使用",
+    variant: "field",
+    onClick: () => {
+      if (!current || current.active) return;
+      useBtn.disabled = true;
+      void ctx.bridge
+        .useCharacter(current.id)
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "切换失败", "error"))
+        .finally(() => {
+          useBtn.disabled = false;
+        });
+    },
+  });
+  useBtn.classList.add("character-use");
   const updateBadge = badge("", "warning");
   updateBadge.classList.add("character-update-badge");
   updateBadge.hidden = true;
@@ -187,7 +204,7 @@ function createCharacterCard(ctx: ViewContext): CharacterCard {
     },
   });
   exportBtn.classList.add("character-export");
-  actions.append(updateBadge, exportBtn, manageBtn);
+  actions.append(updateBadge, useBtn, exportBtn, manageBtn);
   head.append(main, actions);
 
   const panel = h("div", { class: "character-update-panel", hidden: true });
@@ -341,11 +358,13 @@ function createCharacterCard(ctx: ViewContext): CharacterCard {
     }
 
     el.classList.toggle("active", summary.active);
-    main.disabled = summary.active;
+    main.disabled = false;
     main.setAttribute(
       "aria-label",
-      `${summary.name}${summary.active ? "，正在使用" : "，切换到这个角色"}`,
+      `${summary.name}${summary.active ? "（使用中）" : ""}，查看状态树`,
     );
+    main.title = "查看这个角色的状态树";
+    useBtn.hidden = summary.active;
     name.textContent = summary.name;
     versionBadge.textContent = summary.meta.version ? `v${summary.meta.version}` : "无版本";
     versionBadge.className = `badge ${
@@ -755,6 +774,309 @@ export function createLibraryView(ctx: ViewContext): ViewInstance {
       }
     },
   };
+}
+
+// ── 状态树 ──────────────────────────────────────────────
+
+/**
+ * 状态树：这个角色包「拥有哪些状态」和「现在走到哪」。
+ *
+ * 两层树（8 个运行状态 → 映射链上的场景），选中的分支在原位展开详情，
+ * 不再另起右栏——面板内容区只有 ~520px，双栏会把两边都挤窄。选中分支时
+ * 展开的详情里可以直接试播动作；能改运行状态的入口仍是面板首页。
+ */
+export function createTreeView(ctx: ViewContext): ViewInstance {
+  const el = makeView("tree");
+  const header = pageHeader({
+    title: "状态树",
+    note: "—",
+    backLabel: "角色库",
+    onBack: () => ctx.go("library"),
+  });
+  const hint = h("p", {
+    class: "tree-hint",
+    text: "点任一状态展开：看它按什么顺序找场景，并可直接试播该场景下的动作。",
+  });
+
+  let currentId: string | undefined;
+  let detail: CharacterView | undefined;
+  let tree: StateTree | undefined;
+  let selectedState: UnifiedState | undefined;
+  let loadToken = 0;
+  let treeKey = "";
+  let lastStatus: DebugStatus | undefined;
+
+  const body = h("div", { class: "view-scroll tree-body" });
+  const canvas = h("div", { class: "tree-canvas" });
+  body.append(canvas);
+  el.append(header.el, hint, body);
+
+  const empty = emptyState({
+    icon: "paw",
+    title: "还没有选角色",
+    note: "从角色库点一个角色，这里会画出它的状态树。",
+  });
+  const loading = emptyState({
+    icon: "paw",
+    title: "正在读取角色…",
+    note: "状态树要用包里的场景与动作，读完就画。",
+  });
+  canvas.append(empty);
+
+  const renderTree = (): void => {
+    canvas.textContent = "";
+    if (!tree || !detail) {
+      canvas.append(currentId ? loading : empty);
+      return;
+    }
+
+    const root = h("div", { class: "tree-root" });
+    const rootRow = h("div", { class: "tree-root-row" });
+    const nameRow = h("span", { class: "tree-root-title" });
+    nameRow.append(h("span", { class: "tree-root-name", text: tree.characterName }));
+    if (tree.currentState) {
+      nameRow.append(
+        h("span", {
+          class: "tree-root-now",
+          text: `现在 · ${STATE_LABEL[tree.currentState].name}`,
+        }),
+      );
+    }
+    rootRow.append(nameRow);
+    rootRow.append(
+      h("span", {
+        class: "tree-root-note",
+        text: `拥有 ${tree.covered}/${tree.total} 个状态 · ${detail.scenes.length} 个场景`,
+      }),
+    );
+    root.append(rootRow);
+
+    const branches = h("div", { class: "tree-branches" });
+    for (const branch of tree.branches) {
+      const node = treeBranchNode(
+        branch,
+        (state) => {
+          selectedState = selectedState === state ? undefined : state;
+          treeKey = "";
+          renderTree();
+        },
+        branch.state === selectedState
+          ? treeBranchDetail(branch, detail, ctx, tree.active)
+          : undefined,
+      );
+      branches.append(node);
+    }
+    root.append(branches);
+    canvas.append(root);
+
+    if (tree.customScenes.length) {
+      const custom = h("div", { class: "tree-custom" });
+      custom.append(h("p", { class: "tree-section", text: "未被路由的自定义场景" }));
+      for (const item of tree.customScenes) {
+        const row = h("div", { class: "tree-custom-row" });
+        row.append(h("span", { class: "tree-custom-name", text: item.label }));
+        row.append(h("span", { class: "tree-custom-note", text: `${item.key} · ${item.actions} 段` }));
+        custom.append(row);
+      }
+      canvas.append(custom);
+    }
+  };
+
+  const load = (id: string | undefined): void => {
+    if (!id) {
+      currentId = undefined;
+      detail = undefined;
+      tree = undefined;
+      renderTree();
+      return;
+    }
+    if (id === currentId && detail) return;
+    // 换角色时先丢掉旧详情：否则新角色的树会拿上一个包的动作来画。
+    if (id !== currentId) {
+      detail = undefined;
+      tree = undefined;
+      treeKey = "";
+      renderTree();
+    }
+    currentId = id;
+    const token = ++loadToken;
+    void ctx.bridge
+      .loadCharacterDetail(id)
+      .then((view) => {
+        if (token !== loadToken || currentId !== id) return;
+        detail = view;
+        // 详情是异步回来的：这里必须自己重算一次，否则会一直停在空态。
+        sync(lastStatus);
+      })
+      .catch((e) => {
+        if (token !== loadToken) return;
+        canvas.textContent = "";
+        canvas.append(
+          emptyState({
+            icon: "paw",
+            title: "读取角色失败",
+            note: e instanceof Error ? e.message : String(e),
+          }),
+        );
+      });
+  };
+
+  /** 状态或详情任一变化都从这里重建；没有变化不重绘。 */
+  const sync = (status: DebugStatus | undefined): void => {
+    if (!status) return;
+    const id = status.treeCharacterId ?? status.character?.id;
+    const summary = status.characters.find((c) => c.id === id);
+    if (!detail || !summary) return;
+
+    const isCurrent = summary.active && status.character?.id === summary.id;
+    const nextTree = buildStateTree({
+      characterId: summary.id,
+      characterName: summary.name,
+      scenes: detail.scenes,
+      actions: detail.actions,
+      ...(isCurrent ? { current: { state: status.state, group: status.group } } : {}),
+    });
+    if (selectedState && !nextTree.branches.some((b) => b.state === selectedState)) {
+      selectedState = undefined;
+    }
+    // 状态每变一次才重建树；重复推送不重置用户正在点的分支与焦点。
+    const nextKey = `${summary.id}|${isCurrent ? status.state : ""}|${
+      isCurrent ? status.group ?? "" : ""
+    }|${selectedState ?? ""}|${detail.scenes.length}|${detail.actions.length}`;
+    tree = nextTree;
+    if (nextKey !== treeKey) {
+      treeKey = nextKey;
+      renderTree();
+    }
+  };
+
+  return {
+    el,
+    update(status: DebugStatus) {
+      const id = status.treeCharacterId ?? status.character?.id;
+      const summary = status.characters.find((c) => c.id === id);
+      header.setNote(summary ? `${summary.name} · 状态与场景` : "—");
+      lastStatus = status;
+      load(id);
+      sync(status);
+    },
+  };
+}
+
+function treeActionRow(action: ActionView, ctx: ViewContext): HTMLButtonElement {
+  const row = h("button", {
+    class: "tree-action",
+    type: "button",
+    ariaLabel: `试播「${action.name}」`,
+    title: "点击试播；下一次状态变化会照常路由回去",
+  });
+  row.addEventListener("click", () => {
+    void ctx.bridge.playAction(action.id);
+  });
+  row.append(icon("play", 12), h("span", { class: "tree-action-name", text: action.name }));
+  row.append(h("span", { class: "tree-action-loop", text: action.loop ? "循环" : "单次" }));
+  return row;
+}
+
+function treeBranchNode(
+  branch: StateBranch,
+  onSelect: (state: UnifiedState) => void,
+  detail?: HTMLElement,
+): HTMLElement {
+  const node = h("div", {
+    class: `tree-branch${branch.current ? " current" : ""}${branch.group ? "" : " empty"}`,
+  });
+  const row = h("button", {
+    class: "tree-branch-row",
+    type: "button",
+    ariaLabel: `${branch.name}，${describeHit(branch)}`,
+  });
+  row.setAttribute("aria-expanded", String(Boolean(detail)));
+  row.addEventListener("click", () => onSelect(branch.state));
+  const marker = h("span", { class: "tree-node-dot" });
+  if (branch.current) marker.classList.add("live");
+  row.append(marker);
+  row.append(h("span", { class: "tree-branch-name", text: branch.name }));
+  row.append(h("code", { class: "tree-branch-state", text: branch.state }));
+  const hit = h("span", {
+    class: "tree-hit",
+    text: branch.group ?? "未覆盖",
+  });
+  if (branch.hitStep > 0) hit.classList.add("fallback");
+  if (!branch.group) hit.classList.add("missing");
+  row.append(hit);
+  if (branch.current) row.append(h("span", { class: "tree-now", text: "现在" }));
+  node.append(row);
+
+  const leaves = h("div", { class: "tree-leaves" });
+  for (const leaf of branch.leaves) {
+    const leafEl = h("div", {
+      class: `tree-leaf${leaf.current ? " current" : ""}${leaf.skipped ? " skipped" : ""}${
+        leaf.actions === 0 ? " blank" : ""
+      }`,
+    });
+    leafEl.append(h("span", { class: "tree-leaf-line" }));
+    leafEl.append(h("span", { class: "tree-leaf-name", text: leaf.label }));
+    leafEl.append(h("code", { class: "tree-leaf-group", text: leaf.group }));
+    leafEl.append(
+      h("span", { class: "tree-leaf-count", text: leaf.actions ? `${leaf.actions} 段` : "缺素材" }),
+    );
+    if (leaf.current) leafEl.append(h("span", { class: "tree-leaf-badge", text: "命中" }));
+    leaves.append(leafEl);
+  }
+  node.append(leaves);
+  if (detail) node.append(detail);
+  return node;
+}
+
+/**
+ * 选中分支的详情：查找顺序、命中方式、可试播动作。
+ *
+ * 放在分支下面而不是右栏：树的宽度要留给分支名与组名，详情才 3~5 行，
+ * 横向再切一刀只会让两边都读不全。
+ */
+function treeBranchDetail(
+  branch: StateBranch,
+  detail: CharacterView,
+  ctx: ViewContext,
+  canPlay: boolean,
+): HTMLElement {
+  const el = h("div", { class: "tree-branch-detail" });
+  const head = h("div", { class: "tree-branch-summary" });
+  head.append(h("span", { class: "tree-chain", text: chainOf(branch) }));
+  head.append(h("span", { class: "tree-hit-note", text: describeHit(branch) }));
+  el.append(head);
+
+  const scene = branch.group ? detail.scenes.find((s) => s.group === branch.group) : undefined;
+  const actions = branch.group ? detail.actions.filter((a) => a.group === branch.group) : [];
+  if (!scene || actions.length === 0) {
+    el.append(
+      h("p", {
+        class: "tree-branch-empty",
+        text: branch.group
+          ? `${branch.group} 组是空的，运行到这个状态会继续回落或冻结首帧。`
+          : "主组和必备组在包里都没有素材，运行到这个状态会冻结首帧。",
+      }),
+    );
+    return el;
+  }
+
+  if (!canPlay) {
+    el.append(
+      h("p", {
+        class: "tree-branch-note",
+        text: "这个角色当前没有在使用；切到它之后才能从面板试播动作。",
+      }),
+    );
+    return el;
+  }
+
+  const list = h("div", { class: "tree-actions" });
+  for (const action of actions) {
+    list.append(treeActionRow(action, ctx));
+  }
+  el.append(list);
+  return el;
 }
 
 // ── 场景动作 ────────────────────────────────────────────

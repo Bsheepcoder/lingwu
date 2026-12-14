@@ -197,7 +197,7 @@ export interface GitHubSyncStatus {
 }
 
 /** 面板的视图。左栏的角色不随它变。 */
-export type PanelView = "panel" | "library" | "plugins" | "scenes" | "settings";
+export type PanelView = "panel" | "library" | "tree" | "plugins" | "scenes" | "settings";
 
 /** 外观偏好。`auto` 跟随系统深浅。 */
 export type ThemePref = "auto" | "light" | "dark";
@@ -379,6 +379,8 @@ export interface HostStatus {
 export interface DebugStatus extends HostStatus {
   view: PanelView;
   characters: CharacterSummary[];
+  /** 状态树正在观察哪个角色；没有指定时渲染层退回当前角色。 */
+  treeCharacterId?: string;
   /** 编译进主进程的版本；设置页兜底用。 */
   appVersion?: string;
   /** 当前实际生效的版本（可能被本地热更新抬高）。 */
@@ -398,6 +400,10 @@ export interface DebugBridge {
   getStatus(): Promise<DebugStatus>;
   onStatus(cb: (s: DebugStatus) => void): void;
   navigate(view: PanelView): Promise<DebugStatus>;
+  /** 读取任意已装角色的完整视图（场景/动作），给状态树用。 */
+  loadCharacterDetail(id: string): Promise<CharacterView | undefined>;
+  /** 打开某个角色的状态树。 */
+  openCharacterTree(id: string): Promise<DebugStatus>;
   setTheme(theme: ThemePref): Promise<DebugStatus>;
   setScale(pos: number): Promise<DebugStatus>;
   setAutostart(on: boolean): Promise<DebugStatus>;

@@ -363,7 +363,12 @@ function boot(): void {
   const status = async (): Promise<DebugStatus> => {
     const base = panel
       ? await panel.build()
-      : { ...host.status(), view: "panel" as PanelView, characters: await listCharacters() };
+      : {
+          ...host.status(),
+          view: "panel" as PanelView,
+          treeCharacterId: undefined,
+          characters: await listCharacters(),
+        };
     return {
       ...base,
       appVersion: APP_VERSION,
@@ -644,6 +649,25 @@ function boot(): void {
   // ── IPC：面板视图与设置 ──────────────────────────────
   ipcMain.handle("panel:view", async (_e, view: unknown) => {
     if (isPanelView(view)) panel?.setView(view);
+    return status();
+  });
+
+  /** 状态树：读任意已装角色（不必切换它），并记住观察对象。 */
+  ipcMain.handle("characters:detail", async (_e, id: unknown) => {
+    if (typeof id !== "string") return undefined;
+    const character = await loadById(id);
+    return character?.view;
+  });
+
+  ipcMain.handle("characters:open-tree", async (_e, id: unknown) => {
+    if (typeof id === "string") {
+      const found = (await listCharacters()).some((c) => c.id === id);
+      if (found) {
+        panel?.setTreeCharacter(id);
+        panel?.setView("tree");
+      }
+    }
+    await panel?.pushStatus();
     return status();
   });
 
@@ -1103,6 +1127,7 @@ function isPanelView(v: unknown): v is PanelView {
   return (
     v === "panel" ||
     v === "library" ||
+    v === "tree" ||
     v === "plugins" ||
     v === "scenes" ||
     v === "settings"
@@ -1128,7 +1153,7 @@ function installAppMenu(): void {
 }
 
 /**
- * UI 审计：把五个视图逐个打开，注入 scripts/ui-probe.js 测量，并存一张截图。
+ * UI 审计：把六个视图逐个打开，注入 scripts/ui-probe.js 测量，并存一张截图。
  *
  * 为什么不是"看一眼"：尺寸、溢出、字号、点击目标、对比度都能算出来。
  * 算出来的东西可以复测，肉眼不能。
@@ -1159,7 +1184,7 @@ async function runUiAudit(opts: { outDir: string; panel: DevPanel | undefined })
   }
 
   const probe = await readFile(path.join(appRoot, "scripts", "ui-probe.js"), "utf8");
-  const views: PanelView[] = ["panel", "library", "plugins", "scenes", "settings"];
+  const views: PanelView[] = ["panel", "library", "tree", "plugins", "scenes", "settings"];
   const report: Record<string, unknown>[] = [];
 
   panel.open("panel");
@@ -1175,6 +1200,13 @@ async function runUiAudit(opts: { outDir: string; panel: DevPanel | undefined })
   for (const view of views) {
     panel.setView(view);
     await wait(650);
+    // 状态树默认是收起的：展开第一条分支，让详情区也进入测量。
+    if (view === "tree") {
+      await panel.evaluate(
+        `document.querySelector(".tree-branch-row")?.click(), true`,
+      );
+      await wait(200);
+    }
     const data = await panel.evaluate(`(() => {
 ${probe}
 })()`);
