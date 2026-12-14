@@ -11,9 +11,10 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { AGENT_SCHEMA } from "@desktop-pet/core";
+import { AGENT_SCHEMA, type UnifiedState } from "@desktop-pet/core";
 
 import { deriveHarnessState, type HarnessRows } from "./deepseek-harness.derive";
+import type { DshBridgeClient } from "../dsh-bridge";
 import { JsonSnapshotWatcher } from "../transports/json-snapshot-watcher";
 import type {
   AdapterContext,
@@ -33,6 +34,21 @@ interface ProjCache {
   };
 }
 
+/** 插件会话 id 是 `session-<uuid>`，projcache 文件名去掉过前缀；两边统一成短 id。 */
+function shortSessionId(id: string): string {
+  return id.replace(/^session-/, "");
+}
+
+function basenameOf(dir: string): string | undefined {
+  const parts = dir.replace(/[\\/]+$/, "").split(/[\\/]+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : undefined;
+}
+
+function truncate(value: string, max: number): string {
+  const text = value.replace(/\s+/g, " ").trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 export class DeepSeekHarnessAdapter implements AgentAdapter {
   readonly id = "deepseek-harness";
   readonly displayName = "DeepSeek Harness";
@@ -41,6 +57,14 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
   private running = false;
   private lastError: string | undefined;
   private readonly sessions = new Map<string, AdapterSessionStatus>();
+  private readonly bridge: DshBridgeClient | undefined;
+  private readonly ctxRef: { ctx?: AdapterContext } = {};
+  private unsubscribeBridge: (() => void) | undefined;
+  private bridgeHeartbeat: NodeJS.Timeout | undefined;
+
+  constructor(opts: { bridge?: DshBridgeClient } = {}) {
+    this.bridge = opts.bridge;
+  }
 
   async probe(): Promise<AdapterProbe> {
     const dir = PROJCACHE_DIR();
@@ -57,6 +81,12 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
 
   async start(ctx: AdapterContext): Promise<void> {
     this.running = true;
+    this.ctxRef.ctx = ctx;
+    if (this.bridge) {
+      this.unsubscribeBridge = this.bridge.subscribe(() => this.emitBridge());
+      this.bridgeHeartbeat = setInterval(() => this.emitBridge(), 30_000);
+      this.bridgeHeartbeat.unref?.();
+    }
     this.watcher = new JsonSnapshotWatcher<ProjCache>({
       dir: PROJCACHE_DIR(),
       match: (name) => name.endsWith(".json"),
@@ -75,10 +105,76 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
     await this.watcher.start();
   }
 
+  /** 插件桥在管这个会话时，projcache 快照只作兜底，避免旧快照覆盖插件的新状态。 */
+  private bridgeOwns(sessionId: string): boolean {
+    const snap = this.bridge?.snapshot();
+    if (!snap?.connected) return false;
+    return snap.sessions.some((session) => shortSessionId(session.id) === sessionId);
+  }
+
+  /** 把桥接插件的最新会话过程/审批翻译成统一 AgentEvent。 */
+  private emitBridge(): void {
+    const ctx = this.ctxRef.ctx;
+    const snap = this.bridge?.snapshot();
+    if (!ctx || !snap?.connected) return;
+    const now = Date.now();
+    for (const s of snap.sessions) {
+      const sid = shortSessionId(s.id);
+      if (!sid) continue;
+      const pending = snap.approvals.find((a) => shortSessionId(a.sessionId) === sid);
+      const state: UnifiedState = pending ? "waiting" : s.state;
+      let evidence: string;
+      if (pending) {
+        const detail = pending.detail || pending.toolName;
+        evidence = `待审批：${truncate(detail, 80)}${
+          pending.reason ? ` · ${truncate(pending.reason, 50)}` : ""
+        }`;
+      } else if (s.activity?.label) {
+        evidence = truncate(s.activity.label, 120);
+      } else if (s.activity?.kind) {
+        evidence = s.activity.kind;
+      } else if (s.title) {
+        evidence = truncate(s.title, 120);
+      } else {
+        evidence = state;
+      }
+      const label = s.label || (s.cwd ? basenameOf(s.cwd) : undefined);
+      const key = `${this.id}:${sid}`;
+      const updatedAt = s.live ? now : s.updatedAt || now;
+      this.sessions.set(sid, {
+        key,
+        adapterId: this.id,
+        ...(label ? { label } : {}),
+        ...(s.cwd ? { cwd: s.cwd } : {}),
+        state,
+        confidence: "observed",
+        updatedAt,
+        ...(s.lastSeq >= 0 ? { seq: s.lastSeq } : {}),
+        evidence,
+      });
+      ctx.emit({
+        schema: AGENT_SCHEMA,
+        adapterId: this.id,
+        agent: {
+          key,
+          session: sid,
+          ...(s.cwd ? { cwd: s.cwd } : {}),
+          ...(label ? { label } : {}),
+        },
+        state,
+        confidence: "observed",
+        evidence: { kind: "plugin", raw: evidence, src: "dsh-plugin" },
+        ts: updatedAt,
+        ...(s.lastSeq >= 0 ? { seq: s.lastSeq } : {}),
+      });
+    }
+  }
+
   private handle(ctx: AdapterContext, json: ProjCache, name: string, mtimeMs: number): void {
     const rows = json.record?.rows;
     const cwd = json.record?.identity?.cwd;
     const sid = name.replace(/\.json$/i, "").replace(/^session-/, "");
+    if (this.bridgeOwns(sid)) return;
     const d = deriveHarnessState(rows);
     const label = cwd ? path.basename(cwd) : undefined;
 
@@ -113,6 +209,11 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
 
   async stop(): Promise<void> {
     this.running = false;
+    if (this.bridgeHeartbeat) clearInterval(this.bridgeHeartbeat);
+    this.bridgeHeartbeat = undefined;
+    this.unsubscribeBridge?.();
+    this.unsubscribeBridge = undefined;
+    this.ctxRef.ctx = undefined;
     await this.watcher?.stop();
     this.watcher = undefined;
   }

@@ -49,6 +49,8 @@ import { StateHost } from "./state-host";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { createAgentHost } from "./agents";
+import { DshBridgeClient } from "./agents/dsh-bridge";
+import { DshPluginService } from "./agents/dsh-plugin";
 import { autoUpdater } from "electron-updater";
 import { AppUpdateService, type UpdaterLike } from "./app-update";
 import {
@@ -283,13 +285,16 @@ function boot(): void {
   });
 
   // Agent 接入：把外部 Agent 状态灌进 host（唯一写入口）。只装配，不认识具体 Agent。
+  const dshBridge = new DshBridgeClient();
   const agents = createAgentHost({
     host,
     settings: () => settings.all(),
     onChange: () => void panel?.pushStatus(),
     // 会话表是唯一真相：投影给感知层，避免两套 Agent 模型分叉。
     onSessions: (facts) => perception?.setAgents(facts),
+    dshBridge,
   });
+  const dshPlugin = new DshPluginService({ fetchImpl: netFetch });
 
   // 应用本体自动更新：GitHub Releases（Bsheepcoder/lingwu）。Windows 完整安装；mac 未签名只提示。
   const appUpdate = new AppUpdateService({
@@ -419,6 +424,8 @@ function boot(): void {
       sync: sync.getStatus(),
       perception: perception?.snapshot(),
       agents: agents.status(),
+      agentPlugin: await dshPlugin.status(),
+      agentBridge: dshBridge.snapshot(),
       appUpdate: appUpdate.status(),
     };
   };
@@ -596,10 +603,13 @@ function boot(): void {
         appVersion: APP_VERSION,
         effectiveVersion: updates.get().current,
       }),
-      // 这三块只有 main 持有；必须经 build() 一起推给渲染层。
-      statusExtra: () => ({
+      // 这几块只有 main 持有；必须经 build() 一起推给渲染层，
+      // 否则面板收到的是“少一块”的状态（感知/Agent 视图会一直是空的）。
+      statusExtra: async () => ({
         perception: perception?.snapshot(),
         agents: agents.status(),
+        agentPlugin: await dshPlugin.status(),
+        agentBridge: dshBridge.snapshot(),
         appUpdate: appUpdate.status(),
       }),
     });
@@ -650,6 +660,7 @@ function boot(): void {
     });
     app.on("will-quit", stopWatch);
     app.on("will-quit", () => tray?.destroy());
+    app.on("will-quit", () => dshBridge.stop());
     app.on("will-quit", () => void agents.stop());
     app.on("will-quit", () => perception?.stop());
     app.on("will-quit", () => appUpdate.stop());
@@ -657,6 +668,7 @@ function boot(): void {
     host.start();
     // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。
     void agents.start();
+    dshBridge.start();
     // 只在打包态且开启自动检查时才会真正排期（dev 态空转无害）。
     appUpdate.start();
 
@@ -1083,6 +1095,36 @@ function boot(): void {
     }
     await panel?.pushStatus();
     return status();
+  });
+
+  ipcMain.handle("agents:plugin-check", async () => {
+    const result = await dshPlugin.check();
+    await panel?.pushStatus();
+    return result;
+  });
+
+  ipcMain.handle("agents:plugin-install", async () => {
+    const result = await dshPlugin.install();
+    await panel?.pushStatus();
+    return result;
+  });
+
+  ipcMain.handle("agents:dsh-cancel", async (_e, sessionId: unknown) => {
+    if (typeof sessionId !== "string" || !sessionId.trim()) {
+      return { ok: false, message: "缺少会话 id" };
+    }
+    const result = await dshBridge.cancel(sessionId.trim());
+    await panel?.pushStatus();
+    return result;
+  });
+
+  ipcMain.handle("agents:open-dsh", async () => {
+    try {
+      await shell.openExternal("dsh://open");
+      return { ok: true, message: "已打开 DeepSeek Harness" };
+    } catch (e) {
+      return { ok: false, message: `打开 DeepSeek Harness 失败：${e instanceof Error ? e.message : String(e)}` };
+    }
   });
 
   // ── IPC：应用本体自动更新 ───────────────────────────────

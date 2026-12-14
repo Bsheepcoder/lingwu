@@ -1234,14 +1234,23 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   const body = h("div", { class: "view-scroll plugin-body" });
   const foot = h("p", {
     class: "view-foot",
-    text: "只读观察，不修改 Harness 的任何文件；关闭总闸后不再启动任何适配器。",
+    text: "适配器默认只读观察 projcache；安装桥接插件会写入 desktop profile 并在 dsh 内转发事件；关闭总闸后不再启动任何适配器。",
   });
   el.append(header.el, body, foot);
 
   let sig = "";
+  let autoChecked = false;
+  const clip = (text: string, max: number): string =>
+    text.length > max ? `${text.slice(0, max - 1)}…` : text;
   const render = (status: DebugStatus): void => {
     const agents = status.agents;
-    const nextSig = JSON.stringify(agents ?? null);
+    const plugin = status.agentPlugin;
+    const bridge = status.agentBridge;
+    const nextSig = JSON.stringify({
+      agents: agents ?? null,
+      plugin: plugin ?? null,
+      bridge: bridge ?? null,
+    });
     if (nextSig === sig) return;
     sig = nextSig;
     body.replaceChildren();
@@ -1292,6 +1301,136 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       body.append(box);
     }
 
+    if (plugin) {
+      // 打开 Agent 接入页时自动检查一次已安装插件的更新；用户点按钮也会再查。
+      if (!autoChecked) {
+        autoChecked = true;
+        if (plugin.installed) {
+          void ctx.bridge
+            .checkAgentPlugin()
+            .then((res) => {
+              if (res.ok && res.status.updateAvailable) ctx.toast(res.message, "ok");
+            })
+            .catch(() => {});
+        }
+      }
+      body.append(sectionLabel("桥接插件"));
+      const parts: string[] = [];
+      if (!plugin.installed) {
+        parts.push(
+          plugin.latestVersion
+            ? `未安装 · 最新 v${plugin.latestVersion}`
+            : "未安装 · 安装后可读取审批内容、过程与会话控制",
+        );
+      } else {
+        parts.push(`已安装 v${plugin.installedVersion}`);
+        if (plugin.updateAvailable) parts.push(`有更新 v${plugin.latestVersion}`);
+        if (!plugin.enabled) parts.push("未登记到 desktop profile（重装可修复）");
+      }
+      if (!plugin.profileReady) parts.push("先启动一次 DeepSeek Harness 生成 desktop profile");
+      if (plugin.restartRequired) parts.push("重启 DeepSeek Harness 后生效");
+      if (plugin.error) parts.push(plugin.error);
+
+      const badges = h("span", {});
+      if (plugin.updateAvailable) badges.append(badge("有更新", "warning"));
+      else if (plugin.installed) badges.append(badge("已安装", "accent"));
+      else badges.append(badge("未安装", "muted"));
+
+      const pluginActions = h("div", { class: "field-row plugin-actions" });
+      const checkBtn = button({
+        label: "检查更新",
+        variant: "field",
+        icon: "repeat",
+        onClick: () => {
+          checkBtn.disabled = true;
+          void ctx.bridge
+            .checkAgentPlugin()
+            .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
+            .catch(() => ctx.toast("检查插件更新失败", "error"));
+        },
+      });
+      pluginActions.append(checkBtn);
+      if (plugin.updateAvailable && plugin.installed) {
+        const updateBtn = button({
+          label: `更新到 v${plugin.latestVersion}`,
+          variant: "primary",
+          icon: "download",
+          onClick: () => {
+            updateBtn.disabled = true;
+            checkBtn.disabled = true;
+            void ctx.bridge
+              .installAgentPlugin()
+              .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
+              .catch(() => ctx.toast("更新插件失败", "error"));
+          },
+        });
+        pluginActions.append(updateBtn);
+      } else {
+        const installBtn = button({
+          label: plugin.installed ? "重新安装" : "安装插件",
+          variant: plugin.installed ? "field" : "primary",
+          icon: "download",
+          onClick: () => {
+            installBtn.disabled = true;
+            checkBtn.disabled = true;
+            void ctx.bridge
+              .installAgentPlugin()
+              .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
+              .catch(() => ctx.toast("安装插件失败", "error"));
+          },
+        });
+        pluginActions.append(installBtn);
+      }
+      const openBtn = button({
+        label: "打开 DeepSeek Harness",
+        variant: "field",
+        onClick: () => {
+          void ctx.bridge
+            .openDsh()
+            .then((res) => {
+              if (!res.ok) ctx.toast(res.message, "error");
+            })
+            .catch(() => ctx.toast("打开 DeepSeek Harness 失败", "error"));
+        },
+      });
+      pluginActions.append(openBtn);
+      body.append(
+        card(
+          "plugin-card",
+          settingRow({
+            title: "DeepSeek Harness 桥接插件",
+            sub: parts.join(" · "),
+            control: badges,
+          }),
+          pluginActions,
+        ),
+      );
+    }
+
+    if (bridge?.connected && bridge.approvals.length > 0) {
+      body.append(sectionLabel("待审批"));
+      const approvalBox = card("");
+      for (const ap of bridge.approvals) {
+        const detail = clip(ap.detail || ap.toolName, 90);
+        const reason = ap.reason ? clip(ap.reason, 60) : "";
+        const sub = [detail, reason].filter(Boolean).join(" · ");
+        const goBtn = button({
+          label: "去处理",
+          variant: "field",
+          onClick: () => {
+            void ctx.bridge
+              .openDsh()
+              .then((res) => {
+                if (!res.ok) ctx.toast(res.message, "error");
+              })
+              .catch(() => ctx.toast("打开 DeepSeek Harness 失败", "error"));
+          },
+        });
+        approvalBox.append(settingRow({ title: `等待审批：${ap.toolName}`, sub, control: goBtn }));
+      }
+      body.append(approvalBox);
+    }
+
     if (agents.sessions.length > 0) {
       body.append(sectionLabel("会话"));
       const box = card("");
@@ -1309,19 +1448,54 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         const badges = h("span", {}, badge(s.state, tone));
         if (s.key === agents.focusKey) badges.append(badge("上屏", "accent"));
         badges.append(badge(s.confidence, "muted"));
+        const actions = h("span", { class: "agent-session-actions" }, badges);
+        if (s.adapterId === "deepseek-harness") {
+          const sid = s.key.startsWith("deepseek-harness:")
+            ? s.key.slice("deepseek-harness:".length)
+            : s.key;
+          actions.append(
+            button({
+              label: "打开",
+              variant: "field",
+              onClick: () => {
+                void ctx.bridge
+                  .openDsh()
+                  .then((res) => {
+                    if (!res.ok) ctx.toast(res.message, "error");
+                  })
+                  .catch(() => ctx.toast("打开 DeepSeek Harness 失败", "error"));
+              },
+            }),
+          );
+          if (bridge?.connected && s.active) {
+            const cancelBtn = button({
+              label: "终止",
+              variant: "field",
+              onClick: () => {
+                cancelBtn.disabled = true;
+                void ctx.bridge
+                  .cancelAgentSession(sid)
+                  .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
+                  .catch(() => ctx.toast("终止会话失败", "error"));
+              },
+            });
+            actions.append(cancelBtn);
+          }
+        }
         // 只显示目录名：完整路径属于本机信息，没必要出现在面板上。
         const project = s.cwd ? s.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
         const sub = [project, s.evidence].filter(Boolean).join(" · ") || s.adapterId;
-        box.append(settingRow({ title: s.label || s.key, sub, control: badges }));
+        box.append(settingRow({ title: s.label || s.key, sub, control: actions }));
       }
       body.append(box);
     }
 
     const running = agents.adapters.filter((a) => a.running).length;
+    const pluginNote = plugin?.updateAvailable ? ` · 插件有更新 v${plugin.latestVersion}` : "";
     header.setNote(
       agents.enabled
-        ? `适配器 ${running}/${agents.adapters.length} · 活跃会话 ${agents.sessions.filter((s) => s.active).length}`
-        : "已关闭",
+        ? `适配器 ${running}/${agents.adapters.length} · 活跃会话 ${agents.sessions.filter((s) => s.active).length}${pluginNote}`
+        : `已关闭${pluginNote}`,
     );
   };
 
