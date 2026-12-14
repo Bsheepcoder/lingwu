@@ -4,9 +4,11 @@
  * 只有这一份类型，两端都从这里 import —— 任何一侧改字段，另一侧编译期就报错。
  */
 
-import type { UnifiedState } from "@desktop-pet/core";
+import type { AgentConfidence, UnifiedState } from "@desktop-pet/core";
+import type { PerceptionSnapshot, PlacementCommand } from "./perception";
 
 export type { UnifiedState };
+export type { PerceptionSnapshot, PlacementCommand } from "./perception";
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Size = { width: number; height: number };
@@ -27,6 +29,8 @@ export type PetCommand =
   | { type: "set-ring"; open: boolean }
   /** 主进程按真实光标位置判定的“鼠标是否在角色/菜单上”。 */
   | { type: "set-hover"; inside: boolean }
+  /** 位置感知：贴边/角落/可用空间；渲染层不再自己用 screenX 推算。 */
+  | { type: "set-placement"; placement: PlacementCommand }
   /** 缩放：最长边的像素上限。比例 0–100 → 160–480px，50 = 320（本来的大小）。 */
   | { type: "set-scale"; maxEdge: number }
   /** 外观明暗跟随面板设置；`auto` 时渲染层再按系统偏好解析。 */
@@ -235,6 +239,51 @@ export interface PanelSettings {
   sync?: GitHubSyncConfig;
   /** 本机设备标识，首次生成后固定。 */
   deviceId?: string;
+  /** Agent 接入配置。 */
+  agents?: AgentSettings;
+}
+
+/** Agent 接入的总配置。默认开启，探测不到适配器时静默降级。 */
+export interface AgentSettings {
+  /** 总开关；关闭时不启动任何适配器。 */
+  enabled: boolean;
+  /** 单个适配器开关；缺省视为开启。 */
+  adapters?: Record<string, { enabled: boolean }>;
+}
+
+/** 一个适配器的运行摘要（诊断面板）。 */
+export interface AgentAdapterSummary {
+  id: string;
+  displayName: string;
+  /** 配置上是否启用。 */
+  enabled: boolean;
+  /** 探测是否可用（路径/进程存在）。 */
+  available: boolean;
+  running: boolean;
+  lastError?: string;
+}
+
+/** 一个会话的实时摘要（诊断面板）。 */
+export interface AgentSessionSummary {
+  key: string;
+  adapterId: string;
+  label?: string;
+  cwd?: string;
+  state: UnifiedState;
+  confidence: AgentConfidence;
+  updatedAt: number;
+  evidence?: string;
+  /** 是否在活跃窗口内、参与焦点仲裁。 */
+  active: boolean;
+}
+
+/** Agent 接入总览。 */
+export interface AgentStatus {
+  enabled: boolean;
+  /** 当前上屏焦点会话的 key（没有则 undefined）。 */
+  focusKey?: string;
+  adapters: AgentAdapterSummary[];
+  sessions: AgentSessionSummary[];
 }
 
 /** 角色库里的一行。 */
@@ -379,6 +428,8 @@ export interface HostStatus {
 export interface DebugStatus extends HostStatus {
   view: PanelView;
   characters: CharacterSummary[];
+  /** 位置感知快照；服务未启动时 undefined。 */
+  perception?: PerceptionSnapshot;
   /** 状态树正在观察哪个角色；没有指定时渲染层退回当前角色。 */
   treeCharacterId?: string;
   /** 编译进主进程的版本；设置页兜底用。 */
@@ -389,6 +440,8 @@ export interface DebugStatus extends HostStatus {
   characterUpdates: CharacterUpdateStatus;
   /** GitHub 多端同步状态。 */
   sync: GitHubSyncStatus;
+  /** Agent 接入总览（dev-panel 组装的中间态可能暂无此字段）。 */
+  agents?: AgentStatus;
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
@@ -466,6 +519,10 @@ export interface DebugBridge {
   rollbackUpdate(): Promise<ApplyResult>;
   /** 主进程发来的一句回执（双击坏包、切换失败之类，界面上必须有解释）。 */
   onToast(cb: (t: { text: string; kind: ToastKind }) => void): void;
+  /** 开关 Agent 接入总闸。 */
+  setAgentsEnabled(on: boolean): Promise<DebugStatus>;
+  /** 开关单个 Agent 适配器。 */
+  setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
   minimizePanel(): void;
   closePanel(): void;
   quit(): void;

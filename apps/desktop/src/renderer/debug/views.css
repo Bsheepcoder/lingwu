@@ -100,6 +100,90 @@
 	font-size: var(--text-caption);
 }
 
+/* 「它在哪里」：缩略图按虚拟桌面等比缩放，屏幕与角色都用百分比定位 */
+.place-card {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.place-card[hidden] {
+	display: none;
+}
+
+.place-head {
+	display: flex;
+	align-items: baseline;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.place-title {
+	color: var(--muted);
+	font-size: var(--text-caption);
+}
+
+.place-display {
+	overflow: hidden;
+	margin-left: auto;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.place-map {
+	position: relative;
+	width: 100%;
+	/* 16:9，和绝大多数桌面一致；多屏时整体按包围盒缩放 */
+	aspect-ratio: 16 / 9;
+	max-height: 96px;
+	border-radius: var(--radius-xs);
+	background: var(--panel-2);
+}
+
+.place-screens {
+	position: absolute;
+	inset: var(--space-1);
+}
+
+.place-screen {
+	position: absolute;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-xs);
+	background: color-mix(in srgb, var(--panel-3) 62%, transparent);
+}
+
+.place-screen.current {
+	border-color: color-mix(in srgb, var(--primary) 45%, var(--line-strong));
+	background: var(--primary-weak);
+}
+
+.place-dot {
+	position: absolute;
+	width: 6px;
+	height: 6px;
+	margin: -3px 0 0 -3px;
+	border-radius: 50%;
+	background: var(--primary);
+	box-shadow: 0 0 0 2px var(--panel-2);
+}
+
+.place-note {
+	margin: 0;
+	overflow: hidden;
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 /* 入口贴底：中间留一块安静的空白，不再用均分把内容拉散 */
 .nav-grid {
 	display: grid;

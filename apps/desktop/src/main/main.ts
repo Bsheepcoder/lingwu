@@ -5,7 +5,17 @@
  * 具体逻辑都在 pet-window.ts / state-host.ts / character-store.ts 里。
  */
 
-import { app, BrowserWindow, ipcMain, Menu, net, Notification, shell, type MenuItemConstructorOptions } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  net,
+  Notification,
+  screen,
+  shell,
+  type MenuItemConstructorOptions,
+} from "electron";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
@@ -26,6 +36,8 @@ import {
 import { DevPanel } from "./dev-panel";
 import { AppTray } from "./tray";
 import { PetWindow } from "./pet-window";
+import { PerceptionService } from "./perception";
+import { capturePngWithTimeout } from "./boot-wait";
 import { SettingsStore, isThemePref, isUpdateBehavior } from "./settings";
 import {
   allowMediaRoot,
@@ -36,6 +48,7 @@ import {
 import { StateHost } from "./state-host";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
+import { createAgentHost } from "./agents";
 import {
   assertHttps,
   CharacterUpdateService,
@@ -54,6 +67,7 @@ import type {
   PanelView,
 } from "../shared/ipc";
 import { parseRepoAddress } from "../shared/repo-address";
+import type { PerceptionSnapshot, PlacementCommand } from "../shared/perception";
 
 /**
  * 测试/冒烟用的数据目录覆盖。必须在任何 `app.getPath("userData")` 之前设置——
@@ -105,6 +119,7 @@ function boot(): void {
   let pet: PetWindow | undefined;
   let panel: DevPanel | undefined;
   let tray: AppTray | undefined;
+  let perception: PerceptionService | undefined;
   // 启动恢复的待定位置：渲染层会分两次上报内容尺寸（默认 320 → 目标比例），
   // 以中心为锚缩放会让窗口漂移，故每次尺寸落定后都按该位置重新对齐。
   let restorePos: { x: number; y: number } | undefined;
@@ -265,6 +280,13 @@ function boot(): void {
     onChange: () => void panel?.pushStatus(),
   });
 
+  // Agent 接入：把外部 Agent 状态灌进 host（唯一写入口）。只装配，不认识具体 Agent。
+  const agents = createAgentHost({
+    host,
+    settings: () => settings.all(),
+    onChange: () => void panel?.pushStatus(),
+  });
+
   const sync = new GitHubSyncService({
     clientId: process.env.HOMEPORT_GITHUB_CLIENT_ID ?? "",
     fetchImpl: netFetch,
@@ -375,6 +397,8 @@ function boot(): void {
       effectiveVersion: updates.get().current,
       characterUpdates: characterUpdates.status(),
       sync: sync.getStatus(),
+      perception: perception?.snapshot(),
+      agents: agents.status(),
     };
   };
 
@@ -472,6 +496,41 @@ function boot(): void {
     // 先按上次设置决定是否显示，再 load；否则隐藏状态会先闪一下。
     pet.setVisible(settings.all().showPet);
 
+    /**
+     * 感知服务：只读，不改状态。
+     *
+     * `PET_PERCEPTION=0` 时整体不启动，面板卡片自动隐藏、桌宠页继续走旧逻辑。
+     */
+    if (process.env.PET_PERCEPTION !== "0") {
+      perception = new PerceptionService({
+        screens: {
+          getDisplayMatching: (rect) => screen.getDisplayMatching(rect),
+          getAllDisplays: () => screen.getAllDisplays(),
+        },
+        getBounds: () => pet?.getBoundsRect() ?? { x: 0, y: 0, width: 0, height: 0 },
+        getBody: () => pet?.getVideoHitbox(),
+        isDragging: () => pet?.isDragging() ?? false,
+        onChange: (snapshot) => {
+          pet?.send({ type: "set-placement", placement: placementOf(snapshot) });
+          void panel?.pushStatus();
+        },
+      });
+      perception.start();
+
+      // 屏幕增删、缩放变化：立刻重算，跳过节流。
+      screen.on("display-added", () => perception?.refreshDisplays());
+      screen.on("display-removed", () => {
+        const saved = settings.all().position;
+        if (saved) pet?.moveTo(saved);
+        perception?.refreshDisplays();
+      });
+      screen.on("display-metrics-changed", () => {
+        const saved = settings.all().position;
+        if (saved) pet?.moveTo(saved);
+        perception?.refreshDisplays();
+      });
+    }
+
     tray = new AppTray({
       iconDir,
       tooltip: "灵坞",
@@ -522,6 +581,8 @@ function boot(): void {
     console.log(`[pack] 当前角色：${current ? `${current.view.name}（${current.view.id}）` : "无"}`);
 
     await pet.load(path.join(rendererRoot, "pet", "index.html"));
+    // 首次位置落定后再推一次：算上启动恢复的那次 moveTo。
+    perception?.refreshDisplays();
 
     // 新渲染层是否真的跑起来，决定 pendingVerify 是确认还是回滚。
     // 这一步以前只在“应用更新”时做，启动时不做，所以计划内重启会被误判成坏更新。
@@ -555,8 +616,11 @@ function boot(): void {
     });
     app.on("will-quit", stopWatch);
     app.on("will-quit", () => tray?.destroy());
+    app.on("will-quit", () => void agents.stop());
 
     host.start();
+    // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。
+    void agents.start();
 
     await sync.init();
     const startupSync = settings.all().sync;
@@ -964,6 +1028,25 @@ function boot(): void {
 
   ipcMain.handle("app:version", () => ({ app: APP_VERSION, effective: updates.get().current }));
 
+  // ── IPC：Agent 接入开关 ─────────────────────────────────
+  ipcMain.handle("agents:set-enabled", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setAgentsEnabled(on);
+      await agents.applySettings();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("agents:adapter-enabled", async (_e, id: unknown, on: unknown) => {
+    if (typeof id === "string" && typeof on === "boolean") {
+      settings.setAgentAdapterEnabled(id, on);
+      await agents.applySettings();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
   ipcMain.handle("update:check", async () => {
     await updates.check();
     await panel?.pushStatus();
@@ -1024,20 +1107,30 @@ function boot(): void {
   ipcMain.on("pet:content-size", (_e, size: { width: number; height: number }) => {
     pet?.setContentSize(size, restorePos ? "topLeft" : "center");
     if (restorePos) pet?.moveTo(restorePos);
+    perception?.notifyPetChanged();
   });
 
   ipcMain.on("pet:video-hitbox", (_e, hitbox: { x: number; y: number; width: number; height: number } | undefined) => {
     pet?.setVideoHitbox(hitbox);
+    perception?.notifyPetChanged();
   });
 
-  ipcMain.on("pet:drag-begin", () => pet?.beginDrag());
-  ipcMain.on("pet:drag-move", () => pet?.dragMove());
+  ipcMain.on("pet:drag-begin", () => {
+    pet?.beginDrag();
+    perception?.notifyPetChanged();
+  });
+  ipcMain.on("pet:drag-move", () => {
+    pet?.dragMove();
+    perception?.notifyPetChanged();
+  });
   ipcMain.on("pet:drag-end", () => {
     restorePos = undefined;
     pet?.endDrag();
     // 位置不是设置项，是它自己的记性：松手就记，不清空
     const b = pet?.win.getBounds();
     if (b) settings.setPosition({ x: b.x, y: b.y });
+    // 松手立刻推一次，不等 100ms 节流。
+    perception?.refreshDisplays();
   });
 
   ipcMain.on("pet:open-menu", () => {
@@ -1120,6 +1213,19 @@ function boot(): void {
     void settings.flush();
     if (process.platform !== "darwin") app.quit();
   });
+}
+
+/** 把快照收敛成桌宠页真正会用的那几项。 */
+function placementOf(snapshot: PerceptionSnapshot): PlacementCommand {
+  const display = snapshot.displays.find((d) => d.id === snapshot.pet.displayId);
+  return {
+    edges: snapshot.pet.edges,
+    corner: snapshot.pet.corner,
+    visibleRatio: snapshot.pet.visibleRatio,
+    space: snapshot.pet.space,
+    displayWidth: display?.workArea.width ?? 0,
+    displayHeight: display?.workArea.height ?? 0,
+  };
 }
 
 /** 面板视图的白名单。`unknown` 从 IPC 过来，不能直接信。 */
@@ -1365,14 +1471,13 @@ async function runSmoke(
     await wait(900); // 让状态机驻留 + 首帧解码完成
 
     const status = host.status();
-    const shot = await pet.win.webContents.capturePage();
-    const png = shot.toPNG();
-    await writeFile(`${outDir}/${state}.png`, png);
+    const png = await capturePngWithTimeout(pet.win);
+    if (png) await writeFile(`${outDir}/${state}.png`, png);
     results.push({
       state,
       group: status.group,
       action: status.actionFile ?? undefined,
-      bytes: png.byteLength,
+      bytes: png?.byteLength ?? 0,
     });
   }
 

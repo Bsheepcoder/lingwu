@@ -92,11 +92,12 @@ export function assertHttps(url: string): string {
 }
 
 function parseSemver(v: string): { core: number[]; pre: string[] } | undefined {
-  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?$/.exec(v.trim());
+  // 核心段数不设上限：cleanVersion 允许 4 段（如 1.2.3.4），比较时不能把它当 0.0.0。
+  const m = /^v?([0-9]+(?:\.[0-9]+)*)(?:-([0-9A-Za-z.-]+))?$/.exec(v.trim());
   if (!m) return undefined;
   return {
-    core: [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)],
-    pre: m[4] ? m[4].split(".") : [],
+    core: m[1]!.split(".").map(Number),
+    pre: m[2] ? m[2].split(".") : [],
   };
 }
 
@@ -104,7 +105,8 @@ function parseSemver(v: string): { core: number[]; pre: string[] } | undefined {
 export function compareSemver(a: string, b: string): number {
   const pa = parseSemver(a) ?? { core: [0, 0, 0], pre: [] };
   const pb = parseSemver(b) ?? { core: [0, 0, 0], pre: [] };
-  for (let i = 0; i < 3; i += 1) {
+  const coreLen = Math.max(pa.core.length, pb.core.length);
+  for (let i = 0; i < coreLen; i += 1) {
     const d = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
     if (d !== 0) return d > 0 ? 1 : -1;
   }
@@ -585,6 +587,9 @@ export class CharacterUpdateService {
             throw new UpdateError("更新包签名验证失败", "BAD_SIGNATURE");
           }
         }
+      } else if (this.opts.trustedKeys?.length) {
+        // 配置了受信公钥时必须验签：缺签名等同于不可信，不能因为「没带签名」就放行。
+        throw new UpdateError("更新包缺少签名", "NO_SIGNATURE");
       }
       await mkdir(this.opts.cacheDir, { recursive: true });
       await writeFile(this.cacheFile(id, manifest.version), bytes);
@@ -622,6 +627,15 @@ export class CharacterUpdateService {
       if (!bytes) throw new UpdateError("没有下载好的更新包", "NO_BYTES");
       if (sha256Hex(bytes) !== manifest.asset.sha256) {
         throw new UpdateError("更新包校验失败（sha256 不符）", "BAD_HASH");
+      }
+      // 缓存文件可能在下载与落盘之间被改动：应用前按配置的公钥再验一次签。
+      if (this.opts.trustedKeys?.length) {
+        if (!manifest.asset.signature) {
+          throw new UpdateError("更新包缺少签名", "NO_SIGNATURE");
+        }
+        if (!verifySignature(bytes, manifest.asset.signature, this.opts.trustedKeys)) {
+          throw new UpdateError("更新包签名验证失败", "BAD_SIGNATURE");
+        }
       }
 
       // 内置角色不能直接改安装目录：走 hot_ 前缀，和现有热更语义一致

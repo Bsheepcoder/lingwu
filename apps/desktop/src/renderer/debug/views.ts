@@ -48,6 +48,7 @@ import {
   toggle,
 } from "./components";
 import { parseRepoAddress, repoAddressOf } from "../../shared/repo-address";
+import { desktopBounds, type PetPresence } from "../../shared/perception";
 
 export interface ViewContext {
   bridge: DebugBridge;
@@ -530,6 +531,101 @@ function sceneCard(
 
 // ── 面板 ────────────────────────────────────────────────
 
+/**
+ * 「它在哪里」：一张缩略图 + 一行坐标。
+ *
+ * 缩略图按虚拟桌面整体等比缩放，用 CSS 绝对定位摆放屏幕矩形和角色圆点，
+ * 不引 canvas/svg——这点信息量用不上。没有快照时整卡隐藏，首启不占位。
+ */
+function placeCard(): {
+  el: HTMLElement;
+  update: (status: DebugStatus) => void;
+} {
+  const el = h("section", { class: "place-card", hidden: true });
+  const head = h("header", { class: "place-head" });
+  head.append(h("span", { class: "place-title", text: "它在哪里" }));
+  const where = h("span", { class: "place-display", text: "—" });
+  head.append(where);
+  el.append(head);
+
+  const map = h("div", { class: "place-map" });
+  const screens = h("div", { class: "place-screens" });
+  const dotEl = h("span", { class: "place-dot" });
+  map.append(screens, dotEl);
+  el.append(map);
+
+  const note = h("p", { class: "place-note", text: "" });
+  el.append(note);
+
+  return {
+    el,
+    update(status) {
+      const snapshot = status.perception;
+      el.hidden = !snapshot;
+      if (!snapshot) return;
+
+      const { pet, displays } = snapshot;
+      const desktop = desktopBounds(displays);
+      const display = displays.find((d) => d.id === pet.displayId);
+      where.textContent = display
+        ? `${display.label} · ${Math.round(display.bounds.width)}×${Math.round(
+            display.bounds.height,
+          )} · ${Math.round(display.scaleFactor * 100)}%`
+        : "未知屏幕";
+
+      // 屏幕矩形：按虚拟桌面整体缩放，负坐标自然落在左上。
+      screens.textContent = "";
+      for (const d of displays) {
+        const box = h("span", {
+          class: `place-screen${d.id === pet.displayId ? " current" : ""}`,
+        });
+        box.style.left = `${((d.bounds.x - desktop.x) / desktop.width) * 100}%`;
+        box.style.top = `${((d.bounds.y - desktop.y) / desktop.height) * 100}%`;
+        box.style.width = `${(d.bounds.width / desktop.width) * 100}%`;
+        box.style.height = `${(d.bounds.height / desktop.height) * 100}%`;
+        screens.append(box);
+      }
+
+      const cx = pet.bounds.x + pet.bounds.width / 2;
+      const cy = pet.bounds.y + pet.bounds.height / 2;
+      dotEl.style.left = `${((cx - desktop.x) / desktop.width) * 100}%`;
+      dotEl.style.top = `${((cy - desktop.y) / desktop.height) * 100}%`;
+      dotEl.hidden = false;
+
+      note.textContent = `x ${Math.round(pet.bounds.x)}  y ${Math.round(
+        pet.bounds.y,
+      )} · ${edgeText(pet)}`;
+      note.title = display
+        ? `${display.label} 缩放 ${Math.round(display.scaleFactor * 100)}%，工作区 ${Math.round(
+            display.workArea.width,
+          )}×${Math.round(display.workArea.height)}`
+        : "";
+    },
+  };
+}
+
+/** 贴边的一句话说明；没有贴边就说"屏幕内"。 */
+function edgeText(pet: PetPresence): string {
+  if (pet.corner) return `在角落（${CORNER_LABEL[pet.corner] ?? pet.corner}）`;
+  const { horizontal, vertical } = pet.edges;
+  if (horizontal) {
+    const side = horizontal === "left" ? "左" : "右";
+    return `贴${side}边缘 ${Math.max(0, Math.round(pet.margins[horizontal]))}px`;
+  }
+  if (vertical) {
+    const side = vertical === "top" ? "上" : "下";
+    return `贴${side}边缘 ${Math.max(0, Math.round(pet.margins[vertical]))}px`;
+  }
+  return "屏幕内";
+}
+
+const CORNER_LABEL: Record<string, string> = {
+  tl: "左上",
+  tr: "右上",
+  bl: "左下",
+  br: "右下",
+};
+
 export function createPanelView(ctx: ViewContext): ViewInstance {
   const el = makeView("panel");
   const body = h("div", { class: "panel-body" });
@@ -552,6 +648,9 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   now.append(h("span", { id: "p-now-group", class: "now-group", text: "" }));
   body.append(now);
 
+  const where = placeCard();
+  body.append(where.el);
+
   const nav = h("nav", { class: "nav-grid", ariaLabel: "面板入口" });
   const library = navTile({
     view: "library",
@@ -573,8 +672,8 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   const plugins = navTile({
     view: "plugins",
     icon: "puzzle",
-    label: "插件",
-    note: "即将开放",
+    label: "Agent",
+    note: "接入 Agent",
     onClick: () => ctx.go("plugins"),
   });
   const settingsTile = navTile({
@@ -619,6 +718,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       library.setNote(`${status.characters.length} 个角色`);
       library.setDot(status.characterUpdates.entries.length > 0);
       scenes.setNote(character ? `${character.scenes.length} 个场景` : "先导入角色");
+      where.update(status);
       const hasUpdate = status.update.phase === "available";
       settingsTile.setNote(hasUpdate ? "有更新" : "外观、同步与更新");
       settingsTile.setDot(hasUpdate);
@@ -1126,25 +1226,104 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
 export function createPluginsView(ctx: ViewContext): ViewInstance {
   const el = makeView("plugins");
   const header = pageHeader({
-    title: "插件",
-    note: "暂未开放",
+    title: "Agent 接入",
+    note: "接入外部 Agent",
     backLabel: "面板",
     onBack: () => ctx.go("panel"),
   });
   const body = h("div", { class: "view-scroll plugin-body" });
-  body.append(
-    emptyState({
-      icon: "puzzle",
-      title: "还没有插件",
-      note: "接入 Agent 之后，可以在这里管理你的插件。现在不需要配置。",
-    }),
-  );
   const foot = h("p", {
     class: "view-foot",
-    text: "插件功能还未开放。这里不会出现商店、下载或需要登录的入口。",
+    text: "只读观察，不修改 Harness 的任何文件；关闭总闸后不再启动任何适配器。",
   });
   el.append(header.el, body, foot);
-  return { el, update: () => undefined };
+
+  let sig = "";
+  const render = (status: DebugStatus): void => {
+    const agents = status.agents;
+    const nextSig = JSON.stringify(agents ?? null);
+    if (nextSig === sig) return;
+    sig = nextSig;
+    body.replaceChildren();
+
+    if (!agents) {
+      header.setNote("尚未初始化");
+      body.append(
+        emptyState({ icon: "puzzle", title: "Agent 未就绪", note: "主进程还没装配 Agent 接入。" }),
+      );
+      return;
+    }
+
+    const master = toggle({
+      label: "启用 Agent 接入",
+      onChange: (on) => {
+        void ctx.bridge.setAgentsEnabled(on).catch(() => ctx.toast("切换失败", "error"));
+      },
+    });
+    master.set(agents.enabled);
+    body.append(
+      card("", settingRow({ title: "Agent 接入", sub: "关闭后不启动任何适配器", control: master.el })),
+    );
+
+    if (agents.adapters.length === 0) {
+      body.append(
+        emptyState({ icon: "puzzle", title: "暂无适配器", note: "没有注册任何 Agent 适配器。" }),
+      );
+    } else {
+      body.append(sectionLabel("适配器"));
+      const box = card("");
+      for (const a of agents.adapters) {
+        const t = toggle({
+          label: `启用 ${a.displayName}`,
+          onChange: (on) => {
+            void ctx.bridge
+              .setAgentAdapterEnabled(a.id, on)
+              .catch(() => ctx.toast("切换失败", "error"));
+          },
+        });
+        t.set(a.enabled);
+        const state = !a.available
+          ? `不可用${a.lastError ? ` · ${a.lastError}` : ""}`
+          : a.running
+            ? "运行中"
+            : "就绪";
+        box.append(settingRow({ title: a.displayName, sub: state, control: t.el }));
+      }
+      body.append(box);
+    }
+
+    if (agents.sessions.length > 0) {
+      body.append(sectionLabel("会话"));
+      const box = card("");
+      const active = agents.sessions.filter((s) => s.active);
+      const list = (active.length ? active : agents.sessions).sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      );
+      for (const s of list) {
+        const tone =
+          s.state === "waiting" || s.state === "error"
+            ? "warning"
+            : s.state === "working"
+              ? "accent"
+              : "muted";
+        const badges = h("span", {}, badge(s.state, tone));
+        if (s.key === agents.focusKey) badges.append(badge("上屏", "accent"));
+        badges.append(badge(s.confidence, "muted"));
+        const sub = [s.cwd, s.evidence].filter(Boolean).join(" · ") || s.adapterId;
+        box.append(settingRow({ title: s.label || s.key, sub, control: badges }));
+      }
+      body.append(box);
+    }
+
+    const running = agents.adapters.filter((a) => a.running).length;
+    header.setNote(
+      agents.enabled
+        ? `适配器 ${running}/${agents.adapters.length} · 活跃会话 ${agents.sessions.filter((s) => s.active).length}`
+        : "已关闭",
+    );
+  };
+
+  return { el, update: (status) => render(status) };
 }
 
 // ── 设置 ────────────────────────────────────────────────

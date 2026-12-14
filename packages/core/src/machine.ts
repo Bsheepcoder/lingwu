@@ -47,7 +47,7 @@ export class StateMachine {
   private lastHeartbeatAt: number;
   private readonly idleAfterMs: number;
   private readonly offlineAfterMs: number;
-  private readonly disableDecay: boolean;
+  private disableDecay: boolean;
 
   constructor(now: number, options: MachineOptions = {}) {
     this.state = "offline";
@@ -57,6 +57,11 @@ export class StateMachine {
     this.idleAfterMs = options.idleAfterMs ?? IDLE_AFTER_MS;
     this.offlineAfterMs = options.offlineAfterMs ?? OFFLINE_AFTER_MS;
     this.disableDecay = options.disableDecay ?? false;
+  }
+
+  /** 开关心跳衰减。Agent 接入后需要它：否则会永远卡在 `thinking`。 */
+  setDecayEnabled(enabled: boolean): void {
+    this.disableDecay = !enabled;
   }
 
   snapshot(): MachineSnapshot {

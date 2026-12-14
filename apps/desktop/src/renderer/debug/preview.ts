@@ -17,6 +17,7 @@ import type {
   ThemePref,
   UnifiedState,
 } from "../../shared/ipc";
+import type { PerceptionSnapshot } from "../../shared/perception";
 
 /** 预览服务把 resources/characters 挂在 /media 下，所以浏览器里也能播真动画。 */
 const MEDIA = "/media/dafiyu";
@@ -113,6 +114,46 @@ const GROUP_TRIED: Record<string, string[]> = {
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
+/** 预览用的固定快照：一块主屏、角色落在右下角。 */
+const PERCEPTION: PerceptionSnapshot = {
+  schema: 1,
+  seq: 1,
+  at: Date.now(),
+  stale: false,
+  pet: {
+    bounds: { x: 2183, y: 1046, width: 320, height: 320 },
+    body: { x: 52, y: 0, width: 216, height: 320 },
+    displayId: 1,
+    normalized: { x: 0.95, y: 0.93 },
+    margins: { left: 2183, right: 8, top: 1046, bottom: 12 },
+    edges: { horizontal: "right", vertical: "bottom" },
+    corner: "br",
+    visibleRatio: 1,
+    dragging: false,
+    space: { left: 2183, right: 8, top: 1046, bottom: 12 },
+  },
+  displays: [
+    {
+      id: 1,
+      bounds: { x: 0, y: 0, width: 2560, height: 1440 },
+      workArea: { x: 0, y: 0, width: 2560, height: 1400 },
+      scaleFactor: 1.25,
+      rotation: 0,
+      primary: true,
+      label: "主屏",
+    },
+  ],
+  system: {
+    platform: "win32",
+    idleSeconds: 0,
+    onBattery: undefined,
+    darkMode: true,
+    locale: "zh-CN",
+    timezone: "Asia/Shanghai",
+  },
+  agents: [],
+};
+
 function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
   return {
     view,
@@ -171,6 +212,27 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
     effectiveVersion: "0.1.1",
     characterUpdates: { enabled: true, behavior: "download", lastCheckAt: undefined, entries: [] },
     sync: { configured: false, connected: false, syncing: false },
+    perception: PERCEPTION,
+    agents: {
+      enabled: true,
+      focusKey: "deepseek-harness:s1",
+      adapters: [
+        { id: "deepseek-harness", displayName: "DeepSeek Harness", enabled: true, available: true, running: true },
+      ],
+      sessions: [
+        {
+          key: "deepseek-harness:s1",
+          adapterId: "deepseek-harness",
+          label: "niop-atsp-doc",
+          cwd: "D:\\Code\\niop\\niop-atsp-doc",
+          state: "working",
+          confidence: "observed",
+          updatedAt: Date.now(),
+          evidence: "工具 x1",
+          active: true,
+        },
+      ],
+    },
   };
 }
 
@@ -296,6 +358,25 @@ export function createPreviewBridge(): PreviewBridge {
       status = { ...status, settings: { ...status.settings, showPet: on } };
       toast(on ? "预览模式：桌宠会重新出现" : "预览模式：桌宠只在面板里预览");
       emit();
+      return snapshot();
+    },
+    async setAgentsEnabled(on: boolean): Promise<DebugStatus> {
+      const agents = status.agents ?? { enabled: on, adapters: [], sessions: [] };
+      status = { ...status, agents: { ...agents, enabled: on } };
+      emit();
+      return snapshot();
+    },
+    async setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus> {
+      if (status.agents) {
+        status = {
+          ...status,
+          agents: {
+            ...status.agents,
+            adapters: status.agents.adapters.map((a) => (a.id === id ? { ...a, enabled: on } : a)),
+          },
+        };
+        emit();
+      }
       return snapshot();
     },
     async setTray(on: boolean): Promise<DebugStatus> {

@@ -1,0 +1,31 @@
+/**
+ * Agent 接入的唯一装配点。
+ *
+ * 新增内置 Agent 只在这里 `register` 一个适配器；编排层与表现层都不用改。
+ */
+
+import type { AgentSettings, PanelSettings } from "../../shared/ipc";
+import type { StateHost } from "../state-host";
+import { AgentHost } from "./agent-host";
+import { DeepSeekHarnessAdapter } from "./adapters/deepseek-harness";
+
+export { AgentHost } from "./agent-host";
+
+export function createAgentHost(opts: {
+  host: StateHost;
+  settings: () => PanelSettings;
+  onChange?: () => void;
+}): AgentHost {
+  const agents = new AgentHost({
+    sink: opts.host,
+    settings: () => normalizeAgents(opts.settings()),
+    onChange: opts.onChange,
+  });
+  agents.register(new DeepSeekHarnessAdapter());
+  return agents;
+}
+
+function normalizeAgents(s: PanelSettings): AgentSettings {
+  const a = s.agents;
+  return { enabled: a?.enabled ?? true, adapters: a?.adapters ?? {} };
+}

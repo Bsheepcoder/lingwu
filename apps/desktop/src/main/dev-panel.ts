@@ -23,6 +23,7 @@ import {
   type ImportedCharacter,
 } from "./character-store";
 import { wireDevTools } from "./devtools";
+import { DEFAULT_ZIP_LIMITS } from "./zip-safe";
 import type { StateHost } from "./state-host";
 import type {
   CharacterSummary,
@@ -97,6 +98,7 @@ export class DevPanel {
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
+        sandbox: true,
         // 被遗住时 Chromium 会降频：状态推送会卡、主题过渡会停在半途。
         backgroundThrottling: false,
         preload: this.opts.preloadPath,
@@ -105,6 +107,9 @@ export class DevPanel {
 
     this.win.setMenuBarVisibility(false);
     wireDevTools(this.win);
+    // 面板不应该被页面导航到别处：外部链接统一走 shell:open-external。
+    this.win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    this.win.webContents.on("will-navigate", (e) => e.preventDefault());
     // 和桌宠窗同一个坑：`ready-to-show` 不保证会来。两条路都铺。
     this.win.once("ready-to-show", () => this.show());
     void this.win.loadFile(this.htmlPath);
@@ -188,6 +193,7 @@ export class DevPanel {
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
+        sandbox: true,
         backgroundThrottling: false,
         preload: this.opts.preloadPath,
       },
@@ -328,10 +334,11 @@ export class DevPanel {
     } = {},
   ): Promise<ImportResult> {
     try {
-      // 先 stat 再读：超大文件不应该先吃满内存
+      // 先 stat 再读：超大文件不应该先吃满内存。上限与 zip 解压上限保持同一口径。
       const info = await stat(file);
-      if (info.size > 300 * 1024 * 1024) {
-        throw new PackError("角色包超过 300MB，已拒绝", "TOO_LARGE");
+      if (info.size > DEFAULT_ZIP_LIMITS.maxTotalBytes) {
+        const maxMb = Math.round(DEFAULT_ZIP_LIMITS.maxTotalBytes / 1024 / 1024);
+        throw new PackError(`角色包超过 ${maxMb}MB，已拒绝`, "TOO_LARGE");
       }
       const bytes = await readFile(file);
       const character = await importPack(new Uint8Array(bytes), this.opts.charactersRoot, opts);

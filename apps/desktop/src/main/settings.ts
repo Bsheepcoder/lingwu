@@ -20,6 +20,7 @@ import type {
   GitHubSyncConfig,
   PanelSettings,
   ThemePref,
+  AgentSettings,
 } from "../shared/ipc";
 
 /** 100% 的基准：技术底线的测量口径（7.2 待机 CPU <2% 就是这个尺寸下量的）。 */
@@ -64,6 +65,23 @@ export function normalizeSyncConfig(v: unknown): GitHubSyncConfig | undefined {
   };
 }
 
+function normalizeAgents(v: unknown): AgentSettings {
+  if (!v || typeof v !== "object") return { enabled: true, adapters: {} };
+  const o = v as Record<string, unknown>;
+  const adapters: Record<string, { enabled: boolean }> = {};
+  if (o.adapters && typeof o.adapters === "object") {
+    for (const [id, val] of Object.entries(o.adapters as Record<string, unknown>)) {
+      if (!id.trim()) continue;
+      const enabled =
+        val && typeof val === "object" && typeof (val as { enabled?: unknown }).enabled === "boolean"
+          ? (val as { enabled: boolean }).enabled
+          : true;
+      adapters[id.trim()] = { enabled };
+    }
+  }
+  return { enabled: o.enabled !== false, adapters };
+}
+
 function normalizeCharacterUpdateSources(v: unknown): Record<string, string> | undefined {
   if (!v || typeof v !== "object") return undefined;
   const out: Record<string, string> = {};
@@ -95,6 +113,7 @@ const DEFAULTS: PanelSettings = {
   previewCollapsed: false,
   updateCheck: true,
   updateBehavior: "download",
+  agents: { enabled: true, adapters: {} },
 };
 
 export class SettingsStore {
@@ -122,6 +141,7 @@ export class SettingsStore {
           : DEFAULTS.updateBehavior,
         characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
         sync: normalizeSyncConfig(raw.sync),
+        agents: normalizeAgents(raw.agents),
         deviceId,
       };
       // 首次生成设备 id 要落盘：多端同步靠它区分设备
@@ -214,6 +234,23 @@ export class SettingsStore {
 
   setSync(config: GitHubSyncConfig | undefined): PanelSettings {
     this.data.sync = config ? { ...config } : undefined;
+    this.schedule();
+    return this.all();
+  }
+
+  /** Agent 接入总闸。 */
+  setAgentsEnabled(on: boolean): PanelSettings {
+    this.data.agents = { enabled: on, adapters: this.data.agents?.adapters ?? {} };
+    this.schedule();
+    return this.all();
+  }
+
+  /** 单个适配器开关。 */
+  setAgentAdapterEnabled(id: string, on: boolean): PanelSettings {
+    const current = this.data.agents ?? { enabled: true };
+    const adapters = { ...(current.adapters ?? {}) };
+    adapters[id] = { enabled: on };
+    this.data.agents = { enabled: current.enabled, adapters };
     this.schedule();
     return this.all();
   }

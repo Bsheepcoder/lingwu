@@ -93,6 +93,14 @@ export class StateHost {
     this.recompute(true);
   }
 
+  /**
+   * Agent 有活跃会话时打开心跳衰减，避免卡在 `thinking`；
+   * 纯面板演示时保持关闭（main 初始就是 disableDecay）。
+   */
+  setAgentActive(active: boolean): void {
+    this.machine.setDecayEnabled(active);
+  }
+
   getCharacter(): CharacterRef | undefined {
     const c = this.character;
     if (!c) return undefined;

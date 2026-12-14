@@ -403,6 +403,8 @@ export class UpdateService {
       this.watcher = watch(this.opts.inboxDir, { persistent: false }, () => {
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
+          // 与周期补查同一守卫：apply 期间 check 会清掉 pending，把正在进行的应用弄坏
+          if (this.applying || this.state.phase === "applying") return;
           void this.check().then((s) => this.onChange?.(s));
         }, 400);
       });
@@ -483,7 +485,20 @@ export class UpdateService {
       // TOCTOU：check 之后包可能被换掉
       const st = await stat(pending.zipPath);
       if (st.size !== pending.size || st.mtimeMs !== pending.mtimeMs) {
+        // 与正常失败路径一致地收尾：不改回 error 会让面板一直停在「正在更新」。
         this.applying = false;
+        this.stageStartedAt = 0;
+        await rm(staging, { recursive: true, force: true });
+        this.pending = undefined;
+        this.state = {
+          ...this.state,
+          phase: "error",
+          error: "更新包在应用前被改动，请重新检查",
+          stage: undefined,
+          stageStartedAt: undefined,
+          stuck: false,
+        };
+        this.onChange?.(this.get());
         return {
           ok: false,
           phase: "error",

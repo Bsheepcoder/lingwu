@@ -88,6 +88,10 @@ const bridge: DebugBridge = {
   onToast: (cb) => {
     ipcRenderer.on("panel:toast", (_e, t: { text: string; kind: "ok" | "error" }) => cb(t));
   },
+  setAgentsEnabled: (on: boolean) =>
+    ipcRenderer.invoke("agents:set-enabled", on) as Promise<DebugStatus>,
+  setAgentAdapterEnabled: (id: string, on: boolean) =>
+    ipcRenderer.invoke("agents:adapter-enabled", id, on) as Promise<DebugStatus>,
   minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),

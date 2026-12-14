@@ -64,6 +64,8 @@ export class PetWindow {
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
+        // preload 只用 contextBridge/ipcRenderer，沙箱下即可工作；渲染层拿不到 Node。
+        sandbox: true,
         // 被遮挡 / 不在当前 Space 时 Chromium 会降频，画面会定格在上一帧
         backgroundThrottling: false,
         preload: preloadPath,
@@ -93,6 +95,7 @@ export class PetWindow {
     }
 
     this.win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    this.win.webContents.on("will-navigate", (e) => e.preventDefault());
 
     // 透明窗的 ready-to-show 不保证会来（Windows 上尤其：没有背景可画就不会首绘）。
     // 所以两条路都铺：事件先到就先显示，事件不来就等 loadFile 完成。
@@ -192,6 +195,21 @@ export class PetWindow {
     this.hitbox = hitbox ? clampToWindow(hitbox, this.win.getBounds()) : undefined;
     // 立刻重算一次，避免"改了尺寸但穿透状态还滞后一个轮询周期"
     this.syncPassthrough();
+  }
+
+  // ── 只读访问器（感知模块用）──────────────────────────────
+
+  getBoundsRect(): Rect {
+    return this.win.getBounds();
+  }
+
+  /** 角色本体在窗口内的矩形；还没有上报过就是 undefined。 */
+  getVideoHitbox(): Rect | undefined {
+    return this.hitbox;
+  }
+
+  isDragging(): boolean {
+    return this.dragOffset !== undefined;
   }
 
   // ── 穿透 ────────────────────────────────────────────────

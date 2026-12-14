@@ -60,8 +60,12 @@ function serializeInstall<T>(key: string, task: () => Promise<T>): Promise<T> {
 /** 单包动作数上限：防止清单重复引用同一文件把磁盘放大。 */
 export const MAX_ACTIONS = 500;
 
-/** 动作只接受这些媒体类型；其他条目即使被清单引用也跳过。 */
-const ACTION_MEDIA = /\.(webm|mp4|png|jpe?g|webp|svg|gif)$/i;
+/**
+ * 动作只接受视频媒体。
+ * 播放端是单个 `<video>`，图片（png/gif/svg…）即便导入成功也永远播不出来，
+ * 因此在这里直接拒绝，让它们以「无法识别的动作」被跳过，而不是静默黑屏。
+ */
+const ACTION_MEDIA = /\.(webm|mp4)$/i;
 const PORTRAIT_RE = /^(portrait|master)\.(png|jpe?g|webp)$/i;
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -887,11 +891,12 @@ export async function installEntries(
   files: Record<string, Uint8Array>,
   charactersRoot: string,
   id: string,
+  source: Exclude<PackSource, "builtin"> = "imported",
 ): Promise<ImportedCharacter> {
   if (!cleanId(id)) throw new PackError(`角色 id 非法：${id}`, "BAD_ID");
   const entries = indexEntries(files);
   const raw = parsePack(entries);
-  return installCopy(raw, entries, charactersRoot, id, "remote");
+  return installCopy(raw, entries, charactersRoot, id, source);
 }
 
 /**

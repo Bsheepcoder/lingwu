@@ -9,10 +9,16 @@
  */
 
 import type { FetchLike } from "./remote-update";
+import { DEFAULT_ZIP_LIMITS } from "./zip-safe";
 
 const API = "https://api.github.com";
 const UA = "Lingwu-Sync";
-const MAX_ASSET_BYTES = 512 * 1024 * 1024;
+/**
+ * 下载上限与角色包解压上限对齐：下载后要在内存里解压，超过解压上限的包
+ * 本来也装不进去，没必要先把它整个读进内存。
+ */
+const MAX_ASSET_BYTES = DEFAULT_ZIP_LIMITS.maxTotalBytes;
+const MAX_ASSET_MB = Math.round(MAX_ASSET_BYTES / 1024 / 1024);
 
 export class GitHubError extends Error {
   constructor(
@@ -213,11 +219,11 @@ export class GitHubClient {
     if (!res.ok) throw new GitHubError(`下载资产失败 GitHub ${res.status}`, res.status);
     const declared = Number(res.headers.get("content-length") ?? "0");
     if (Number.isFinite(declared) && declared > MAX_ASSET_BYTES) {
-      throw new GitHubError("角色包超过 512MB 上限", 413);
+      throw new GitHubError(`角色包超过 ${MAX_ASSET_MB}MB 上限`, 413);
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.byteLength > MAX_ASSET_BYTES) {
-      throw new GitHubError("角色包超过 512MB 上限", 413);
+      throw new GitHubError(`角色包超过 ${MAX_ASSET_MB}MB 上限`, 413);
     }
     return bytes;
   }

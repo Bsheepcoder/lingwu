@@ -14,6 +14,7 @@ import type {
   CharacterView,
   PetCommand,
   PetBridge,
+  PlacementCommand,
   Rect,
   ThemePref,
 } from "../../shared/ipc";
@@ -68,6 +69,13 @@ let ringOpen = false;
 let ringOpenTimer: number | undefined;
 /** 按下/拖动期间不弹菜单，避免手势打架。 */
 let interacting = false;
+/**
+ * 主进程推来的位置信息。
+ *
+ * 渲染层不再用 `window.screenX` 推算——DPI 与多屏会让两处算出不同结果，
+ * 而窗口位置本来就由主进程掌握。
+ */
+let placement: PlacementCommand | undefined;
 const USER_HOLD_MS = 1000;
 /** 超过这个位移才算拖。小于它的抖动是“点了一下”。 */
 const DRAG_THRESHOLD = 4;
@@ -156,6 +164,11 @@ function handle(cmd: PetCommand): void {
   if (cmd.type === "set-hover") {
     if (cmd.inside) scheduleRingOpen();
     else closeRing();
+    return;
+  }
+  if (cmd.type === "set-placement") {
+    placement = cmd.placement;
+    applyPlacement();
     return;
   }
   if (cmd.type === "set-playback") {
@@ -318,11 +331,32 @@ const clamp = (value: number, min: number, max: number): number =>
 
 /**
  * 菜单开在空间更大的一侧：默认右边，贴右缘空间不足时翻到左边。
+ *
+ * 空间数据来自主进程的 `set-placement`；没收到之前保守地开在右侧。
  */
 function ringSide(): 1 | -1 {
-  const spaceRight = window.screen.availWidth - (window.screenX + window.innerWidth);
-  const spaceLeft = window.screenX;
+  const spaceRight = placement?.space.right ?? Number.POSITIVE_INFINITY;
+  const spaceLeft = placement?.space.left ?? Number.POSITIVE_INFINITY;
   return spaceRight >= 80 || spaceRight >= spaceLeft ? 1 : -1;
+}
+
+/**
+ * 把位置数据落到 DOM 上。
+ *
+ * P1 只写属性，不据此切动作——动作仍由状态机裁决；这些标记留给 P2 的
+ * 边缘微动作使用。菜单已打开时要重新布局，否则它会停在翻边之前的位置。
+ */
+function applyPlacement(): void {
+  if (!placement) return;
+  const body = document.body;
+  body.dataset.edgeHorizontal = placement.edges.horizontal ?? "";
+  body.dataset.edgeVertical = placement.edges.vertical ?? "";
+  body.dataset.corner = placement.corner ?? "";
+  body.dataset.clipped = placement.visibleRatio < 0.6 ? "1" : "0";
+  if (ringOpen) {
+    const v = current();
+    if (v.src) layoutRing(v);
+  }
 }
 
 /**
