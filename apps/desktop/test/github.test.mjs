@@ -103,7 +103,7 @@ test("Releases：取 release 与资产", async () => {
   assert.equal(rel.assets[0].name, "fish-1.0.0.petpkg");
 });
 
-test("checkRepo：仓库与分支可读；404 能说清是仓库还是分支", async () => {
+test("checkRepo：仓库与分支可读；仓库 404 说清是无权访问", async () => {
   const seen = [];
   const ok = new GitHubClient("t", async (url) => {
     seen.push(url);
@@ -113,6 +113,7 @@ test("checkRepo：仓库与分支可读；404 能说清是仓库还是分支", a
   });
   const info = await ok.checkRepo("o", "r", "dev");
   assert.equal(info.defaultBranch, "main");
+  assert.equal(info.branchCreated, false);
   assert.ok(seen.some((u) => u.includes("/repos/o/r/branches/dev")));
 
   const noRepo = new GitHubClient("t", async () => response({}, { status: 404 }));
@@ -120,14 +121,62 @@ test("checkRepo：仓库与分支可读；404 能说清是仓库还是分支", a
     () => noRepo.checkRepo("o", "r", "main"),
     (e) => e instanceof GitHubError && e.status === 404 && /无权访问/.test(e.message),
   );
+});
 
-  const noBranch = new GitHubClient("t", async (url) =>
-    url.includes("/branches/") ? response({}, { status: 404 }) : response({ default_branch: "main" }),
+test("checkRepo：分支不存在时从默认分支 HEAD 建一条，而不是报错", async () => {
+  const calls = [];
+  const client = new GitHubClient("t", async (url, init) => {
+    calls.push({ url, method: init.method, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.endsWith("/repos/o/r")) return response({ default_branch: "main" });
+    if (url.includes("/branches/sync")) return response({}, { status: 404 });
+    if (url.includes("/git/ref/heads/main")) return response({ object: { sha: "abc123" } });
+    if (url.endsWith("/git/refs")) return response({ ref: "refs/heads/sync" });
+    throw new Error(`unexpected ${url}`);
+  });
+  const info = await client.checkRepo("o", "r", "sync");
+  assert.equal(info.branchCreated, true);
+  const created = calls.find((c) => c.method === "POST");
+  assert.match(created.url, /repos\/o\/r\/git\/refs$/);
+  assert.deepEqual(created.body, { ref: "refs/heads/sync", sha: "abc123" });
+});
+
+test("ensureBranch：空仓库先造空提交再建分支，不塞占位文件", async () => {
+  const calls = [];
+  const client = new GitHubClient("t", async (url, init) => {
+    calls.push({ url, method: init.method, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.includes("/branches/sync")) return response({}, { status: 404 });
+    if (url.endsWith("/git/trees")) return response({ sha: "tree-1" });
+    if (url.endsWith("/git/commits")) return response({ sha: "commit-1" });
+    if (url.endsWith("/git/refs")) return response({ ref: "refs/heads/sync" });
+    throw new Error(`unexpected ${url}`);
+  });
+  assert.equal(await client.ensureBranch("o", "r", "sync"), true);
+  assert.deepEqual(
+    calls.map((c) => (c.method ?? "GET") + " " + c.url.replace("https://api.github.com", "")),
+    [
+      "GET /repos/o/r/branches/sync",
+      "POST /repos/o/r/git/trees",
+      "POST /repos/o/r/git/commits",
+      "POST /repos/o/r/git/refs",
+    ],
   );
-  await assert.rejects(
-    () => noBranch.checkRepo("o", "r", "nope"),
-    (e) => e instanceof GitHubError && /分支「nope」不存在/.test(e.message),
-  );
+  assert.deepEqual(calls[1].body, { tree: [] });
+  assert.deepEqual(calls[2].body, { message: "lingwu: init sync branch", tree: "tree-1", parents: [] });
+  assert.deepEqual(calls[3].body, { ref: "refs/heads/sync", sha: "commit-1" });
+});
+
+test("ensureBranch：并发下另一台设备已建好同名分支时不算失败", async () => {
+  let branchReads = 0;
+  const client = new GitHubClient("t", async (url) => {
+    if (url.includes("/branches/sync")) {
+      branchReads += 1;
+      return branchReads === 1 ? response({}, { status: 404 }) : response({ name: "sync" });
+    }
+    if (url.includes("/git/ref/heads/main")) return response({ object: { sha: "abc" } });
+    if (url.endsWith("/git/refs")) return response({ message: "Reference already exists" }, { status: 422 });
+    throw new Error(`unexpected ${url}`);
+  });
+  assert.equal(await client.ensureBranch("o", "r", "sync", "main"), false);
 });
 
 test("checkRepo：只有读权限的 Token 提前拒绝", async () => {

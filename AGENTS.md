@@ -23,6 +23,7 @@
 - 安装是原子的：`characters/<id>/`，旧版在 `characters/.previous/<id>`，可回退一格。别绕过 `character-store` 直接写目录。
 - 远程更新在 `remote-update.ts`：只允许 HTTPS、强制 sha256、Ed25519 签名可选；下载/安装复用同一条落盘管线。
 - GitHub 同步在 `github.ts` / `github-sync.ts` / `sync-merge.ts`：令牌存 `safeStorage`，设置走 Contents API、角色包走 Releases，字段级合并，窗口位置与令牌不同步。
+- 同步分支不存在时**自动创建**（`GitHubClient.ensureBranch`：从默认分支 HEAD 建；空仓库先造一个空提交。`syncNow` 写前也会再确保一次），别退回「分支不存在」报错。
 - Device Flow 需要 `HOMEPORT_GITHUB_CLIENT_ID`（公开 client id）；没有就用设置页的 PAT 兜底。
 - 改了设置页（新增卡片）后 `npm run audit:ui -- --strict` 仍要过；纵向滚动区里的元素不算溢出。
   - 同类陷阱在冒烟里：`smoke:update` 量「软件更新」那一行用的是**内容坐标**（`contentBottom` vs `contentHeight`）加 `overflowX/overflowY`，不是「离窗口顶 560px 以内」。设置页是内滚的，新增卡片把它顶出首屏是正常的，别再写成 `bottom <= 560`。

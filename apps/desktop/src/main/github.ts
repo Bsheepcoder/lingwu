@@ -57,6 +57,22 @@ function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * 拿 GitHub 错误体里的 message：状态码本身看不出原因时（比如 422），
+ * 把实际理由带出来，用户和日志才有得查。过长的正文截断。
+ */
+function reasonOf(text: string): string {
+  try {
+    const json = JSON.parse(text) as { message?: unknown };
+    if (typeof json.message === "string" && json.message.trim()) {
+      return json.message.trim().slice(0, 200);
+    }
+  } catch {
+    /* 不是 JSON 就按原文 */
+  }
+  return text.trim().slice(0, 200);
+}
+
 export class GitHubClient {
   constructor(
     private readonly token: string,
@@ -108,14 +124,15 @@ export class GitHubClient {
   /**
    * 测试仓库与分支是否可达。
    *
-   * 读两个端点：仓库本身（含当前 Token 的 push 权限）与分支（拼写）。错误文案直接给人看，
-   * 不把 GitHub 的英文原文丢到界面上。
+   * 读两个端点：仓库本身（含当前 Token 的 push 权限）与分支。分支不存在时**直接创建**——
+   * 同步分支通常是用户为了同步新起的名字，没必要先让人去网页上点一遍。
+   * 错误文案直接给人看，不把 GitHub 的英文原文丢到界面上。
    */
   async checkRepo(
     owner: string,
     repo: string,
     branch: string,
-  ): Promise<{ defaultBranch: string }> {
+  ): Promise<{ defaultBranch: string; branchCreated: boolean }> {
     const repoRes = await this.request(`${API}/repos/${owner}/${repo}`);
     if (repoRes.status === 401) throw new GitHubError("Token 无效或已过期（401）", 401);
     if (repoRes.status === 403) {
@@ -135,18 +152,96 @@ export class GitHubClient {
     }
 
     const targetBranch = branch || defaultBranch;
-    if (targetBranch) {
-      const branchRes = await this.request(
-        `${API}/repos/${owner}/${repo}/branches/${encodeURIComponent(targetBranch)}`,
-      );
-      if (branchRes.status === 404) {
-        throw new GitHubError(`分支「${targetBranch}」不存在`, 404);
-      }
-      if (!branchRes.ok) {
-        throw new GitHubError(`读取分支失败 GitHub ${branchRes.status}`, branchRes.status);
-      }
+    const branchCreated = targetBranch
+      ? await this.ensureBranch(owner, repo, targetBranch, defaultBranch)
+      : false;
+    return { defaultBranch, branchCreated };
+  }
+
+  /**
+   * 确保分支存在；没有就从默认分支的 HEAD 建一条。返回是否新建。
+   *
+   * 空仓库没有任何提交可作起点，先造一个空提交（Git Data API），
+   * 不往用户仓库塞占位文件。
+   */
+  async ensureBranch(
+    owner: string,
+    repo: string,
+    branch: string,
+    defaultBranch = "",
+  ): Promise<boolean> {
+    if (!branch) return false;
+    const existing = await this.request(
+      `${API}/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`,
+    );
+    if (existing.ok) return false;
+    if (existing.status !== 404) {
+      throw new GitHubError(`读取分支失败 GitHub ${existing.status}`, existing.status);
     }
-    return { defaultBranch };
+
+    const base =
+      (defaultBranch ? await this.headOf(owner, repo, defaultBranch) : undefined) ??
+      (await this.emptyCommit(owner, repo));
+    const res = await this.request(`${API}/repos/${owner}/${repo}/git/refs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: base }),
+    });
+    if (res.ok) return true;
+    if (res.status === 422) {
+      // 另一台设备刚好建好了同名分支：当作已经存在。
+      const again = await this.request(
+        `${API}/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`,
+      );
+      if (again.ok) return false;
+    }
+    const reason = reasonOf(await res.text());
+    throw new GitHubError(
+      `创建分支「${branch}」失败（GitHub ${res.status}）${reason ? `：${reason}` : ""}。请确认 Token 有仓库写入权限`,
+      res.status,
+    );
+  }
+
+  /** 分支 HEAD 的提交 sha；分支或仓库还没有提交时返回 undefined。 */
+  private async headOf(owner: string, repo: string, branch: string): Promise<string | undefined> {
+    const res = await this.request(
+      `${API}/repos/${owner}/${repo}/git/ref/heads/${encodePath(branch)}`,
+    );
+    if (res.status === 404 || res.status === 409) return undefined;
+    if (!res.ok) throw new GitHubError(`读取分支 ${branch} 失败 GitHub ${res.status}`, res.status);
+    const json = (await res.json()) as { object?: { sha?: unknown } };
+    const sha = String(json.object?.sha ?? "");
+    return sha || undefined;
+  }
+
+  /** 空仓库的起点：一个没有任何文件的提交。 */
+  private async emptyCommit(owner: string, repo: string): Promise<string> {
+    const treeRes = await this.request(`${API}/repos/${owner}/${repo}/git/trees`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tree: [] }),
+    });
+    if (!treeRes.ok) {
+      throw new GitHubError(
+        `初始化仓库失败 GitHub ${treeRes.status}，请确认仓库存在且 Token 有写入权限`,
+        treeRes.status,
+      );
+    }
+    const tree = String(((await treeRes.json()) as { sha?: unknown }).sha ?? "");
+    const commitRes = await this.request(`${API}/repos/${owner}/${repo}/git/commits`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "lingwu: init sync branch", tree, parents: [] }),
+    });
+    if (!commitRes.ok) {
+      throw new GitHubError(
+        `初始化仓库失败 GitHub ${commitRes.status}，请确认仓库存在且 Token 有写入权限`,
+        commitRes.status,
+      );
+    }
+    const sha = String(((await commitRes.json()) as { sha?: unknown }).sha ?? "");
+    if (!sha) throw new GitHubError("初始化空仓库失败：GitHub 没有返回提交", 0);
+    return sha;
   }
 
   async putFile(

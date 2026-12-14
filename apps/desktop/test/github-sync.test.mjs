@@ -27,6 +27,19 @@ const { snapshotOf } = require("../dist/main/sync-merge.js");
 const SETTINGS_FILE = "sync/settings.json";
 const INDEX_FILE = "sync/index.json";
 
+function response(json, { status = 200 } = {}) {
+  const buf = new TextEncoder().encode(JSON.stringify(json ?? {}));
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    url: "https://api.github.com/x",
+    headers: { get: () => String(buf.byteLength) },
+    arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+    json: async () => JSON.parse(new TextDecoder().decode(buf)),
+    text: async () => new TextDecoder().decode(buf),
+  };
+}
+
 function encode(value) {
   return new TextEncoder().encode(value);
 }
@@ -206,6 +219,68 @@ test("syncPacks：本地版本更高时不因远端旧 index 降级，缺原包�
     assert.equal(r.downloaded, 0);
     assert.ok(r.notes.some((note) => note.includes("重建")));
     assert.ok(r.notes.some((note) => note.includes("旧格式")));
+  });
+});
+
+test("test：分支不存在时自动创建，摘要里说明已建分支", async () => {
+  await withTmp(async (dir) => {
+    const calls = [];
+    let savedConfig;
+    const { svc } = service(dir, {
+      options: {
+        fetchImpl: async (url, init) => {
+          calls.push({ url, method: init.method });
+          if (url.endsWith("/user")) return response({ login: "tester" });
+          if (url.endsWith("/repos/o/r")) {
+            return response({ default_branch: "main", permissions: { push: true } });
+          }
+          if (url.includes("/branches/sync")) return response({}, { status: 404 });
+          if (url.includes("/git/ref/heads/main")) return response({ object: { sha: "abc" } });
+          if (url.endsWith("/git/refs")) return response({ ref: "refs/heads/sync" });
+          throw new Error(`unexpected ${url}`);
+        },
+        setSyncConfig: (value) => {
+          savedConfig = value;
+        },
+      },
+    });
+    const s = await svc.test({ repoUrl: "https://github.com/o/r", branch: "sync", token: "tok" });
+    assert.equal(s.error, undefined);
+    assert.equal(s.connected, true);
+    assert.match(s.summary, /已创建分支/);
+    assert.equal(savedConfig.branch, "sync");
+    assert.ok(calls.some((c) => c.method === "POST" && c.url.endsWith("/git/refs")));
+  });
+});
+
+test("syncNow：分支被删掉时先重建再写入", async () => {
+  await withTmp(async (dir) => {
+    const calls = [];
+    const { svc } = service(dir, { settings: settings({ sync: config() }) });
+    svc.client = {
+      async ensureBranch(owner, repo, branch) {
+        calls.push(`ensure:${owner}/${repo}@${branch}`);
+        return true;
+      },
+      async getFile(owner, repo, file) {
+        calls.push(`get:${file}`);
+        return undefined;
+      },
+      async putFile(owner, repo, file) {
+        calls.push(`put:${file}`);
+      },
+      async getReleaseByTag() {
+        return undefined;
+      },
+      async createRelease() {
+        throw new Error("不应创建 release");
+      },
+    };
+    const s = await svc.syncNow();
+    assert.equal(s.error, undefined);
+    assert.equal(calls[0], "ensure:o/r@main");
+    assert.ok(calls.includes(`put:${SETTINGS_FILE}`));
+    assert.match(s.summary, /已创建分支 main/);
   });
 });
 
