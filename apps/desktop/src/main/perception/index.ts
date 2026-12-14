@@ -51,14 +51,33 @@ export interface PerceptionOptions {
   now?: () => number;
 }
 
-const STATIC_SYSTEM: SystemFacts = {
-  platform: process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux",
-  idleSeconds: 0,
-  onBattery: undefined,
-  darkMode: false,
-  locale: "zh-CN",
-  timezone: "UTC",
-};
+/**
+ * P1 的系统事实：只给"能可靠拿到"的值，其余如实留空/占位。
+ * locale / timezone 直接从 Intl 读取，别再硬编码成 UTC/zh-CN 误导。
+ */
+function detectSystem(): SystemFacts {
+  const platform =
+    process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux";
+  let locale = "zh-CN";
+  let timezone = "UTC";
+  try {
+    const o = Intl.DateTimeFormat().resolvedOptions();
+    if (o.locale) locale = o.locale;
+    if (o.timeZone) timezone = o.timeZone;
+  } catch {
+    /* 取不到就保留占位 */
+  }
+  return {
+    platform,
+    idleSeconds: 0, // P2 才采集
+    onBattery: undefined, // 未采集
+    darkMode: false, // P2 接 nativeTheme；未采集时按浅色
+    locale,
+    timezone,
+  };
+}
+
+const STATIC_SYSTEM: SystemFacts = detectSystem();
 
 export class PerceptionService {
   private seq = 0;
