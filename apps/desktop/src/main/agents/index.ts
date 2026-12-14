@@ -28,7 +28,7 @@ export function createAgentHost(opts: {
 }): AgentHost {
   const agents = new AgentHost({
     sink: opts.host,
-    settings: () => normalizeAgents(opts.settings()),
+    settings: () => normalizeAgents(opts.settings().agents),
     onChange: opts.onChange,
     onSessions: opts.onSessions,
   });
