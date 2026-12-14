@@ -596,6 +596,12 @@ function boot(): void {
         appVersion: APP_VERSION,
         effectiveVersion: updates.get().current,
       }),
+      // 这三块只有 main 持有；必须经 build() 一起推给渲染层。
+      statusExtra: () => ({
+        perception: perception?.snapshot(),
+        agents: agents.status(),
+        appUpdate: appUpdate.status(),
+      }),
     });
 
     // 默认角色：上次在用的 > 用户导入的 > 内置的那一只。
