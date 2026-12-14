@@ -113,6 +113,7 @@ const DEFAULTS: PanelSettings = {
   previewCollapsed: false,
   updateCheck: true,
   updateBehavior: "download",
+  autoPlay: true,
   agents: { enabled: true, adapters: {} },
 };
 
@@ -140,6 +141,7 @@ export class SettingsStore {
           ? raw.updateBehavior
           : DEFAULTS.updateBehavior,
         characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
+        autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
         sync: normalizeSyncConfig(raw.sync),
         agents: normalizeAgents(raw.agents),
         deviceId,
@@ -182,6 +184,12 @@ export class SettingsStore {
 
   setShowPet(on: boolean): PanelSettings {
     this.data.showPet = on;
+    this.schedule();
+    return this.all();
+  }
+
+  setAutoPlay(on: boolean): PanelSettings {
+    this.data.autoPlay = on;
     this.schedule();
     return this.all();
   }

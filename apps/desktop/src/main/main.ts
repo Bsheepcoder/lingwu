@@ -12,6 +12,7 @@ import {
   Menu,
   net,
   Notification,
+  powerMonitor,
   screen,
   shell,
   type MenuItemConstructorOptions,
@@ -49,6 +50,7 @@ import { StateHost } from "./state-host";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { createAgentHost } from "./agents";
+import { OpenVettaAdapter } from "./agents/adapters/open-vetta";
 import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
 import {
@@ -140,8 +142,8 @@ function boot(): void {
   });
 
   const host = new StateHost(
-    (state, group, actionFile, actionId) => {
-      pet?.send({ type: "set-state", state, group, actionFile, actionId });
+    (state, group, actionFile, actionId, auto) => {
+      pet?.send({ type: "set-state", state, group, actionFile, actionId, ...(auto ? { auto: true } : {}) });
       panel?.pushStatus();
     },
     {
@@ -157,6 +159,12 @@ function boot(): void {
       update: () => updates.get(),
     },
   );
+
+  host.setAutoEnv({ visible: settings.all().showPet });
+  powerMonitor.on("lock-screen", () => host.setAutoEnv({ locked: true }));
+  powerMonitor.on("suspend", () => host.setAutoEnv({ locked: true }));
+  powerMonitor.on("unlock-screen", () => host.setAutoEnv({ locked: false }));
+  powerMonitor.on("resume", () => host.setAutoEnv({ locked: false }));
 
   // macOS：Finder 双击角色包在这里进（可能早于 app.ready）；
   // Windows：第二次启动会把文件路径放在 second-instance 的 argv 里。
@@ -284,6 +292,11 @@ function boot(): void {
 
   // Agent 接入：把外部 Agent 状态灌进 host（唯一写入口）。只装配，不认识具体 Agent。
   const dshBridge = new DshBridgeClient();
+  const openVetta = new OpenVettaAdapter({
+    bridgeFile: path.join(userData, "bridge.json"),
+    appVersion: APP_VERSION,
+    onChange: () => void panel?.pushStatus(),
+  });
   const agents = createAgentHost({
     host,
     settings: () => settings.all(),
@@ -291,6 +304,7 @@ function boot(): void {
     // 会话表是唯一真相：投影给感知层，避免两套 Agent 模型分叉。
     onSessions: (facts) => perception?.setAgents(facts),
     dshBridge,
+    openVetta,
   });
   const dshPlugin = new DshPluginService({ fetchImpl: netFetch });
 
@@ -312,6 +326,7 @@ function boot(): void {
       pet?.send({ type: "set-theme", theme: settings.all().theme });
       pet?.send({ type: "set-scale", maxEdge: settings.edge() });
       pet?.setVisible(settings.all().showPet);
+      host.setAutoEnv({ visible: settings.all().showPet });
       void panel?.pushStatus();
     },
     applyCharacterId: async (id) => {
@@ -408,6 +423,7 @@ function boot(): void {
       agents: agents.status(),
       agentPlugin: await dshPlugin.status(),
       agentBridge: dshBridge.snapshot(),
+      agentPairing: openVetta.pairing(),
     };
   };
 
@@ -591,6 +607,7 @@ function boot(): void {
         agents: agents.status(),
         agentPlugin: await dshPlugin.status(),
         agentBridge: dshBridge.snapshot(),
+        agentPairing: openVetta.pairing(),
       }),
     });
 
@@ -799,6 +816,7 @@ function boot(): void {
     if (typeof on === "boolean") {
       settings.setShowPet(on);
       pet?.setVisible(on);
+      host.setAutoEnv({ visible: on });
       tray?.refreshMenu();
     }
     await panel?.pushStatus();
@@ -816,6 +834,12 @@ function boot(): void {
 
   ipcMain.handle("settings:preview-collapsed", async (_e, on: unknown) => {
     if (typeof on === "boolean") settings.setPreviewCollapsed(on);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:auto-play", async (_e, on: unknown) => {
+    if (typeof on === "boolean") settings.setAutoPlay(on);
     await panel?.pushStatus();
     return status();
   });
@@ -1056,6 +1080,12 @@ function boot(): void {
   ipcMain.handle("app:version", () => ({ app: APP_VERSION, effective: updates.get().current }));
 
   // ── IPC：Agent 接入开关 ─────────────────────────────────
+  ipcMain.handle("agents:pairing-reset", async () => {
+    const pairing = await openVetta.resetPairing();
+    await panel?.pushStatus();
+    return pairing;
+  });
+
   ipcMain.handle("agents:set-enabled", async (_e, on: unknown) => {
     if (typeof on === "boolean") {
       settings.setAgentsEnabled(on);
@@ -1227,6 +1257,7 @@ function boot(): void {
   function hidePet(openSettings: boolean): void {
     settings.setShowPet(false);
     pet?.setVisible(false);
+    host.setAutoEnv({ visible: false });
     tray?.refreshMenu();
     if (openSettings) panel?.open("settings");
     panel?.toast("桌宠已隐藏，可在「设置 → 在桌面显示」重新打开");
@@ -1253,6 +1284,7 @@ function boot(): void {
           const next = !settings.all().showPet;
           settings.setShowPet(next);
           pet?.setVisible(next);
+          host.setAutoEnv({ visible: next });
           tray?.refreshMenu();
           void panel?.pushStatus();
         },

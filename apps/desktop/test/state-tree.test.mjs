@@ -57,16 +57,17 @@ test("拥有状态按映射链实际兜得住算，缺素材就不算", () => {
     actions: ACTIONS,
   });
   const byState = new Map(tree.branches.map((b) => [b.state, b]));
-  // idle / offline 都落到 idle；thinking / working 落到 idle 的回落（因为 work 空）
+  // idle / offline 落到 idle；thinking / working 落到 idle 的回落（因为 work 空）
   assert.equal(byState.get("idle").group, "idle");
   assert.equal(byState.get("working").group, "idle");
-  assert.equal(byState.get("working").hitStep, 2);
+  assert.equal(byState.get("working").hitStep, 1);
   assert.equal(byState.get("waiting").group, "alert");
   assert.equal(byState.get("paused").group, "rest");
-  // done / error 在本包里没有任何专用组，只剩 idle 兜底
-  assert.equal(byState.get("done").group, "idle");
-  // covered 只数直接命中：idle / offline / waiting / paused 四个
-  assert.equal(tree.covered, 4);
+  // done / error 现在首选 feedback（alert）
+  assert.equal(byState.get("done").group, "alert");
+  assert.equal(byState.get("error").group, "alert");
+  // covered 只数直接命中：offline / idle / waiting / done / paused / error
+  assert.equal(tree.covered, 6);
 });
 
 test("完全没有任何动作时，8 条分支都标未覆盖", () => {
@@ -139,7 +140,7 @@ test("回落链与命中说明：直接命中不写「回落」", () => {
   assert.match(describeHit(waiting), /直接命中 alert/);
 
   const working = tree.branches.find((b) => b.state === "working");
-  assert.match(describeHit(working), /回落 2 层/);
+  assert.match(describeHit(working), /回落 1 层/);
   const idle = tree.branches.find((b) => b.state === "idle");
   assert.equal(chainOf(idle), "idle");
 });

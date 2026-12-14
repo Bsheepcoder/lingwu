@@ -23,8 +23,10 @@ import {
   DEFAULT_GROUP_MAPPING,
   REQUIRED_SCENES,
   isRequiredSceneKey,
+  isUnifiedState,
   sceneGroupOf,
   stateOfSceneGroup,
+  type UnifiedState,
 } from "@desktop-pet/core";
 
 import { mediaUrl } from "./media-url";
@@ -107,13 +109,15 @@ interface StatePackAction {
   animation?: string;
   pack_key?: string;
   loop?: boolean;
+  states?: unknown;
+  autoDuration?: unknown;
 }
 
 interface StatePack {
   format?: string;
   character?: string;
   description?: string;
-  states?: Record<string, { label_zh?: string; actions?: StatePackAction[] }>;
+  states?: Record<string, { label_zh?: string; binds?: unknown; actions?: StatePackAction[] }>;
   // v2 元数据
   id?: string;
   version?: string;
@@ -159,6 +163,9 @@ interface RawAction {
   group: string;
   file: string;
   loop: boolean;
+  /** 声明的有效状态标签；undefined = 未声明；[] = 声明但全部非法。 */
+  states?: UnifiedState[];
+  autoDuration?: [number, number];
 }
 
 /** 解析出来的场景容器；动作可以被过滤掉，场景本身要保留（含空场景）。 */
@@ -167,6 +174,8 @@ interface RawScene {
   label: string;
   group: string;
   required: boolean;
+  /** 扩展场景显式绑定的状态。 */
+  binds?: UnifiedState[];
 }
 
 interface RawMeta {
@@ -308,6 +317,91 @@ function missingScenesWarning(present: Iterable<string>): string[] {
   return missing.length ? [`缺少场景：${missing.join("、")}（相关状态会按回落链播放）`] : [];
 }
 
+const RESERVED_SCENE_KEYS = new Set<string>([
+  ...REQUIRED_SCENES.map((s) => s.key),
+  ...REQUIRED_SCENES.map((s) => s.group),
+]);
+
+/**
+ * 解析动作级 states：
+ *  - undefined：没写 / 不是数组；
+ *  - []：写了但没有任何合法状态 → 不参与自动选择（仍可手动试播）；
+ *  - 非空：只保留 8 态里的值。
+ */
+function parseActionStates(raw: unknown, label: string, warnings: string[]): UnifiedState[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    warnings.push(`动作「${label}」的 states 不是数组，已忽略`);
+    return undefined;
+  }
+  const valid: UnifiedState[] = [];
+  for (const value of raw) {
+    if (isUnifiedState(value)) {
+      if (!valid.includes(value)) valid.push(value);
+    } else {
+      warnings.push(`动作「${label}」的 states 含未知状态 ${JSON.stringify(value)}，已忽略`);
+    }
+  }
+  return valid;
+}
+
+/** 解析扩展场景的 binds（基础场景不支持 binds）。 */
+function parseSceneBinds(
+  key: string,
+  required: boolean,
+  raw: unknown,
+  warnings: string[],
+): UnifiedState[] | undefined {
+  if (raw === undefined) return undefined;
+  if (required) {
+    warnings.push(`基础场景「${key}」不支持 binds，已忽略（细分状态请用动作 states）`);
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    warnings.push(`场景「${key}」的 binds 不是数组，已忽略`);
+    return undefined;
+  }
+  const valid: UnifiedState[] = [];
+  for (const value of raw) {
+    if (isUnifiedState(value)) {
+      if (!valid.includes(value)) valid.push(value);
+    } else {
+      warnings.push(`场景「${key}」的 binds 含未知状态 ${JSON.stringify(value)}，已忽略`);
+    }
+  }
+  if (valid.length === 0) {
+    warnings.push(`场景「${key}」的 binds 没有合法状态，等同未绑定`);
+    return undefined;
+  }
+  return valid;
+}
+
+/** 解析 autoDuration：必须是 [min, max] 非负且 min <= max。 */
+function parseAutoDuration(
+  key: string,
+  raw: unknown,
+  warnings: string[],
+): [number, number] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length !== 2) {
+    warnings.push(`动作「${key}」的 autoDuration 必须是 [min, max] 数组，已忽略`);
+    return undefined;
+  }
+  const [min, max] = raw;
+  if (
+    typeof min !== "number" ||
+    typeof max !== "number" ||
+    !Number.isFinite(min) ||
+    !Number.isFinite(max) ||
+    min < 0 ||
+    max < min
+  ) {
+    warnings.push(`动作「${key}」的 autoDuration 区间非法，已忽略`);
+    return undefined;
+  }
+  return [min, max];
+}
+
 function parseForgeShape(json: Manifest, meta: RawMeta): RawPack {
   const warnings: string[] = [];
   if (!meta.packId) warnings.push("旧格式包没有 id/version，按一次性角色导入");
@@ -360,23 +454,44 @@ function parseStateShape(json: StatePack, meta: RawMeta): RawPack {
   const actions: RawAction[] = [];
   const scenes: RawScene[] = [];
   for (const [state, bucket] of Object.entries(json.states ?? {})) {
-    // 词表外的键不猜语义：group 就用原 key，场景页能显示，但状态机不会选中它
+    // 词表外的键不猜语义：group 就用原 key，场景页能显示
     const group = sceneGroupOf(state) ?? state;
     const required = isRequiredSceneKey(state);
+    if (!required && RESERVED_SCENE_KEYS.has(state)) {
+      warnings.push(`扩展场景 key「${state}」与基础场景/组名冲突，请改名`);
+    }
     // 场景容器先记下来，哪怕它的 actions 是空的（内置包 working 就是这种）
+    const binds = parseSceneBinds(state, required, bucket?.binds, warnings);
     scenes.push({
       key: state,
       label: bucket?.label_zh?.trim() || state,
       group,
       required,
+      ...(binds ? { binds } : {}),
     });
     for (const a of bucket?.actions ?? []) {
       if (!a.animation) continue;
+      const label = a.scene?.trim() || a.pack_key || a.animation;
+      const states = parseActionStates(a.states, label, warnings);
+      let loop = a.loop !== false;
+      if (!loop) {
+        const terminalOnly =
+          Array.isArray(states) &&
+          states.length > 0 &&
+          states.every((value) => value === "done" || value === "error");
+        if (!terminalOnly) {
+          warnings.push(`动作「${label}」的 loop:false 只允许用于只标 done/error 的终态动作，已强制循环`);
+          loop = true;
+        }
+      }
+      const autoDuration = parseAutoDuration(label, a.autoDuration, warnings);
       actions.push({
         name: a.scene?.trim() || a.pack_key,
         group,
         file: a.animation,
-        loop: a.loop !== false,
+        loop,
+        ...(states !== undefined ? { states } : {}),
+        ...(autoDuration ? { autoDuration } : {}),
       });
     }
   }
@@ -529,6 +644,8 @@ async function materialize(
       group: spec.group,
       url: mediaUrl(out),
       loop: spec.loop,
+      ...(spec.states !== undefined ? { states: spec.states } : {}),
+      ...(spec.autoDuration ? { autoDuration: spec.autoDuration } : {}),
     };
     actions.push(view);
     actionFiles.set(actionId, out);
@@ -555,6 +672,7 @@ async function materialize(
       required: sc.required,
       actions: inScene,
       ...(inScene.length === 0 && chain ? { fallback: chain.join(" → ") } : {}),
+      ...(sc.binds ? { binds: sc.binds } : {}),
     };
   });
 
@@ -727,16 +845,23 @@ function reconstructManifest(
   id: string,
   version: string,
 ): Record<string, unknown> {
-  const states: Record<string, { label_zh: string; actions: Record<string, unknown>[] }> = {};
+  const states: Record<string, { label_zh: string; binds?: string[]; actions: Record<string, unknown>[] }> = {};
   for (const scene of character.view.scenes) {
     states[scene.key] = {
       label_zh: scene.label,
+      ...(scene.binds ? { binds: scene.binds } : {}),
       actions: scene.actions.map((action) => {
         const abs = character.files.get(action.id);
         const animation = abs
           ? path.basename(abs.replace(/\\/g, "/"))
           : path.basename(action.url.split("?")[0] ?? action.url);
-        return { scene: action.name, animation, loop: action.loop };
+        return {
+          scene: action.name,
+          animation,
+          loop: action.loop,
+          ...(action.states !== undefined ? { states: action.states } : {}),
+          ...(action.autoDuration ? { autoDuration: action.autoDuration } : {}),
+        };
       }),
     };
   }

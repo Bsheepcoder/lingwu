@@ -23,6 +23,8 @@ export type PetCommand =
       actionFile: string | undefined;
       /** 动作唯一 id；同名不同组/同组同名时用它区分。 */
       actionId?: string;
+      /** 由 AutoDirector 自动流转产生的动作覆盖。 */
+      auto?: boolean;
     }
   | { type: "set-playback"; playing: boolean }
   /** 悬停菜单的开关；窗口隐藏时主进程会强制收起。 */
@@ -64,6 +66,10 @@ export interface ActionView {
   /** 可直接喂给 `<video src>` 的地址（自定义协议）。 */
   url: string;
   loop: boolean;
+  /** 动作级状态标签；缺省 = 对所属场景的全部有效状态可用。空数组 = 声明过但全非法，仅手动试播。 */
+  states?: UnifiedState[];
+  /** 无 Agent 自动流转时的停留区间（毫秒）。 */
+  autoDuration?: [number, number];
 }
 
 /**
@@ -85,10 +91,12 @@ export interface SceneView {
   /** 是否四个基础场景之一。 */
   required: boolean;
   /**
-   * 空场景的回落链展示文案（如 "work → think → idle"），由数据层用 core 映射推导。
+   * 空场景的回落链展示文案（如 "work → idle"），由数据层用 core 映射推导。
    * 非空场景为 undefined——UI 不手写回落链。
    */
   fallback?: string;
+  /** 扩展场景显式绑定的统一状态；基础场景不下发此字段（由默认表推导）。 */
+  binds?: UnifiedState[];
 }
 
 export interface CharacterView {
@@ -241,6 +249,8 @@ export interface PanelSettings {
   deviceId?: string;
   /** Agent 接入配置。 */
   agents?: AgentSettings;
+  /** 无 Agent 时自动轮换基础场景动作。默认开。 */
+  autoPlay?: boolean;
 }
 
 /** Agent 接入的总配置。默认开启，探测不到适配器时静默降级。 */
@@ -261,6 +271,8 @@ export interface AgentAdapterSummary {
   available: boolean;
   running: boolean;
   lastError?: string;
+  /** 给人看的一行状态（如 "插件 v0.1.0 · 已连接 · 18731"）。 */
+  detail?: string;
 }
 
 /** 一个会话的实时摘要（诊断面板）。 */
@@ -511,6 +523,25 @@ export interface HostStatus {
   update: UpdateState;
   /** 最近 30 条"收到什么 → 判成什么"。 */
   log: { at: number; from: string; to: UnifiedState; reason: string }[];
+  /** 无 Agent 自动流转状态（诊断用）。 */
+  auto?: AutoStatus;
+}
+
+/** 无 Agent 自动流转的诊断块。 */
+export interface AutoStatus {
+  active: boolean;
+  sceneKey?: string;
+  actionId?: string;
+  since?: number;
+}
+
+/** open-vetta 桥接的配对信息（面板复制用）。 */
+export interface AgentPairing {
+  adapterId: string;
+  code: string;
+  ports: number[];
+  boundPort?: number;
+  connected: boolean;
 }
 
 export interface DebugStatus extends HostStatus {
@@ -534,6 +565,8 @@ export interface DebugStatus extends HostStatus {
   agentPlugin?: AgentPluginStatus;
   /** DeepSeek Harness 桥接插件的实时状态（会话过程与审批）。 */
   agentBridge?: AgentBridgeStatus;
+  /** open-vetta 桥接配对信息。 */
+  agentPairing?: AgentPairing;
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
@@ -611,6 +644,10 @@ export interface DebugBridge {
   rollbackUpdate(): Promise<ApplyResult>;
   /** 主进程发来的一句回执（双击坏包、切换失败之类，界面上必须有解释）。 */
   onToast(cb: (t: { text: string; kind: ToastKind }) => void): void;
+  /** 无 Agent 时自动轮换基础场景动作。 */
+  setAutoPlay(on: boolean): Promise<DebugStatus>;
+  /** 重置 open-vetta 桥接配对码（旧码立即失效）。 */
+  resetAgentPairing(): Promise<AgentPairing>;
   /** 开关 Agent 接入总闸。 */
   setAgentsEnabled(on: boolean): Promise<DebugStatus>;
   /** 开关单个 Agent 适配器。 */

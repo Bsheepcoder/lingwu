@@ -65,6 +65,9 @@ let userHoldUntil = 0;
 /** 拖动期间到达的最新动作，等 hold 结束后补播，不能直接丢。 */
 let pendingAction: ActionView | undefined;
 let pendingTimer: number | undefined;
+/** 同场景换动作的最小视觉间隔（避免工具密集时画面 400ms 闪一次）。 */
+let switchHoldUntil = 0;
+const SWITCH_HOLD_MS = 600;
 let ringOpen = false;
 let ringOpenTimer: number | undefined;
 /** 按下/拖动期间不弹菜单，避免手势打架。 */
@@ -99,6 +102,7 @@ function adoptCharacter(character: CharacterView): void {
   closeRing();
   actions = character.actions;
   pendingAction = undefined;
+  switchHoldUntil = 0;
   if (pendingTimer !== undefined) window.clearTimeout(pendingTimer);
   pendingTimer = undefined;
   stage.dataset.empty = "0";
@@ -190,8 +194,8 @@ function handle(cmd: PetCommand): void {
  */
 function crossfadeTo(action: ActionView): void {
   if (action.id === currentActionId) return;
-  if (Date.now() < userHoldUntil) {
-    // 拖动/点击期间不切镜头，但要把最新动作记下来；松手后补播。
+  if (Date.now() < userHoldUntil || Date.now() < switchHoldUntil) {
+    // 拖动/点击或同场景切换窗口内：把最新动作记下来，窗口结束后补播。
     pendingAction = action;
     schedulePending();
     return;
@@ -210,6 +214,7 @@ function crossfadeTo(action: ActionView): void {
     from.classList.remove("visible");
     active = 1 - active;
     currentActionId = action.id;
+    switchHoldUntil = Date.now() + SWITCH_HOLD_MS;
     reportGeometry(to);
 
     // 淡出结束后暂停旧视频，省一次解码
@@ -231,10 +236,10 @@ function crossfadeTo(action: ActionView): void {
 /** 等用户手势的 hold 结束后，补播拖动期间最后到达的那个动作。 */
 function schedulePending(): void {
   if (pendingTimer !== undefined) window.clearTimeout(pendingTimer);
-  const wait = Math.max(0, userHoldUntil - Date.now()) + 20;
+  const wait = Math.max(0, userHoldUntil - Date.now(), switchHoldUntil - Date.now()) + 20;
   pendingTimer = window.setTimeout(() => {
     pendingTimer = undefined;
-    if (Date.now() < userHoldUntil) {
+    if (Date.now() < userHoldUntil || Date.now() < switchHoldUntil) {
       schedulePending();
       return;
     }

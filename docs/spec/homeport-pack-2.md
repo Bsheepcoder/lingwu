@@ -59,15 +59,23 @@ v2 只是在旧结构上增加了**身份与版本**，动作/场景结构与 `p
 - 四个基础场景：`idle`（等待）、`working`（工作）、`resting`（休息）、`feedback`（反馈）。
   它们分别映射到状态机的 `idle / work / rest / alert` 组。
 - 缺少基础场景**只警告不拒绝**；相关状态会按回落链播放。
-- 自定义场景 key 原样保留，状态机不会选中它，但场景页会展示。
+- 自定义场景 key 原样保留。**扩展场景**可写顶层 `binds`（统一状态名数组），
+  写了才参与状态映射并优先于基础场景；不写则只能在场景页查看与面板手动试播。
+  基础场景写 `binds` 会被忽略（基础场景的服务状态由默认映射决定）。
 - 每个动作：
   ```jsonc
-  { "scene": "显示名", "animation": "idle/a.webm", "loop": true }
+  { "scene": "显示名", "animation": "idle/a.webm", "loop": true,
+    "states": ["thinking"], "autoDuration": [90000, 180000] }
   ```
   `animation` 必须是包内相对路径，扩展名仅限
   `.webm / .mp4 / .png / .jpg / .jpeg / .webp / .svg / .gif`。
+  `states` 为可选的 8 态子集（`offline idle thinking working waiting done paused error`），
+  只在所属场景的有效状态内再缩小；`states: []` 视为声明过但全部非法，动作不参与自动选择。
+  `autoDuration` 可选，`[min, max]` 毫秒，用于无 Agent 自动流转停留时长。
+  `loop: false` 只允许出现在只标 `done` / `error` 的动作上，其余会被告警并强制循环。
 - 同目录/不同目录下的同名文件会被安全重命名，不会互相覆盖。
 - 单个动作找不到或格式不支持会被跳过，不会让整只角色导入失败。
+- 缺失基础场景只告警不拒绝；扩展场景绑定失效时自动落回基础场景回落链。
 
 ## 旧格式兼容
 

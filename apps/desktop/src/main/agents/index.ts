@@ -9,6 +9,7 @@ import type { AgentFacts } from "../../shared/perception";
 import type { StateHost } from "../state-host";
 import { AgentHost } from "./agent-host";
 import { DeepSeekHarnessAdapter } from "./adapters/deepseek-harness";
+import { OpenVettaAdapter } from "./adapters/open-vetta";
 import type { DshBridgeClient } from "./dsh-bridge";
 
 export { AgentHost } from "./agent-host";
@@ -21,6 +22,8 @@ export function createAgentHost(opts: {
   onSessions?: (facts: AgentFacts[]) => void;
   /** lingwu-plugin-dsh 的本机桥接；没装插件时为空连接，projcache 观察器兜底。 */
   dshBridge?: DshBridgeClient;
+  /** open-vetta 桥接适配器（main 持有以便面板读取配对信息）。 */
+  openVetta?: OpenVettaAdapter;
 }): AgentHost {
   const agents = new AgentHost({
     sink: opts.host,
@@ -29,6 +32,7 @@ export function createAgentHost(opts: {
     onSessions: opts.onSessions,
   });
   agents.register(new DeepSeekHarnessAdapter({ bridge: opts.dshBridge }));
+  if (opts.openVetta) agents.register(opts.openVetta);
   return agents;
 }
 

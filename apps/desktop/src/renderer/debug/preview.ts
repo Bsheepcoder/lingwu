@@ -400,6 +400,19 @@ export function createPreviewBridge(): PreviewBridge {
       emit();
       return snapshot();
     },
+    async setAutoPlay(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, autoPlay: on } };
+      emit();
+      return snapshot();
+    },
+    async resetAgentPairing() {
+      return {
+        adapterId: "open-vetta",
+        code: "lw_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ports: [18731],
+        connected: false,
+      };
+    },
     async setAgentsEnabled(on: boolean): Promise<DebugStatus> {
       const agents = status.agents ?? { enabled: on, adapters: [], sessions: [] };
       status = { ...status, agents: { ...agents, enabled: on } };

@@ -487,6 +487,10 @@ function sceneCard(
   const head = h("header", { class: "scene-head" });
   head.append(h("h2", { class: "scene-title", text: scene.label }));
   head.append(badge(scene.required ? "必备" : "自定义", scene.required ? "default" : "muted"));
+  if (!scene.required) {
+    const bound = scene.binds?.length ? `绑定 ${scene.binds.join(" / ")}` : "仅手动";
+    head.append(badge(bound, scene.binds?.length ? "default" : "muted"));
+  }
   head.append(h("span", { class: "scene-count", text: `${scene.actions.length} 段` }));
   el.append(head);
 
@@ -522,6 +526,12 @@ function sceneCard(
       live.append(h("span", { text: "正在播" }));
       row.append(live);
     }
+    const meta: string[] = [];
+    if (action.states !== undefined) {
+      meta.push(action.states.length ? `状态 ${action.states.join("/")}` : "状态非法·仅手动");
+    }
+    if (action.autoDuration) meta.push(`自动 ${Math.round(action.autoDuration[0] / 1000)}–${Math.round(action.autoDuration[1] / 1000)}s`);
+    if (meta.length) row.append(h("span", { class: "scene-loop", text: meta.join(" · ") }));
     row.append(h("span", { class: "scene-loop", text: action.loop ? "循环" : "单次" }));
     list.append(row);
   }
@@ -1246,10 +1256,12 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     const agents = status.agents;
     const plugin = status.agentPlugin;
     const bridge = status.agentBridge;
+    const pairing = status.agentPairing;
     const nextSig = JSON.stringify({
       agents: agents ?? null,
       plugin: plugin ?? null,
       bridge: bridge ?? null,
+      pairing: pairing ?? null,
     });
     if (nextSig === sig) return;
     sig = nextSig;
@@ -1293,9 +1305,11 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         t.set(a.enabled);
         const state = !a.available
           ? `不可用${a.lastError ? ` · ${a.lastError}` : ""}`
-          : a.running
-            ? "运行中"
-            : "就绪";
+          : a.detail
+            ? a.detail
+            : a.running
+              ? "运行中"
+              : "就绪";
         box.append(settingRow({ title: a.displayName, sub: state, control: t.el }));
       }
       body.append(box);
@@ -1403,6 +1417,48 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
             control: badges,
           }),
           pluginActions,
+        ),
+      );
+    }
+
+    if (pairing) {
+      body.append(sectionLabel("open-vetta 配对"));
+      const code = h("span", { class: "setting-sub", text: pairing.code });
+      const copyBtn = button({
+        label: "复制配对码",
+        variant: "field",
+        onClick: () => {
+          void navigator.clipboard?.writeText(pairing.code).then(
+            () => ctx.toast("配对码已复制，粘贴到桥接插件的状态页", "ok"),
+            () => ctx.toast("复制失败，请手动选中复制", "error"),
+          );
+        },
+      });
+      const resetBtn = button({
+        label: "重置配对码",
+        variant: "field",
+        icon: "repeat",
+        onClick: () => {
+          resetBtn.disabled = true;
+          void ctx.bridge
+            .resetAgentPairing()
+            .then(() => ctx.toast("配对码已重置，请在插件里重新粘贴", "ok"))
+            .catch(() => ctx.toast("重置配对码失败", "error"))
+            .finally(() => {
+              resetBtn.disabled = false;
+            });
+        },
+      });
+      const actions = h("div", { class: "field-row plugin-actions" });
+      actions.append(copyBtn, resetBtn);
+      const statusText = pairing.connected
+        ? `已连接${pairing.boundPort ? ` · 端口 ${pairing.boundPort}` : ""}`
+        : `等待插件连接${pairing.boundPort ? ` · 端口 ${pairing.boundPort}` : " · 适配器未运行"}`;
+      body.append(
+        card(
+          "plugin-card",
+          settingRow({ title: "灵坞桥接配对码", sub: statusText, control: code }),
+          actions,
         ),
       );
     }
@@ -1606,6 +1662,19 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const showPetRow = settingRow({ title: "在桌面显示", control: showPet.el });
   showPetRow.querySelector(".setting-copy")!.append(showPetSub);
 
+  const autoPlay = toggle({
+    id: "s-auto-play",
+    label: "自动换动作",
+    onChange: (on) => void ctx.bridge.setAutoPlay(on),
+  });
+  const autoPlaySub = h("p", {
+    id: "s-auto-play-sub",
+    class: "setting-sub",
+    text: "没有 Agent 忙碌时，按时段轮换基础场景动作",
+  });
+  const autoPlayRow = settingRow({ title: "自动换动作", control: autoPlay.el });
+  autoPlayRow.querySelector(".setting-copy")!.append(autoPlaySub);
+
   const appearance = card(
     "settings-group",
     themeRow,
@@ -1613,6 +1682,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     settingRow({ title: "比例", sub: "默认是它原来的大小", control: scaleControl }),
     divider(),
     showPetRow,
+    divider(),
+    autoPlayRow,
     divider(),
     autostartRow,
     divider(),
@@ -2015,6 +2086,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       theme.set(status.settings.theme);
       scale.set(status.settings.scale);
       showPet.set(status.settings.showPet);
+    autoPlay.set(status.settings.autoPlay !== false);
       tray.set(status.settings.tray);
       autostart.set(status.settings.autostart);
       autostartSub.textContent = status.autostartEffective ? "开机后自己出现" : "安装版可用";

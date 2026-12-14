@@ -27,13 +27,25 @@ export type UnifiedState = (typeof UNIFIED_STATES)[number];
 export const STATE_PRIORITY: Readonly<Record<UnifiedState, number>> = {
   waiting: 7,
   error: 6,
-  paused: 5,
-  working: 4,
-  thinking: 3,
-  done: 2,
+  working: 5,
+  thinking: 4,
+  done: 3,
+  paused: 2,
   idle: 1,
   offline: 0,
 };
+
+/** 8 态按优先级从高到低；与 STATE_PRIORITY 保持同一真相。 */
+export const STATE_ORDER: readonly UnifiedState[] = [
+  "waiting",
+  "error",
+  "working",
+  "thinking",
+  "done",
+  "paused",
+  "idle",
+  "offline",
+];
 
 /** 终态：到点后自动回 `idle`。`waiting` 不是终态——它不消退。 */
 export const TERMINAL_STATES: readonly UnifiedState[] = ["done", "error", "paused"];

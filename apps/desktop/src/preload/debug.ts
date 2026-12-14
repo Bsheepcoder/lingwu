@@ -6,6 +6,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type {
   AgentCommandResult,
+  AgentPairing,
   AgentPluginActionResult,
   ApplyResult,
   CharacterView,
@@ -50,6 +51,7 @@ const bridge: DebugBridge = {
   setTray: (on: boolean) => ipcRenderer.invoke("settings:tray", on) as Promise<DebugStatus>,
   setPreviewCollapsed: (on: boolean) =>
     ipcRenderer.invoke("settings:preview-collapsed", on) as Promise<DebugStatus>,
+  setAutoPlay: (on: boolean) => ipcRenderer.invoke("settings:auto-play", on) as Promise<DebugStatus>,
   useCharacter: (id: string) => ipcRenderer.invoke("characters:use", id) as Promise<DebugStatus>,
   importPack: () => ipcRenderer.invoke("debug:import") as Promise<ImportResult>,
   importPackFromUrl: (url: string) =>
@@ -90,6 +92,7 @@ const bridge: DebugBridge = {
   onToast: (cb) => {
     ipcRenderer.on("panel:toast", (_e, t: { text: string; kind: "ok" | "error" }) => cb(t));
   },
+  resetAgentPairing: () => ipcRenderer.invoke("agents:pairing-reset") as Promise<AgentPairing>,
   setAgentsEnabled: (on: boolean) =>
     ipcRenderer.invoke("agents:set-enabled", on) as Promise<DebugStatus>,
   setAgentAdapterEnabled: (id: string, on: boolean) =>

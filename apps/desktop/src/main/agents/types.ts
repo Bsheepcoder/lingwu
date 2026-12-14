@@ -33,6 +33,8 @@ export interface AdapterRuntimeStatus {
   available: boolean;
   running: boolean;
   lastError?: string;
+  /** 给人看的一行状态（如 "插件 v0.1.0 · 已连接 · 18731"）。 */
+  detail?: string;
   sessions: AdapterSessionStatus[];
 }
 

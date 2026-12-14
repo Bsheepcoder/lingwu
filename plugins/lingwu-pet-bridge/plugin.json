@@ -1,0 +1,24 @@
+{
+  "id": "lingwu-pet-bridge",
+  "name": "灵坞桌宠桥接",
+  "version": "0.1.0",
+  "pluginApiVersion": "^2.0.0",
+  "entry": "dist/mf-manifest.json",
+  "moduleFederation": {
+    "remoteName": "lingwu_pet_bridge",
+    "expose": "./plugin"
+  },
+  "styles": ["dist/style.css"],
+  "permissions": [
+    "agent.hooks.register",
+    "agent.hookHandler.execute",
+    "agent.session.read",
+    "network.fetch",
+    "storage.read",
+    "storage.write",
+    "ui.slot.workspace-view"
+  ],
+  "network": { "allowedHosts": ["127.0.0.1"] },
+  "description": "把 open-vetta 的会话状态实时推给灵坞桌宠（只报状态，不选动作）",
+  "author": "Lingwu"
+}

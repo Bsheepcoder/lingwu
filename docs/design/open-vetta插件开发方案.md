@@ -1,5 +1,7 @@
 # 接入 open-vetta：桥接插件开发方案（源码核定版）
 
+> **实施以 [Agent接入与场景动作完整方案.md](Agent接入与场景动作完整方案.md) 为准**；本文保留源码证据与背景。
+
 > v2.0 · 2026-12-15 · 已对照 open-vetta 源码逐条核定
 > 项目来源：knowthing 项目 #1971 → `openvetta/open-vetta`；核对提交 `3a8af18`（2026-12-14）
 > 前置：[兼容优先.md](兼容优先.md)、[openvetta-分析.md](openvetta-分析.md)、[接入方式决策.md](接入方式决策.md)
@@ -46,6 +48,8 @@
 | 失败影响 | 该 Agent 退化 | 只有 open-vetta 退化 |
 
 对 open-vetta 用户的价值不是"也有桌宠"（它自带 8 段 `stoat_*` 动作），而是：**跨 Agent 统一**、**用自己的角色包**。
+
+**不装插件也不会静止**：没有 Agent 状态时由 `autoPlay` 接管，按时段权重自己换动作（[状态流转与基础场景动作方案.md](状态流转与基础场景动作方案.md) 第五节）。插件装上也只改"准不准"，不改"动不动"。
 
 ---
 
@@ -194,6 +198,8 @@ lw_9tR2…（24 字节随机，base64url）
 | Conversation | `turn-start` | `thinking` | inferred | 钩子没有"思考中"的唯一补丁 |
 | Conversation | `turn-end.stopReason` | `aborted`→`paused`，其余→`done` | observed | 类型是 `string`，完整枚举未公开；未知值一律按 `done`，不猜 |
 | Conversation | `tool-call-end.isError` | `thinking` | observed | 兜底：钩子丢了也能跟上 |
+
+**插件只负责把状态报准，不决定播哪段动作。** 八态落到哪个场景、哪段视频、怎么过渡，由 [状态流转与基础场景动作方案.md](状态流转与基础场景动作方案.md) 统一规定——DSH、open-vetta、面板调试三个数据源共用同一套表现规则。
 
 注册时有两个必填项（源码 `agent.ts:361-380`）：`scope_use` **必填且 fail-closed**——不写或写空，钩子在任何会话都不触发，必须列全 `conversation / project / im-claw / batch / automation / kb-processing / cli`；`toolNames` 是可选的额外过滤轴（我们不填，要拿所有工具）。注册与注销都绑定 `activate` 返回的 cleanup——宿主热更新会产生**重叠激活**，不清理就会重复上报。
 

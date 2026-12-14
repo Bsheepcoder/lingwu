@@ -13,15 +13,27 @@ export type GroupMapping = Readonly<Record<UnifiedState, readonly string[]>>;
 export const DEFAULT_GROUP_MAPPING: GroupMapping = {
   offline: ["idle"],
   idle: ["idle"],
-  thinking: ["think", "work", "idle"],
-  working: ["work", "think", "idle"],
+  // 只让四个基础场景参与默认映射：think / done / error 三个隐式组名已移除。
+  // 细状态用动作 states 标签，扩展场景用 binds 显式声明。
+  thinking: ["work", "idle"],
+  working: ["work", "idle"],
   waiting: ["alert", "work", "idle"],
-  done: ["done", "idle"],
-  // `rest` 是后加的组名（打盹 / 休息）。只有显式提供它的包才会走到这里，
-  // 老包没有这个组，回落链的下一位仍是 idle，行为不变。
+  done: ["alert", "idle"],
   paused: ["rest", "idle"],
-  error: ["error", "idle"],
+  error: ["alert", "idle"],
 };
+
+/** 四个基础场景对应的 core 组名，顺序固定。 */
+export const BASE_GROUPS = ["idle", "work", "rest", "alert"] as const;
+
+/**
+ * 某个基础组「直接负责」的状态：映射链首选就是该组的状态。
+ * 例如 work 负责 thinking + working；alert 负责 waiting + done + error。
+ * 回落链上的其他组不算——否则 waiting 也会被算进 work。
+ */
+export function baseStatesOfGroup(group: string, mapping: GroupMapping = DEFAULT_GROUP_MAPPING): UnifiedState[] {
+  return (Object.keys(mapping) as UnifiedState[]).filter((state) => mapping[state]?.[0] === group);
+}
 
 /** 最后一道保底：连 idle 都没有时，就把第一帧冻住。 */
 export const LAST_RESORT_GROUP = "idle";

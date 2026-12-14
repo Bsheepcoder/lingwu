@@ -24,13 +24,15 @@ export interface RequiredScene {
   group: string;
   /** 该场景对应的主状态，给场景页显示翻译链用。 */
   state: UnifiedState;
+  /** 与 open-vetta 动作组同名，兼容说明用。 */
+  vettaGroup: string;
 }
 
 export const REQUIRED_SCENES: readonly RequiredScene[] = [
-  { key: "idle", label: "等待", group: "idle", state: "idle" },
-  { key: "working", label: "工作", group: "work", state: "working" },
-  { key: "resting", label: "休眠", group: "rest", state: "paused" },
-  { key: "feedback", label: "反馈", group: "alert", state: "waiting" },
+  { key: "idle", label: "等待", group: "idle", state: "idle", vettaGroup: "idle" },
+  { key: "working", label: "工作", group: "work", state: "working", vettaGroup: "working" },
+  { key: "resting", label: "休眠", group: "rest", state: "paused", vettaGroup: "resting" },
+  { key: "feedback", label: "反馈", group: "alert", state: "waiting", vettaGroup: "feedback" },
 ];
 
 const BY_KEY = new Map(REQUIRED_SCENES.map((s) => [s.key, s]));

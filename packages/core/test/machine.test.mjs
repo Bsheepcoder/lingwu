@@ -115,3 +115,24 @@ test("关闭衰减后不会自动回落", () => {
   assert.deepEqual(m.tick(600_000), []);
   assert.equal(m.snapshot().state, "working");
 });
+
+test("reset 强制复位，绕过驻留与 pending", () => {
+  const m = new StateMachine(0);
+  m.apply("working", 0);
+  m.apply("waiting", 10);
+  assert.equal(m.snapshot().state, "waiting");
+
+  const t = m.reset("idle", 20);
+  assert.equal(t?.to, "idle");
+  assert.equal(t?.reason, "agent-reset");
+  assert.equal(m.snapshot().state, "idle");
+  assert.equal(m.snapshot().pending, undefined);
+
+  // 已在目标状态：只清 pending，不产生切换
+  m.apply("working", 30);
+  m.apply("thinking", 35);
+  assert.equal(m.snapshot().pending, "thinking");
+  assert.equal(m.reset("working", 40), undefined);
+  assert.equal(m.snapshot().pending, undefined);
+  assert.equal(m.snapshot().state, "working");
+});

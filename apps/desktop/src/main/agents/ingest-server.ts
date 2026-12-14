@@ -1,0 +1,238 @@
+/**
+ * open-vetta 桥接的 HTTP ingest（transport，不认识具体 Agent）。
+ *
+ * 监听 127.0.0.1 的固定端口段；鉴权用配对码；限流 20/s（突发 60）；
+ * 请求体上限 64KB；只认 `lingwu-ingest/1`。字段映射由适配器负责。
+ */
+
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+
+import { pairingCodeMatches } from "./pairing";
+
+export const INGEST_SCHEMA = "lingwu-ingest/1";
+export const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_EVENTS_PER_BATCH = 200;
+export const RATE_LIMIT_PER_SEC = 20;
+export const RATE_LIMIT_BURST = 60;
+
+export interface IngestHello {
+  plugin?: { id?: string; version?: string };
+}
+
+export interface IngestServerOptions {
+  token: string;
+  appVersion: string;
+  ports: readonly number[];
+  /** 接收一批事件；返回被接受（进入适配器）的条数，其余计入 dropped。 */
+  onEvents: (events: unknown[], meta: IngestHello) => number;
+  onHello?: (meta: IngestHello) => void;
+  onActivity?: () => void;
+  now?: () => number;
+}
+
+export class IngestServer {
+  private server: ReturnType<typeof createServer> | undefined;
+  private boundPort: number | undefined;
+  private lastEventAt: number | undefined;
+  private readonly now: () => number;
+  private allowedTokens = RATE_LIMIT_BURST;
+  private lastRefill = 0;
+
+  constructor(private readonly opts: IngestServerOptions) {
+    this.now = opts.now ?? (() => Date.now());
+  }
+
+  port(): number | undefined {
+    return this.boundPort;
+  }
+
+  lastEventTime(): number | undefined {
+    return this.lastEventAt;
+  }
+
+  async start(): Promise<number> {
+    if (this.boundPort !== undefined) return this.boundPort;
+    let lastError: unknown;
+    for (const port of this.opts.ports) {
+      try {
+        await this.listenOn(port);
+        this.boundPort = port;
+        return port;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("所有端口都不可用");
+  }
+
+  private listenOn(port: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const server = createServer((req, res) => void this.handle(req, res));
+      server.once("error", (error) => reject(error));
+      server.listen(port, "127.0.0.1", () => {
+        server.removeListener("error", reject);
+        this.server = server;
+        resolve();
+      });
+    });
+  }
+
+  async stop(): Promise<void> {
+    const server = this.server;
+    this.server = undefined;
+    this.boundPort = undefined;
+    if (!server) return;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  private refill(now: number): void {
+    if (this.lastRefill === 0) {
+      this.lastRefill = now;
+      return;
+    }
+    const elapsed = Math.max(0, now - this.lastRefill);
+    if (elapsed <= 0) return;
+    this.allowedTokens = Math.min(RATE_LIMIT_BURST, this.allowedTokens + (elapsed / 1000) * RATE_LIMIT_PER_SEC);
+    this.lastRefill = now;
+  }
+
+  private allowed(now: number): boolean {
+    this.refill(now);
+    if (this.allowedTokens < 1) return false;
+    this.allowedTokens -= 1;
+    return true;
+  }
+
+  private json(res: ServerResponse, status: number, body: unknown): void {
+    const text = JSON.stringify(body);
+    res.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": Buffer.byteLength(text),
+      "cache-control": "no-store",
+    });
+    res.end(text);
+  }
+
+  private authorized(req: IncomingMessage): boolean {
+    const header = req.headers.authorization;
+    const token = typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7).trim() : undefined;
+    return pairingCodeMatches(this.opts.token, token);
+  }
+
+  private readBody(req: IncomingMessage): Promise<{ ok: true; text: string } | { ok: false; code: 413 | 400 }> {
+    return new Promise((resolve) => {
+      const declared = Number(req.headers["content-length"]);
+      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        req.resume();
+        resolve({ ok: false, code: 413 });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let done = false;
+      req.on("data", (chunk: Buffer) => {
+        if (done) return;
+        size += chunk.length;
+        if (size > MAX_BODY_BYTES) {
+          done = true;
+          req.resume();
+          resolve({ ok: false, code: 413 });
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (done) return;
+        done = true;
+        resolve({ ok: true, text: Buffer.concat(chunks).toString("utf8") });
+      });
+      req.on("error", () => {
+        if (done) return;
+        done = true;
+        resolve({ ok: false, code: 400 });
+      });
+    });
+  }
+
+  private parseMeta(value: unknown): IngestHello {
+    if (!value || typeof value !== "object") return {};
+    const pluginRaw = (value as Record<string, unknown>).plugin;
+    if (!pluginRaw || typeof pluginRaw !== "object") return {};
+    const p = pluginRaw as Record<string, unknown>;
+    const id = typeof p.id === "string" ? p.id.trim().slice(0, 64) : undefined;
+    const version = typeof p.version === "string" ? p.version.trim().slice(0, 32) : undefined;
+    return { plugin: { ...(id ? { id } : {}), ...(version ? { version } : {}) } };
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (!this.authorized(req)) {
+        this.json(res, 401, { ok: false, error: "unauthorized" });
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/v1/selftest") {
+        this.json(res, 200, {
+          ok: true,
+          schema: INGEST_SCHEMA,
+          appVersion: this.opts.appVersion,
+          protocol: INGEST_SCHEMA,
+          ports: this.boundPort ? [this.boundPort] : [],
+          lastEventAt: this.lastEventAt ?? null,
+        });
+        return;
+      }
+      if (req.method !== "POST" || (url.pathname !== "/v1/events" && url.pathname !== "/v1/hello")) {
+        this.json(res, 404, { ok: false, error: "not-found" });
+        return;
+      }
+      if (!this.allowed(this.now())) {
+        this.json(res, 429, { ok: false, error: "rate-limited" });
+        return;
+      }
+      const body = await this.readBody(req);
+      if (!body.ok) {
+        if (body.code === 413) this.json(res, 413, { ok: false, error: "payload-too-large" });
+        else res.destroy();
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = body.text ? JSON.parse(body.text) : {};
+      } catch {
+        this.json(res, 400, { ok: false, error: "bad-json" });
+        return;
+      }
+      if (url.pathname === "/v1/hello") {
+        const meta = this.parseMeta(parsed);
+        this.opts.onHello?.(meta);
+        this.opts.onActivity?.();
+        this.json(res, 200, {
+          ok: true,
+          appVersion: this.opts.appVersion,
+          protocol: INGEST_SCHEMA,
+          ports: this.boundPort ? [this.boundPort] : [],
+        });
+        return;
+      }
+      if (!parsed || typeof parsed !== "object" || (parsed as Record<string, unknown>).schema !== INGEST_SCHEMA) {
+        this.json(res, 400, { ok: false, error: "schema-mismatch" });
+        return;
+      }
+      const record = parsed as Record<string, unknown>;
+      const eventsRaw = Array.isArray(record.events) ? record.events : [record.events].filter(Boolean);
+      if (eventsRaw.length > MAX_EVENTS_PER_BATCH) {
+        this.json(res, 413, { ok: false, error: "too-many-events" });
+        return;
+      }
+      const meta = this.parseMeta(record);
+      const accepted = Math.max(0, Math.min(eventsRaw.length, this.opts.onEvents(eventsRaw, meta)));
+      this.lastEventAt = this.now();
+      this.opts.onActivity?.();
+      this.json(res, 200, { ok: true, dropped: eventsRaw.length - accepted });
+    } catch {
+      if (!res.headersSent) this.json(res, 500, { ok: false, error: "internal" });
+      else res.destroy();
+    }
+  }
+}

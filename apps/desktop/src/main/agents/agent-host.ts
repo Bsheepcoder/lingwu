@@ -25,6 +25,8 @@ import type { AdapterContext, AgentAdapter } from "./types";
 export interface AgentSink {
   apply(state: UnifiedState, source?: string): void;
   setAgentActive(active: boolean): void;
+  /** 焦点丢失/停用/总闸关闭时强制复位到 idle（waiting 不衰减，不重置会卡住）。 */
+  resetAgent?(): void;
 }
 
 export interface AgentHostOptions {
@@ -155,8 +157,10 @@ export class AgentHost {
       }
       rt.running = false;
     }
+    const hadFocus = this.focusKey !== undefined;
     this.focusKey = undefined;
     this.opts.sink.setAgentActive(false);
+    if (hadFocus) this.opts.sink.resetAgent?.();
   }
 
   /** 收一条事件：校验 → 更新会话 → 重算焦点。 */
@@ -220,8 +224,9 @@ export class AgentHost {
     if (!rec) {
       if (this.focusKey !== undefined) {
         this.focusKey = undefined;
-        // 没有活跃会话：交还心跳衰减，避免"没 Agent 却在衰减"。
+        // 没有活跃会话：交还心跳衰减，并显式复位状态（waiting 永不衰减，不重置会卡住）。
         this.opts.sink.setAgentActive(false);
+        this.opts.sink.resetAgent?.();
         this.opts.onChange?.();
       }
       return;
@@ -246,6 +251,7 @@ export class AgentHost {
         available: rt.available,
         running: rt.running,
         ...(rt.lastError ? { lastError: rt.lastError } : {}),
+        ...(rt.adapter.status().detail ? { detail: rt.adapter.status().detail } : {}),
       })),
       sessions: this.store.all().map((rec) => ({
         key: rec.key,
