@@ -88,19 +88,24 @@ export class PerceptionService {
   private agents: AgentFacts[] = [];
   private readonly now: () => number;
   private readonly getSystem: () => SystemFacts;
+  private detachScreens: (() => void) | undefined;
 
   constructor(private readonly opts: PerceptionOptions) {
     this.now = opts.now ?? Date.now;
     this.getSystem = opts.getSystem ?? (() => STATIC_SYSTEM);
   }
 
-  start(): void {
+  start(detach?: () => void): void {
+    this.detachScreens = detach;
     this.refreshDisplays();
   }
 
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    // 监听器由 main 注册，这里只负责调用它给的解绑函数，避免两处各记一份。
+    this.detachScreens?.();
+    this.detachScreens = undefined;
   }
 
   /** 立即重算并推送（跳过节流）。屏幕变化、拖拽结束、启动恢复都用它。 */
@@ -122,7 +127,7 @@ export class PerceptionService {
   }
 
   snapshot(): PerceptionSnapshot {
-    return this.last ?? this.build();
+    return this.markStale(this.last ?? this.build());
   }
 
   /** P3：适配器唯一能写的部分。P1 只存不用。 */
@@ -139,6 +144,16 @@ export class PerceptionService {
     this.lastSignature = signature;
     this.lastEmitAt = this.now();
     this.opts.onChange(next);
+  }
+
+  /**
+   * `stale` 是读的时候算的，不是写快照时算的。
+   *
+   * 如果只在 build 时写 false，那它在任何时刻都是 false，消费者无法区分
+   * "刚采的"和"三分钟没动了"；而这个字段本来就只对读者有意义。
+   */
+  private markStale(snapshot: PerceptionSnapshot): PerceptionSnapshot {
+    return { ...snapshot, stale: isStale(snapshot, this.now()) };
   }
 
   private build(): PerceptionSnapshot {

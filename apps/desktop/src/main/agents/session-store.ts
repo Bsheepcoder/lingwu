@@ -32,6 +32,30 @@ export class SessionStore {
     this.map.delete(key);
   }
 
+  /** 删除某个适配器名下的全部会话（停用/停止适配器时用）。返回被删除的 key。 */
+  removeByAdapter(adapterId: string): string[] {
+    const removed: string[] = [];
+    for (const [key, rec] of this.map) {
+      if (rec.adapterId === adapterId) {
+        this.map.delete(key);
+        removed.push(key);
+      }
+    }
+    return removed;
+  }
+
+  /**
+   * 丢弃过期快照：同一会话收到更小的 `seq` 时保留旧记录。
+   *
+   * mtime 变化不保证内容更新（编辑器回写、轮询读到旧副本都会出现），
+   * 所以 `seq` 只要给了就必须参与比较。
+   */
+  isStale(rec: SessionRecord): boolean {
+    const prev = this.map.get(rec.key);
+    if (!prev || rec.seq === undefined || prev.seq === undefined) return false;
+    return rec.seq < prev.seq;
+  }
+
   /** 清空全部会话（关闭 Agent 接入时用）。 */
   clear(): void {
     this.map.clear();

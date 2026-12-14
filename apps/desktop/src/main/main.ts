@@ -518,19 +518,25 @@ function boot(): void {
           void panel?.pushStatus();
         },
       });
-      perception.start();
-
       // 屏幕增删、缩放变化：立刻重算，跳过节流。
-      screen.on("display-added", () => perception?.refreshDisplays());
-      screen.on("display-removed", () => {
+      const onAdded = (): void => void perception?.refreshDisplays();
+      const onRemoved = (): void => {
         const saved = settings.all().position;
         if (saved) pet?.moveTo(saved);
         perception?.refreshDisplays();
-      });
-      screen.on("display-metrics-changed", () => {
+      };
+      const onMetrics = (): void => {
         const saved = settings.all().position;
         if (saved) pet?.moveTo(saved);
         perception?.refreshDisplays();
+      };
+      screen.on("display-added", onAdded);
+      screen.on("display-removed", onRemoved);
+      screen.on("display-metrics-changed", onMetrics);
+      perception.start(() => {
+        screen.removeListener("display-added", onAdded);
+        screen.removeListener("display-removed", onRemoved);
+        screen.removeListener("display-metrics-changed", onMetrics);
       });
     }
 
@@ -620,6 +626,7 @@ function boot(): void {
     app.on("will-quit", stopWatch);
     app.on("will-quit", () => tray?.destroy());
     app.on("will-quit", () => void agents.stop());
+    app.on("will-quit", () => perception?.stop());
 
     host.start();
     // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。

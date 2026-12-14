@@ -1221,7 +1221,7 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
   };
 }
 
-// ── 插件 ────────────────────────────────────────────────
+// ── Agent 接入 ──────────────────────────────────────────
 
 export function createPluginsView(ctx: ViewContext): ViewInstance {
   const el = makeView("plugins");
@@ -1309,7 +1309,9 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         const badges = h("span", {}, badge(s.state, tone));
         if (s.key === agents.focusKey) badges.append(badge("上屏", "accent"));
         badges.append(badge(s.confidence, "muted"));
-        const sub = [s.cwd, s.evidence].filter(Boolean).join(" · ") || s.adapterId;
+        // 只显示目录名：完整路径属于本机信息，没必要出现在面板上。
+        const project = s.cwd ? s.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
+        const sub = [project, s.evidence].filter(Boolean).join(" · ") || s.adapterId;
         box.append(settingRow({ title: s.label || s.key, sub, control: badges }));
       }
       body.append(box);

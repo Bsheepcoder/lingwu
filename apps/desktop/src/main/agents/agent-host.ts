@@ -89,6 +89,7 @@ export class AgentHost {
 
   /** 启停与当前设置对齐：新启用的探测并启动，关闭的停止。 */
   async applySettings(): Promise<void> {
+    const disabledAdapters: string[] = [];
     for (const rt of this.runtimes.values()) {
       const enabled = this.isEnabled(rt.adapter.id);
       if (enabled && !rt.running) {
@@ -113,13 +114,22 @@ export class AgentHost {
         }
         rt.running = false;
       }
+      // 停用的适配器不该留着旧会话继续参与焦点仲裁与上屏。
+      if (!enabled) disabledAdapters.push(rt.adapter.id);
     }
-    // 总闸关闭：清会话与焦点、交还心跳衰减，避免残留旧会话/焦点。
+    // 总闸关闭时要清全部；否则只清被停用的那几个。
     if (!this.opts.settings().enabled) {
       this.store.clear();
-      this.focusKey = undefined;
+    } else {
+      for (const id of disabledAdapters) this.store.removeByAdapter(id);
+    }
+
+    this.emitSessions();
+    // 重算焦点：可能换人、也可能一个都不剩（那就要交还心跳衰减）。
+    this.emitFocus(this.store.focus(this.now() - this.activeWindowMs), false);
+
+    if (!this.opts.settings().enabled) {
       this.opts.sink.setAgentActive(false);
-      this.emitSessions();
     }
     this.opts.onChange?.();
   }
@@ -146,6 +156,7 @@ export class AgentHost {
       rt.running = false;
     }
     this.focusKey = undefined;
+    this.opts.sink.setAgentActive(false);
   }
 
   /** 收一条事件：校验 → 更新会话 → 重算焦点。 */
@@ -165,6 +176,8 @@ export class AgentHost {
       ...(evt.seq !== undefined ? { seq: evt.seq } : {}),
       ...(evt.evidence?.raw ? { evidence: evt.evidence.raw } : {}),
     };
+    // 旧快照不覆盖新状态，也不刷新 updatedAt——否则一个陈旧副本就能续命 90 秒。
+    if (this.store.isStale(rec)) return;
     this.store.upsert(rec);
 
     // 同步给感知层（单一真相：会话表）；再刷新焦点与心跳。
@@ -207,6 +220,8 @@ export class AgentHost {
     if (!rec) {
       if (this.focusKey !== undefined) {
         this.focusKey = undefined;
+        // 没有活跃会话：交还心跳衰减，避免"没 Agent 却在衰减"。
+        this.opts.sink.setAgentActive(false);
         this.opts.onChange?.();
       }
       return;

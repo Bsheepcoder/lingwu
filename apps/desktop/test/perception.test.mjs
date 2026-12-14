@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PerceptionService } from "../dist/main/perception/index.js";
+import { PerceptionService, isStale } from "../dist/main/perception/index.js";
 
 const MAIN = {
   id: 1,
@@ -137,6 +137,17 @@ test("setAgents 只更新 agents，不动 pet/displays", () => {
   assert.equal(seen.length, 2);
   assert.equal(after.agents.length, 1);
   assert.deepEqual(after.pet.bounds, before.pet.bounds);
+});
+
+test("stale：快照超时后读取才置真，刚采的仍是 false", () => {
+  const { svc, advance } = makeService();
+  const fresh = svc.refreshDisplays();
+  assert.equal(fresh.stale, false);
+  assert.equal(isStale(fresh, 1_000), false);
+
+  advance(3_000);
+  assert.equal(svc.snapshot().stale, true, "3 秒未更新应按旧数据处理");
+  assert.equal(isStale(fresh, 4_000), true);
 });
 
 test("主屏以 getPrimaryDisplay 为准，而非数组第一个", () => {
