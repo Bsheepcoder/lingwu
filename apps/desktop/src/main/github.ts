@@ -132,6 +132,7 @@ export class GitHubClient {
     owner: string,
     repo: string,
     branch: string,
+    bootstrap?: { path: string; bytes: Uint8Array },
   ): Promise<{ defaultBranch: string; branchCreated: boolean }> {
     const repoRes = await this.request(`${API}/repos/${owner}/${repo}`);
     if (repoRes.status === 401) throw new GitHubError("Token 无效或已过期（401）", 401);
@@ -153,7 +154,7 @@ export class GitHubClient {
 
     const targetBranch = branch || defaultBranch;
     const branchCreated = targetBranch
-      ? await this.ensureBranch(owner, repo, targetBranch, defaultBranch)
+      ? await this.ensureBranch(owner, repo, targetBranch, defaultBranch, bootstrap)
       : false;
     return { defaultBranch, branchCreated };
   }
@@ -161,14 +162,15 @@ export class GitHubClient {
   /**
    * 确保分支存在；没有就从默认分支的 HEAD 建一条。返回是否新建。
    *
-   * 空仓库没有任何提交可作起点，先造一个空提交（Git Data API），
-   * 不往用户仓库塞占位文件。
+   * 空仓库没有提交可作起点，Git Data API 会直接 409；只能先用 Contents API 写入
+   * 一个文件（调用方给首个同步文件）完成初始化，再按需补建目标分支。
    */
   async ensureBranch(
     owner: string,
     repo: string,
     branch: string,
     defaultBranch = "",
+    bootstrap?: { path: string; bytes: Uint8Array },
   ): Promise<boolean> {
     if (!branch) return false;
     const existing = await this.request(
@@ -179,17 +181,48 @@ export class GitHubClient {
       throw new GitHubError(`读取分支失败 GitHub ${existing.status}`, existing.status);
     }
 
-    const base =
-      (defaultBranch ? await this.headOf(owner, repo, defaultBranch) : undefined) ??
-      (await this.emptyCommit(owner, repo));
+    const base = defaultBranch ? await this.headOf(owner, repo, defaultBranch) : undefined;
+    if (base) return this.createRef(owner, repo, branch, base);
+
+    if (!bootstrap) {
+      throw new GitHubError("仓库还是空的，需要先写入一个文件才能建分支", 409);
+    }
+    const initBranch = defaultBranch || (await this.defaultBranchOf(owner, repo)) || branch;
+    await this.putFile(
+      owner,
+      repo,
+      bootstrap.path,
+      bootstrap.bytes,
+      "lingwu: init sync",
+      initBranch,
+    );
+    const head =
+      (await this.headOf(owner, repo, initBranch)) ??
+      (await this.headOf(owner, repo, await this.defaultBranchOf(owner, repo)));
+    if (!head) {
+      throw new GitHubError(`初始化仓库后仍找不到提交，无法创建分支「${branch}」`, 409);
+    }
+    if (initBranch !== branch || !(await this.headOf(owner, repo, branch))) {
+      // 空仓库的首个提交可能落在默认分支上，目标分支需要从这里补建。
+      await this.createRef(owner, repo, branch, head);
+    }
+    return true;
+  }
+
+  /** 建一条 ref；并发下别人已建好同名分支时返回 false，不报错。 */
+  private async createRef(
+    owner: string,
+    repo: string,
+    branch: string,
+    sha: string,
+  ): Promise<boolean> {
     const res = await this.request(`${API}/repos/${owner}/${repo}/git/refs`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: base }),
+      body: JSON.stringify({ ref: `refs/heads/${branch}`, sha }),
     });
     if (res.ok) return true;
     if (res.status === 422) {
-      // 另一台设备刚好建好了同名分支：当作已经存在。
       const again = await this.request(
         `${API}/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}`,
       );
@@ -202,6 +235,14 @@ export class GitHubClient {
     );
   }
 
+  /** 仓库的默认分支名；拿不到返回空串。 */
+  private async defaultBranchOf(owner: string, repo: string): Promise<string> {
+    const res = await this.request(`${API}/repos/${owner}/${repo}`);
+    if (!res.ok) return "";
+    const json = (await res.json()) as { default_branch?: unknown };
+    return String(json.default_branch ?? "");
+  }
+
   /** 分支 HEAD 的提交 sha；分支或仓库还没有提交时返回 undefined。 */
   private async headOf(owner: string, repo: string, branch: string): Promise<string | undefined> {
     const res = await this.request(
@@ -212,36 +253,6 @@ export class GitHubClient {
     const json = (await res.json()) as { object?: { sha?: unknown } };
     const sha = String(json.object?.sha ?? "");
     return sha || undefined;
-  }
-
-  /** 空仓库的起点：一个没有任何文件的提交。 */
-  private async emptyCommit(owner: string, repo: string): Promise<string> {
-    const treeRes = await this.request(`${API}/repos/${owner}/${repo}/git/trees`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tree: [] }),
-    });
-    if (!treeRes.ok) {
-      throw new GitHubError(
-        `初始化仓库失败 GitHub ${treeRes.status}，请确认仓库存在且 Token 有写入权限`,
-        treeRes.status,
-      );
-    }
-    const tree = String(((await treeRes.json()) as { sha?: unknown }).sha ?? "");
-    const commitRes = await this.request(`${API}/repos/${owner}/${repo}/git/commits`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: "lingwu: init sync branch", tree, parents: [] }),
-    });
-    if (!commitRes.ok) {
-      throw new GitHubError(
-        `初始化仓库失败 GitHub ${commitRes.status}，请确认仓库存在且 Token 有写入权限`,
-        commitRes.status,
-      );
-    }
-    const sha = String(((await commitRes.json()) as { sha?: unknown }).sha ?? "");
-    if (!sha) throw new GitHubError("初始化空仓库失败：GitHub 没有返回提交", 0);
-    return sha;
   }
 
   async putFile(

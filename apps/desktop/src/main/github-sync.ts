@@ -37,6 +37,11 @@ import type { ImportedCharacter } from "./character-store";
 
 const SETTINGS_FILE = "sync/settings.json";
 const INDEX_FILE = "sync/index.json";
+/** 空仓库的初始化文件：先写一份空索引，仓库才有首个提交。 */
+const EMPTY_INDEX = new TextEncoder().encode(
+  JSON.stringify({ schema: 1 as const, characters: {} }, null, 2),
+);
+const BOOTSTRAP = { path: INDEX_FILE, bytes: EMPTY_INDEX };
 
 interface SyncStateFile {
   lastSynced?: LocalSnapshot;
@@ -265,7 +270,7 @@ export class GitHubSyncService {
     const client = new GitHubClient(token, this.opts.fetchImpl);
     try {
       const user = await client.getUser();
-      const info = await client.checkRepo(ref.owner, ref.repo, requestedBranch);
+      const info = await client.checkRepo(ref.owner, ref.repo, requestedBranch, BOOTSTRAP);
       const branch = requestedBranch || info.defaultBranch || "main";
       if (typed) await this.tokens.set(typed);
       this.client = client;
@@ -362,7 +367,13 @@ export class GitHubSyncService {
       this.emit();
 
       // 分支可能在连接之后被删掉，或配置是别的设备同步过来的：写入前先确保它存在。
-      const branchCreated = await client.ensureBranch(config.owner, config.repo, config.branch);
+      const branchCreated = await client.ensureBranch(
+        config.owner,
+        config.repo,
+        config.branch,
+        "",
+        BOOTSTRAP,
+      );
 
       const deferred = selection.settings ? await this.syncSettings(client, config) : undefined;
       const packs = selection.characters

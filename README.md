@@ -29,7 +29,7 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 192 项：core 38 + 桌面 154（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/dsh 插件）
+npm test             # 194 项：core 38 + 桌面 156（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/dsh 插件）
 npm run typecheck
 ```
 
@@ -252,7 +252,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 热更新：发现 / 应用 / 版本比较 / 路径穿越 / zip 炸弹 / 角色随包 / 阶段与补查 / 产物自检 | 过 | 29 项单测（`test/update.test.mjs` + `test/update-artifact.test.mjs`） |
 | 角色包 v2：id/version、同 id 原子更新、回退、重名/大小写折叠、非媒体跳过、导出 | 过 | 9 项单测（`test/character-store-v2.test.mjs`） |
 | 角色远程更新：semver、清单校验、sha256、按角色通道、checkOne | 过 | 9 项单测（`test/remote-update.test.mjs`） |
-| GitHub 同步：字段级合并 / Device Flow / Contents API / 降级保护 / 写权限 / 分支自动创建 | 过 | 27 项单测（`test/sync-merge.test.mjs` + `test/github.test.mjs` + `test/github-sync.test.mjs`） |
+| GitHub 同步：字段级合并 / Device Flow / Contents API / 降级保护 / 写权限 / 分支自动创建 | 过 | 29 项单测（`test/sync-merge.test.mjs` + `test/github.test.mjs` + `test/github-sync.test.mjs`） |
 | 热更新：好包真机热更（窗口不退出、位置比例不丢） | 过 | `smoke:update` 第 1 趟：`phase: applied`，生效版本 0.1.1 |
 | 热更新：坏渲染层自动回滚 | 过 | `smoke:update` 第 2 趟：故意抛错的 `debug.js` → 回滚，版本回到 0.1.0 |
 | 打包态动了主进程只报"换安装包" | 过 | 单测 + 代码路径：`packaged` 时不写任何文件 |
