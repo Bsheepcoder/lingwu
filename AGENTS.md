@@ -4,7 +4,7 @@
 
 ## 验证（没有 linter/formatter）
 
-- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 138 项）。
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 173 项）。
 - 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
 - 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
 
@@ -66,6 +66,8 @@
 - `packages/core/`：纯 TS、**零运行时依赖**，状态机/映射/场景。时钟由调用方注入，故可脱离 Electron 单测。
 - `apps/desktop/src/main/`：窗口、媒体协议 `pet-media://`、状态宿主 `state-host.ts`（唯一写入点）、热更新 `update.ts`。
 - 状态权属在主进程；渲染层只画收到的指令，不持有"当前状态"。
+- Agent 接入在 `src/main/agents/`：`AgentHost`（会话仲裁/心跳）→ `StateHost.apply`。适配器只做"该 Agent → 统一 AgentEvent"，新增 Agent 只加 `adapters/<x>.ts` 并在 `agents/index.ts` 注册，别改渲染层或 AgentHost。DeepSeek Harness 适配器只读观察 `~/.dsh/storages/session_projcache/sessions/*.json`，不顺带写 Harness 文件。
+- 位置感知在 `src/main/perception/`（纯派生在 `packages/core/src/perception.ts`）；感知只读、不改状态机，会话事实由 `AgentHost.onSessions` 投影（单一真相），别在别处另建一套 Agent 状态。
 - 动作组是**数据不是类型**：新增素材改 `states.json`/`character.json`，不改代码。
 - 平台相关的窗口/透明/穿透/拖动逻辑集中在 `src/main/pet-window.ts`，别把新的 `process.platform` 分支散到别的模块。
 - 禁用 `setIgnoreMouseEvents(true, { forward: true })`；切动作必须用双 `<video>` 交叉淡化（单 video 换 `src` 会黑一帧）。
