@@ -1700,7 +1700,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   updateRow.querySelector(".setting-copy")!.append(updateDir);
   const updateCard = card("settings-group", updateRow);
 
-  // ── 应用本体自动更新（electron-updater）：Windows 完整安装；mac 未签名只打开发布页 ──
+  // ── 自动检查更新：版本号与「检查更新」按钮已移到标题栏，这里只留开关 ──
   const appAutoToggle = toggle({
     id: "s-app-auto-update",
     label: "自动检查应用更新",
@@ -1708,45 +1708,9 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       void ctx.bridge.setAppAutoUpdate(on).catch(() => ctx.toast("切换失败", "error"));
     },
   });
-  const appUpdateNote = h("p", {
-    id: "s-app-update-note",
-    class: "setting-sub",
-    text: "启动后自动检查 GitHub Releases",
-  });
-  const appUpdateDot = h("span", { id: "s-app-update-dot", class: "update-dot", hidden: true });
-  const appUpdateLabel = h("span", { id: "s-app-update-label", text: "检查更新" });
-  const appUpdateAction = button({
-    id: "s-app-update-action",
-    label: "",
-    variant: "field",
-    extra: h("span", { class: "update-action-inner" }),
-    onClick: () => {
-      const app = last?.appUpdate;
-      if (!app || appUpdateAction.disabled) return;
-      if (app.phase === "available" && !app.canInstall) {
-        ctx.bridge.openAppRelease();
-        return;
-      }
-      if (app.phase === "available") {
-        void ctx.bridge.downloadAppUpdate().catch(() => ctx.toast("下载失败", "error"));
-        return;
-      }
-      if (app.phase === "ready") {
-        void ctx.bridge.installAppUpdate().catch(() => ctx.toast("安装失败", "error"));
-        return;
-      }
-      if (app.phase === "checking" || app.phase === "downloading" || app.phase === "installing") return;
-      void ctx.bridge.checkAppUpdate().catch(() => ctx.toast("检查更新失败", "error"));
-    },
-  });
-  appUpdateAction.querySelector(".update-action-inner")!.append(appUpdateDot, appUpdateLabel);
-  const appUpdateRow = settingRow({ title: "应用更新", control: appUpdateAction });
-  appUpdateRow.querySelector(".setting-copy")!.append(appUpdateNote);
-  const appUpdateCard = card(
+  const appAutoCard = card(
     "settings-group",
-    appUpdateRow,
-    divider(),
-    settingRow({ title: "自动检查", sub: "启动后与每 6 小时检查一次", control: appAutoToggle.el }),
+    settingRow({ title: "自动检查更新", sub: "启动后与每 6 小时检查一次", control: appAutoToggle.el }),
   );
 
   // 回退：只有真的有上一版时才出现。它必须重启，文案要说清楚。
@@ -1766,7 +1730,6 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   rollbackRow.hidden = true;
   updateCard.append(divider(), rollbackRow);
 
-  const version = h("span", { id: "version", class: "version", text: "内测版" });
   const quit = button({ id: "s-quit", label: "退出", variant: "link", onClick: () => ctx.bridge.quit() });
   const footer = h(
     "footer",
@@ -1774,11 +1737,6 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     h("span", { class: "setting-sub", text: "灵坞 · 桌面宠物" }),
     quit,
   );
-  const aboutCard = card(
-    "settings-group",
-    settingRow({ title: "版本", sub: "更新后会显示实际生效的版本", control: version }),
-  );
-
   const settingsBody = h("div", { class: "view-scroll settings-body" });
   const tabSpecs = [
     { key: "appearance", label: "外观", icon: "monitor" },
@@ -1816,8 +1774,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   };
   panels.appearance.append(appearance);
   panels.sync.append(syncCard);
-  panels.update.append(appUpdateCard, updateCard);
-  panels.about.append(aboutCard, footer);
+  panels.update.append(appAutoCard, updateCard);
+  panels.about.append(footer);
 
   const tabButtons = new Map<SettingsTab, HTMLButtonElement>();
   const tabDots = new Map<SettingsTab, HTMLSpanElement>();
@@ -1987,58 +1945,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
         syncTabDot.classList.toggle("danger", Boolean(syncState.error));
       }
 
-      const effective = status.effectiveVersion ?? status.appVersion;
-      version.textContent = effective ? `v${effective} · 内测` : "内测版";
-
       const app = status.appUpdate;
-      if (app) {
-        appAutoToggle.set(app.enabled);
-        appUpdateDot.hidden = app.phase !== "available";
-        let labelText = "检查更新";
-        let note = `当前 v${app.currentVersion}`;
-        let disabled = false;
-        switch (app.phase) {
-          case "checking":
-            labelText = "检查中";
-            disabled = true;
-            note = "正在检查更新…";
-            break;
-          case "available":
-            labelText = app.canInstall ? "下载更新" : "打开发布页";
-            note = `发现新版本 v${app.latestVersion ?? "?"}${
-              app.canInstall ? "" : "（当前平台需手动下载安装）"
-            }`;
-            break;
-          case "downloading":
-            labelText = "下载中";
-            disabled = true;
-            note = `正在下载 ${app.progress ?? 0}%`;
-            break;
-          case "ready":
-            labelText = app.canInstall ? "重启安装" : "打开发布页";
-            note = "更新已下载，重启后生效";
-            break;
-          case "installing":
-            labelText = "安装中";
-            disabled = true;
-            note = "正在重启安装…";
-            break;
-          case "not-available":
-            labelText = "检查更新";
-            note = "已是最新版本";
-            break;
-          case "error":
-            labelText = "重试";
-            note = `更新失败：${app.error ?? "未知错误"}`;
-            break;
-          default:
-            break;
-        }
-        appUpdateLabel.textContent = labelText;
-        appUpdateNote.textContent = note;
-        appUpdateAction.dataset.phase = app.phase;
-        appUpdateAction.disabled = disabled;
-      }
+      if (app) appAutoToggle.set(app.enabled);
     },
   };
 }
