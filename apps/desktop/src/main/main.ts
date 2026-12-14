@@ -53,6 +53,9 @@ import { createAgentHost } from "./agents";
 import { OpenVettaAdapter } from "./agents/adapters/open-vetta";
 import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
+import { autoUpdater } from "electron-updater";
+import { AppUpdateService, type UpdaterLike } from "./app-update";
+import { downloadDirectUpdate } from "./app-update-direct";
 import {
   assertHttps,
   CharacterUpdateService,
@@ -308,6 +311,42 @@ function boot(): void {
   });
   const dshPlugin = new DshPluginService({ fetchImpl: netFetch });
 
+  // 应用本体自动更新：GitHub Releases（Bsheepcoder/lingwu）。
+  // Windows 走 electron-updater 自动下载并重启安装；macOS 未签名（Squirrel 不能安装），
+  // 改为从 Release 直接下载当前架构的 dmg 到“下载”，下载完点标题栏即可打开安装包。
+  const appUpdate = new AppUpdateService({
+    updater: autoUpdater as unknown as UpdaterLike,
+    currentVersion: APP_VERSION,
+    releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+    canRun: app.isPackaged,
+    canInstall: process.platform !== "darwin",
+    autoCheckEnabled: () => settings.all().appAutoUpdate !== false,
+    onChange: () => void panel?.pushStatus(),
+    notify: (title, body) => {
+      if (Notification.isSupported()) new Notification({ title, body }).show();
+      panel?.toast(`${title}：${body}`);
+    },
+    onBeforeInstall: () => settings.flush(),
+    directDownloader: (version, onProgress) =>
+      downloadDirectUpdate({
+        repo: "Bsheepcoder/lingwu",
+        version,
+        platform: process.platform,
+        arch: process.arch,
+        dir: app.getPath("downloads"),
+        fetchImpl: net.fetch as unknown as typeof fetch,
+        onProgress,
+      }),
+    openDownloaded: async (file) => {
+      const err = await shell.openPath(file);
+      if (err) throw new Error(err);
+    },
+    onDirectDownloaded: (file) => {
+      const name = path.basename(file);
+      panel?.toast(`已下载 ${name}，点击「打开安装包」继续`, "ok");
+    },
+  });
+
   const sync = new GitHubSyncService({
     clientId: process.env.HOMEPORT_GITHUB_CLIENT_ID ?? "",
     fetchImpl: netFetch,
@@ -424,6 +463,7 @@ function boot(): void {
       agentPlugin: await dshPlugin.status(),
       agentBridge: dshBridge.snapshot(),
       agentPairing: openVetta.pairing(),
+      appUpdate: appUpdate.status(),
     };
   };
 
@@ -608,6 +648,7 @@ function boot(): void {
         agentPlugin: await dshPlugin.status(),
         agentBridge: dshBridge.snapshot(),
         agentPairing: openVetta.pairing(),
+        appUpdate: appUpdate.status(),
       }),
     });
 
@@ -660,11 +701,14 @@ function boot(): void {
     app.on("will-quit", () => dshBridge.stop());
     app.on("will-quit", () => void agents.stop());
     app.on("will-quit", () => perception?.stop());
+    app.on("will-quit", () => appUpdate.stop());
 
     host.start();
     // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。
     void agents.start();
     dshBridge.start();
+    // 只在打包态且开启自动检查时才会真正排期（dev 态空转无害）。
+    appUpdate.start();
 
     await sync.init();
     const startupSync = settings.all().sync;
@@ -1132,6 +1176,38 @@ function boot(): void {
     } catch (e) {
       return { ok: false, message: `打开 DeepSeek Harness 失败：${e instanceof Error ? e.message : String(e)}` };
     }
+  });
+
+  // ── IPC：应用本体自动更新 ───────────────────────────────
+  ipcMain.handle("app-update:check", async () => {
+    const s = await appUpdate.check();
+    await panel?.pushStatus();
+    return s;
+  });
+
+  ipcMain.handle("app-update:download", async () => {
+    const s = await appUpdate.download();
+    await panel?.pushStatus();
+    return s;
+  });
+
+  ipcMain.handle("app-update:install", async () => {
+    const ok = await appUpdate.install();
+    await panel?.pushStatus();
+    return ok;
+  });
+
+  ipcMain.on("app-update:open-release", () => {
+    void shell.openExternal(appUpdate.status().releaseUrl);
+  });
+
+  ipcMain.handle("settings:app-auto-update", async (_e, on: unknown) => {
+    if (typeof on === "boolean") {
+      settings.setAppAutoUpdate(on);
+      appUpdate.syncSchedule();
+    }
+    await panel?.pushStatus();
+    return status();
   });
 
   ipcMain.handle("update:check", async () => {

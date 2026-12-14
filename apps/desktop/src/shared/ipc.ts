@@ -251,6 +251,36 @@ export interface PanelSettings {
   agents?: AgentSettings;
   /** 无 Agent 时自动轮换基础场景动作。默认开。 */
   autoPlay?: boolean;
+  /** 启动后自动检查应用本体更新（electron-updater）。 */
+  appAutoUpdate?: boolean;
+}
+
+/** 应用自动更新阶段。 */
+export type AppUpdatePhase =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "installing"
+  | "not-available"
+  | "error";
+
+/** 应用本体自动更新状态。 */
+export interface AppUpdateStatus {
+  enabled: boolean;
+  currentVersion: string;
+  phase: AppUpdatePhase;
+  latestVersion?: string;
+  /** 0–100；下载/就绪时有效。 */
+  progress?: number;
+  error?: string;
+  /** 当前平台是否允许自动安装（macOS 未签名时为 false，改为直接下载安装包）。 */
+  canInstall: boolean;
+  /** 发布页地址。 */
+  releaseUrl: string;
+  /** 直接下载完成后的本地安装包路径（macOS 用）。 */
+  downloadedPath?: string;
 }
 
 /** Agent 接入的总配置。默认开启，探测不到适配器时静默降级。 */
@@ -567,6 +597,8 @@ export interface DebugStatus extends HostStatus {
   agentBridge?: AgentBridgeStatus;
   /** open-vetta 桥接配对信息。 */
   agentPairing?: AgentPairing;
+  /** 应用本体自动更新状态。 */
+  appUpdate?: AppUpdateStatus;
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
@@ -660,6 +692,16 @@ export interface DebugBridge {
   cancelAgentSession(sessionId: string): Promise<AgentCommandResult>;
   /** 唤起 DeepSeek Harness 窗口。 */
   openDsh(): Promise<AgentCommandResult>;
+  /** 检查应用本体更新。 */
+  checkAppUpdate(): Promise<AppUpdateStatus>;
+  /** 下载已发现的应用更新（macOS 直接下载安装包到“下载”）。 */
+  downloadAppUpdate(): Promise<AppUpdateStatus>;
+  /** 安装已下载的更新；macOS 未签名时打开已下载的安装包。返回是否已触发。 */
+  installAppUpdate(): Promise<boolean>;
+  /** 打开最新 Release 下载页。 */
+  openAppRelease(): void;
+  /** 开关启动自动检查应用更新。 */
+  setAppAutoUpdate(on: boolean): Promise<DebugStatus>;
   minimizePanel(): void;
   closePanel(): void;
   quit(): void;

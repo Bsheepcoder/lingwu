@@ -1946,6 +1946,19 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   updateRow.querySelector(".setting-copy")!.append(updateDir);
   const updateCard = card("settings-group", updateRow);
 
+  // ── 自动检查更新：版本号与「检查更新」按钮已移到标题栏，这里只留开关 ──
+  const appAutoToggle = toggle({
+    id: "s-app-auto-update",
+    label: "自动检查应用更新",
+    onChange: (on) => {
+      void ctx.bridge.setAppAutoUpdate(on).catch(() => ctx.toast("切换失败", "error"));
+    },
+  });
+  const appAutoCard = card(
+    "settings-group",
+    settingRow({ title: "自动检查更新", sub: "启动后与每 6 小时检查一次", control: appAutoToggle.el }),
+  );
+
   // 回退：只有真的有上一版时才出现。它必须重启，文案要说清楚。
   const rollbackRow = linkRow({
     id: "s-rollback",
@@ -2013,7 +2026,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   };
   panels.appearance.append(appearance);
   panels.sync.append(syncCard);
-  panels.update.append(updateCard);
+  panels.update.append(appAutoCard, updateCard);
   panels.about.append(aboutCard, footer);
 
   const tabButtons = new Map<SettingsTab, HTMLButtonElement>();
@@ -2184,6 +2197,9 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
         syncTabDot.hidden = !attention;
         syncTabDot.classList.toggle("danger", Boolean(syncState.error));
       }
+
+      const app = status.appUpdate;
+      if (app) appAutoToggle.set(app.enabled);
 
       const effective = status.effectiveVersion ?? status.appVersion;
       version.textContent = effective ? `v${effective} · 内测` : "内测版";

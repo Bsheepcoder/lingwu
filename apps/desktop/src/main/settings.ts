@@ -115,6 +115,7 @@ const DEFAULTS: PanelSettings = {
   updateBehavior: "download",
   autoPlay: true,
   agents: { enabled: true, adapters: {} },
+  appAutoUpdate: true,
 };
 
 export class SettingsStore {
@@ -144,6 +145,8 @@ export class SettingsStore {
         autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
         sync: normalizeSyncConfig(raw.sync),
         agents: normalizeAgents(raw.agents),
+        appAutoUpdate:
+          typeof raw.appAutoUpdate === "boolean" ? raw.appAutoUpdate : DEFAULTS.appAutoUpdate,
         deviceId,
       };
       // 首次生成设备 id 要落盘：多端同步靠它区分设备
@@ -223,6 +226,13 @@ export class SettingsStore {
   }): PanelSettings {
     if (typeof patch.updateCheck === "boolean") this.data.updateCheck = patch.updateCheck;
     if (isUpdateBehavior(patch.updateBehavior)) this.data.updateBehavior = patch.updateBehavior;
+    this.schedule();
+    return this.all();
+  }
+
+  /** 启动后自动检查应用本体更新。 */
+  setAppAutoUpdate(on: boolean): PanelSettings {
+    this.data.appAutoUpdate = on;
     this.schedule();
     return this.all();
   }

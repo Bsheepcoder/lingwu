@@ -8,6 +8,7 @@
 
 import type {
   ActionView,
+  AppUpdateStatus,
   CharacterView,
   CharacterSummary,
   DebugBridge,
@@ -212,6 +213,13 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
     characterUpdates: { enabled: true, behavior: "download", lastCheckAt: undefined, entries: [] },
     sync: { configured: false, connected: false, syncing: false },
     perception: PERCEPTION,
+    appUpdate: {
+      enabled: true,
+      currentVersion: "0.1.1",
+      phase: "idle",
+      canInstall: true,
+      releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+    },
     agents: {
       enabled: true,
       focusKey: "deepseek-harness:s1",
@@ -481,6 +489,50 @@ export function createPreviewBridge(): PreviewBridge {
     async openDsh() {
       toast("预览模式：不会打开 DeepSeek Harness");
       return { ok: false, message: "预览模式：不会打开 DeepSeek Harness" };
+    },
+    async checkAppUpdate(): Promise<AppUpdateStatus> {
+      const base: AppUpdateStatus = status.appUpdate ?? {
+        enabled: true,
+        currentVersion: "0.1.1",
+        phase: "idle",
+        canInstall: true,
+        releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+      };
+      const next: AppUpdateStatus = { ...base, phase: "not-available", error: undefined };
+      status = { ...status, appUpdate: next };
+      emit();
+      return next;
+    },
+    async downloadAppUpdate(): Promise<AppUpdateStatus> {
+      const base: AppUpdateStatus = status.appUpdate ?? {
+        enabled: true,
+        currentVersion: "0.1.1",
+        phase: "idle",
+        canInstall: true,
+        releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+      };
+      const next: AppUpdateStatus = { ...base, phase: "ready", progress: 100 };
+      status = { ...status, appUpdate: next };
+      emit();
+      return next;
+    },
+    async installAppUpdate(): Promise<boolean> {
+      toast("预览模式：不会真的重启安装");
+      return false;
+    },
+    openAppRelease(): void {
+      toast("预览模式：会打开 GitHub Releases 下载页");
+    },
+    async setAppAutoUpdate(on: boolean): Promise<DebugStatus> {
+      if (status.appUpdate) {
+        status = {
+          ...status,
+          settings: { ...status.settings, appAutoUpdate: on },
+          appUpdate: { ...status.appUpdate, enabled: on },
+        };
+        emit();
+      }
+      return snapshot();
     },
     async setTray(on: boolean): Promise<DebugStatus> {
       status = { ...status, settings: { ...status.settings, tray: on } };

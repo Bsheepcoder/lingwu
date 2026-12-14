@@ -31,6 +31,10 @@ const stageMeta = must("stage-meta");
 const previewChip = must("preview-chip");
 const previewToggle = must<HTMLButtonElement>("preview-toggle");
 const previewToggleLabel = must("preview-toggle-label");
+const titleVersion = must("tb-version");
+const titleUpdate = must<HTMLButtonElement>("tb-update");
+const titleUpdateLabel = must("tb-update-label");
+const titleUpdateDot = must("tb-update-dot");
 const appShellEl = document.querySelector<HTMLElement>(".app-shell");
 if (!appShellEl) throw new Error("缺元素 .app-shell");
 const appShell = appShellEl;
@@ -312,6 +316,7 @@ function render(status: DebugStatus): void {
   // 放在 renderStage 之后：收起时要压住刚被 renderStage 重新播放的视频
   applyPreviewCollapsed(status.settings.previewCollapsed === true);
   renderUpdate(status);
+  renderTitlebar(status);
   // 更新中要让“已用时”每秒跳动，否则秒数停在阶段切换那一刻，看着像卡死
   syncApplyingTicker(status.update.phase === "applying");
 
@@ -322,6 +327,67 @@ function render(status: DebugStatus): void {
   if (shown !== key) show(key);
   target.update(status);
   (window as unknown as { __PANEL_BOOTED__: boolean }).__PANEL_BOOTED__ = true;
+}
+
+/**
+ * 标题栏里的版本号与更新按钮。
+ *
+ * 这两样以前散在设置的「关于」「更新」里；放到标题栏后任何页面都能看到当前版本
+ * 与是否有新版本，点按钮即可检查 / 下载 / 重启安装。
+ */
+function renderTitlebar(status: DebugStatus): void {
+  const version = status.effectiveVersion ?? status.appVersion;
+  titleVersion.textContent = version ? `v${version}` : "";
+  titleVersion.hidden = !version;
+
+  const app = status.appUpdate;
+  if (!app) {
+    titleUpdate.hidden = true;
+    return;
+  }
+  titleUpdate.hidden = false;
+  titleUpdateDot.hidden = app.phase !== "available";
+
+  let label = "检查更新";
+  let hint = "检查应用更新";
+  let disabled = false;
+  switch (app.phase) {
+    case "checking":
+      label = "检查中";
+      hint = "正在检查更新…";
+      disabled = true;
+      break;
+    case "available":
+      label = `更新 v${app.latestVersion ?? ""}`.trim();
+      hint = app.canInstall ? "发现新版本，点击下载" : "发现新版本，点击直接下载安装包";
+      break;
+    case "downloading":
+      label = `下载中 ${app.progress ?? 0}%`;
+      hint = "正在下载更新";
+      disabled = true;
+      break;
+    case "ready":
+      label = app.canInstall ? "重启安装" : "打开安装包";
+      hint = app.canInstall ? "更新已下载，点击重启安装" : "更新已下载到“下载”，点击打开安装包";
+      break;
+    case "installing":
+      label = "安装中";
+      hint = "正在重启安装…";
+      disabled = true;
+      break;
+    case "not-available":
+      label = "已是最新";
+      hint = "已是最新版本，点击重新检查";
+      break;
+    case "error":
+      label = "重试";
+      hint = `更新失败：${app.error ?? "未知错误"}`;
+      break;
+  }
+  titleUpdateLabel.textContent = label;
+  titleUpdate.title = hint;
+  titleUpdate.dataset.phase = app.phase;
+  titleUpdate.disabled = disabled;
 }
 
 /** 收起/展开左侧角色预览；视频只在展开时播放，收起后不白耗解码。 */
@@ -340,6 +406,20 @@ function applyPreviewCollapsed(collapsed: boolean): void {
 }
 
 function wire(): void {
+  titleUpdate.addEventListener("click", () => {
+    const app = latest?.appUpdate;
+    if (!app || titleUpdate.disabled) return;
+    if (app.phase === "available") {
+      void bridge.downloadAppUpdate().catch(() => toast("下载失败", "error"));
+      return;
+    }
+    if (app.phase === "ready") {
+      void bridge.installAppUpdate().catch(() => toast("安装失败", "error"));
+      return;
+    }
+    if (app.phase === "checking" || app.phase === "downloading" || app.phase === "installing") return;
+    void bridge.checkAppUpdate().catch(() => toast("检查更新失败", "error"));
+  });
   must<HTMLButtonElement>("win-minimize").addEventListener("click", () => bridge.minimizePanel());
   must<HTMLButtonElement>("win-close").addEventListener("click", () => bridge.closePanel());
   previewToggle.addEventListener("click", () => {

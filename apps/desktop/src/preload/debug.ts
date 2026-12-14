@@ -8,6 +8,7 @@ import type {
   AgentCommandResult,
   AgentPairing,
   AgentPluginActionResult,
+  AppUpdateStatus,
   ApplyResult,
   CharacterView,
   CharacterUpdateBehavior,
@@ -104,6 +105,12 @@ const bridge: DebugBridge = {
   cancelAgentSession: (sessionId: string) =>
     ipcRenderer.invoke("agents:dsh-cancel", sessionId) as Promise<AgentCommandResult>,
   openDsh: () => ipcRenderer.invoke("agents:open-dsh") as Promise<AgentCommandResult>,
+  checkAppUpdate: () => ipcRenderer.invoke("app-update:check") as Promise<AppUpdateStatus>,
+  downloadAppUpdate: () => ipcRenderer.invoke("app-update:download") as Promise<AppUpdateStatus>,
+  installAppUpdate: () => ipcRenderer.invoke("app-update:install") as Promise<boolean>,
+  openAppRelease: () => ipcRenderer.send("app-update:open-release"),
+  setAppAutoUpdate: (on: boolean) =>
+    ipcRenderer.invoke("settings:app-auto-update", on) as Promise<DebugStatus>,
   minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),
