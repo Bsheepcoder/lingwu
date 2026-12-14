@@ -285,6 +285,8 @@ function boot(): void {
     host,
     settings: () => settings.all(),
     onChange: () => void panel?.pushStatus(),
+    // 会话表是唯一真相：投影给感知层，避免两套 Agent 模型分叉。
+    onSessions: (facts) => perception?.setAgents(facts),
   });
 
   const sync = new GitHubSyncService({
@@ -506,6 +508,7 @@ function boot(): void {
         screens: {
           getDisplayMatching: (rect) => screen.getDisplayMatching(rect),
           getAllDisplays: () => screen.getAllDisplays(),
+          getPrimaryDisplay: () => screen.getPrimaryDisplay(),
         },
         getBounds: () => pet?.getBoundsRect() ?? { x: 0, y: 0, width: 0, height: 0 },
         getBody: () => pet?.getVideoHitbox(),

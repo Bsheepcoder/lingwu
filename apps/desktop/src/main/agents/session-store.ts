@@ -32,6 +32,11 @@ export class SessionStore {
     this.map.delete(key);
   }
 
+  /** 清空全部会话（关闭 Agent 接入时用）。 */
+  clear(): void {
+    this.map.clear();
+  }
+
   get(key: string): SessionRecord | undefined {
     return this.map.get(key);
   }

@@ -138,3 +138,18 @@ test("setAgents 只更新 agents，不动 pet/displays", () => {
   assert.equal(after.agents.length, 1);
   assert.deepEqual(after.pet.bounds, before.pet.bounds);
 });
+
+test("主屏以 getPrimaryDisplay 为准，而非数组第一个", () => {
+  // 数组首位是副屏 LEFT，但系统主屏是 MAIN。
+  const { svc } = makeService({
+    screens: {
+      getDisplayMatching: () => MAIN,
+      getAllDisplays: () => [LEFT, MAIN],
+      getPrimaryDisplay: () => MAIN,
+    },
+  });
+  const snap = svc.refreshDisplays();
+  assert.equal(snap.displays.find((d) => d.id === 1)?.primary, true);
+  assert.equal(snap.displays.find((d) => d.id === 1)?.label, "主屏");
+  assert.equal(snap.displays.find((d) => d.id === 2)?.primary, false);
+});

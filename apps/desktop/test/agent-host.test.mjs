@@ -65,7 +65,12 @@ test("跨会话/跨 Agent 取最高优先级焦点", () => {
 
 test("非法状态事件被忽略（不喂给 sink）", () => {
   const sink = makeSink();
-  const host = new AgentHost({ sink, settings: () => ({ enabled: true, adapters: {} }), now: () => 1, sweepMs: 1e9 });
+  const host = new AgentHost({
+    sink,
+    settings: () => ({ enabled: true, adapters: {} }),
+    now: () => 1,
+    sweepMs: 1e9,
+  });
   host.ingest({ ...evt("dsh", "x", "sleeping", 1) });
   assert.equal(sink.calls.length, 0);
 });
@@ -79,9 +84,51 @@ test("SessionStore：prune 过期、focus 优先级与平手取最新", () => {
   assert.equal(s.focus(25).key, "c");
   // 窗口 [15,∞)：b/c 同为 working，取更新（c）
   assert.equal(s.focus(15).key, "c");
-  // 全窗口：waiting 不存在，working 平手取最新 c
   assert.equal(s.focus(0).key, "c");
   const removed = s.prune(15);
   assert.deepEqual(removed, ["a"]);
   assert.equal(s.get("a"), undefined);
+});
+
+test("会话变化投影为 AgentFacts 给感知层", () => {
+  const facts = [];
+  const host = new AgentHost({
+    sink: { apply() {}, setAgentActive() {} },
+    settings: () => ({ enabled: true, adapters: {} }),
+    now: () => 1000,
+    sweepMs: 1e9,
+    onSessions: (f) => {
+      facts.length = 0;
+      facts.push(...f);
+    },
+  });
+  host.ingest(evt("dsh", "s1", "working", 1000));
+  assert.equal(facts.length, 1);
+  assert.equal(facts[0].id, "dsh");
+  assert.equal(facts[0].state, "working");
+  assert.equal(facts[0].confidence, "observed");
+});
+
+test("关闭总闸清空会话并交还心跳衰减", async () => {
+  const sink = makeSink();
+  const facts = [];
+  let enabled = true;
+  const host = new AgentHost({
+    sink,
+    settings: () => ({ enabled, adapters: {} }),
+    now: () => 1000,
+    sweepMs: 1e9,
+    onSessions: (f) => {
+      facts.length = 0;
+      facts.push(...f);
+    },
+  });
+  host.ingest(evt("dsh", "s1", "working", 1000));
+  assert.equal(facts.length, 1);
+  enabled = false;
+  await host.applySettings();
+  assert.equal(facts.length, 0);
+  assert.equal(host.status().sessions.length, 0);
+  assert.equal(host.status().focusKey, undefined);
+  assert.equal(sink.active, false);
 });

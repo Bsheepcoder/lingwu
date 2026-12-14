@@ -28,6 +28,8 @@ const THROTTLE_MS = 100;
 export interface ScreenLike {
   getDisplayMatching(rect: Rect): DisplayLike;
   getAllDisplays(): DisplayLike[];
+  /** 真正的主屏；不保证在 getAllDisplays 首位，必须单独取。 */
+  getPrimaryDisplay?(): DisplayLike;
 }
 
 export interface DisplayLike {
@@ -188,7 +190,7 @@ export class PerceptionService {
 
   private displays(bounds: Rect): DisplayFacts[] {
     const all = this.safeDisplays(bounds);
-    const primaryId = all[0]?.id;
+    const primaryId = this.primaryId(all);
     return all.map((d, index) => ({
       id: d.id,
       bounds: d.bounds,
@@ -196,8 +198,19 @@ export class PerceptionService {
       scaleFactor: d.scaleFactor,
       rotation: d.rotation,
       primary: d.id === primaryId,
-      label: index === 0 ? "主屏" : `屏幕 ${index + 1}`,
+      label: d.id === primaryId ? "主屏" : `屏幕 ${index + 1}`,
     }));
+  }
+
+  /** 优先问系统要主屏；拿不到时退回"包含窗口的那块"而不是数组第 0 个。 */
+  private primaryId(all: DisplayLike[]): number | undefined {
+    try {
+      const primary = this.opts.screens.getPrimaryDisplay?.();
+      if (primary) return primary.id;
+    } catch {
+      /* 退化到下一策略 */
+    }
+    return all[0]?.id;
   }
 
   private safeDisplays(bounds: Rect): DisplayLike[] {

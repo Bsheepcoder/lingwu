@@ -5,7 +5,13 @@
  * Electron API。坐标一律 DIP（`getBounds()` 口径），原点为虚拟桌面左上角。
  */
 
-import type { AmbientCue, Corner, HorizontalEdge, VerticalEdge } from "@desktop-pet/core";
+import type {
+  AgentConfidence,
+  AmbientCue,
+  Corner,
+  HorizontalEdge,
+  VerticalEdge,
+} from "@desktop-pet/core";
 import type { Rect } from "./ipc";
 
 export type { AmbientCue, Corner, HorizontalEdge, VerticalEdge };
@@ -66,7 +72,7 @@ export interface AgentFacts {
   /** 只放 basename，不放完整路径。 */
   project?: string;
   state?: string;
-  confidence: "observed" | "inferred" | "presence";
+  confidence: AgentConfidence;
   at: number;
 }
 

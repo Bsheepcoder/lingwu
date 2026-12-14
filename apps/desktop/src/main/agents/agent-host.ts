@@ -17,6 +17,7 @@ import {
 } from "@desktop-pet/core";
 
 import type { AgentSettings, AgentStatus } from "../../shared/ipc";
+import type { AgentFacts } from "../../shared/perception";
 import { SessionStore, type SessionRecord } from "./session-store";
 import type { AdapterContext, AgentAdapter } from "./types";
 
@@ -30,6 +31,8 @@ export interface AgentHostOptions {
   sink: AgentSink;
   settings: () => AgentSettings;
   onChange?: () => void;
+  /** 会话变化时把活跃会话投影为感知层的 AgentFacts（单一真相在这里）。 */
+  onSessions?: (facts: AgentFacts[]) => void;
   now?: () => number;
   /** 会话活跃窗口；超过未更新即不参与焦点仲裁（默认 90s，与心跳降级一致）。 */
   activeWindowMs?: number;
@@ -111,6 +114,13 @@ export class AgentHost {
         rt.running = false;
       }
     }
+    // 总闸关闭：清会话与焦点、交还心跳衰减，避免残留旧会话/焦点。
+    if (!this.opts.settings().enabled) {
+      this.store.clear();
+      this.focusKey = undefined;
+      this.opts.sink.setAgentActive(false);
+      this.emitSessions();
+    }
     this.opts.onChange?.();
   }
 
@@ -157,20 +167,48 @@ export class AgentHost {
     };
     this.store.upsert(rec);
 
-    // 真实事件到达即视为一次心跳：即使焦点未变也 apply 一次以刷新状态机心跳。
+    // 同步给感知层（单一真相：会话表）；再刷新焦点与心跳。
+    this.emitSessions();
     this.emitFocus(this.store.focus(this.now() - this.activeWindowMs), true);
   }
 
   private sweep(): void {
     const removed = this.store.prune(this.now() - this.activeWindowMs);
     if (removed.length === 0) return;
+    this.emitSessions();
     // 只在焦点变化时 apply；全空则不 apply，交给状态机的 90s/5min 衰减。
     this.emitFocus(this.store.focus(this.now() - this.activeWindowMs), false);
   }
 
+  /**
+   * 把活跃会话投影成感知层的 AgentFacts。
+   * 只放 basename，不泄露完整路径；最多 8 条，按最近更新排序。
+   */
+  private emitSessions(): void {
+    if (!this.opts.onSessions) return;
+    const cutoff = this.now() - this.activeWindowMs;
+    const facts: AgentFacts[] = this.store
+      .all()
+      .filter((rec) => rec.updatedAt >= cutoff)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 8)
+      .map((rec) => ({
+        id: rec.adapterId,
+        session: rec.key,
+        ...(rec.label ? { project: rec.label } : {}),
+        state: rec.state,
+        confidence: rec.confidence,
+        at: rec.updatedAt,
+      }));
+    this.opts.onSessions(facts);
+  }
+
   private emitFocus(rec: SessionRecord | undefined, refreshHeartbeat: boolean): void {
     if (!rec) {
-      this.focusKey = undefined;
+      if (this.focusKey !== undefined) {
+        this.focusKey = undefined;
+        this.opts.onChange?.();
+      }
       return;
     }
     const changed = rec.key !== this.focusKey;
