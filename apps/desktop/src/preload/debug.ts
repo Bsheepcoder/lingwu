@@ -5,6 +5,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 import type {
+  AgentCommandResult,
+  AgentPluginActionResult,
   ApplyResult,
   CharacterView,
   CharacterUpdateBehavior,
@@ -92,6 +94,13 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("agents:set-enabled", on) as Promise<DebugStatus>,
   setAgentAdapterEnabled: (id: string, on: boolean) =>
     ipcRenderer.invoke("agents:adapter-enabled", id, on) as Promise<DebugStatus>,
+  checkAgentPlugin: () =>
+    ipcRenderer.invoke("agents:plugin-check") as Promise<AgentPluginActionResult>,
+  installAgentPlugin: () =>
+    ipcRenderer.invoke("agents:plugin-install") as Promise<AgentPluginActionResult>,
+  cancelAgentSession: (sessionId: string) =>
+    ipcRenderer.invoke("agents:dsh-cancel", sessionId) as Promise<AgentCommandResult>,
+  openDsh: () => ipcRenderer.invoke("agents:open-dsh") as Promise<AgentCommandResult>,
   minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),

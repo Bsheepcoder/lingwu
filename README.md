@@ -6,7 +6,8 @@
 - Windows + macOS 同一份代码；面板/桌宠/拖拽/比例恢复已在两端做真窗口验证（Windows 侧 2026-12-11 复测）
 - 角色包认三种清单：`homeport-pack/2`（`id/version`，支持原地更新）、`character-forge/1`（`character.json`）与 `pet-pack-state/1`（`states.json`）；**内测版内置 1 个官方角色（大肥鱼），开箱即用**
 - 角色包可以**手动导入覆盖**，也可以**配置远程更新地址**（提醒 / 自动下载 / 自动安装）；角色库支持**导出 v2 角色包**
-- **多端同步（实验性）**：只填 GitHub 仓库地址、分支与 Token；测试连接失败会弹出原因；令牌只存本机钥匙串
+- **多端同步（实验性）**：只填 GitHub 仓库地址、分支与 Token；分支不存在会自动创建；测试连接失败会弹出原因；令牌只存本机钥匙串
+- **Agent 接入**：默认只读观察 DeepSeek Harness；Agent 接入页可安装/更新 [lingwu-plugin-dsh](https://github.com/Bsheepcoder/lingwu-plugin-dsh) 桥接插件，读取审批内容、活跃会话过程并终止当前回合
 - 面板左侧角色预览可在标题栏**收起/展开**，收起后内容区占满整宽
 - 状态一律由面板灌入 —— "没有 Agent 也能验证渲染"是项目的第一条设计约束
 - **互动层**：拖动（≥4px 才算拖）、右键菜单、悬停菜单、点击穿透的区域判定、位置记忆、系统托盘（隐藏图标区）。双击与自主行为未做，见 [MVP方案](docs/MVP方案.md) 第三节 S4
@@ -28,7 +29,7 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 178 项：core 38 + 桌面 140（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入）
+npm test             # 192 项：core 38 + 桌面 154（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/dsh 插件）
 npm run typecheck
 ```
 
@@ -53,7 +54,7 @@ npm run typecheck
 
 要换角色：右键宠物 → "导入角色包…"，选一个 zip 或 `.petpkg`。**导入的包优先于内置角色**；导入失败不会改变当前角色，也不会变成空窗。
 
-> 内置角色当前只带 `idle / resting / feedback` 三组，而包的 `working` 目录是空的。所以**思考/干活/完成/出错四个态都播同一段待机动画**，只有"等你"和"暂停"看得出区别。重新导包补上 `working` 就能解决，不需要改代码。详见 [MVP方案](docs/MVP方案.md) §九。
+> 内置角色现在带 `idle / working / resting / feedback` 四组：**思考/干活播放大镜**，`waiting` 播跳跳举手，`paused` 播打盹；`done / error` 仍回落到待机动画。
 
 **冒烟测试**（带真窗口 + 逐态截图，不需要人看）：
 
@@ -245,18 +246,18 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 位置 + 比例在重启后恢复 | 过 | 比例 0/50/100 → 窗口 160/320/480px，重启后一致 |
 | 六视图固定面板 | 过 | 900×560 固定，左栏角色常驻；六个视图都在真窗口里截过 |
 | 位置感知 | 过 | 12 项单测：贴边阈值/角落/负坐标副屏/可见比例/跨屏/节流/diff/降级；真机待双屏复测 |
-| Agent 接入 | 过 | 只读观察 DeepSeek Harness 的 projcache 推导 8 态；会话仲裁/关闭收尾/感知投影有单测；真机跑一轮任务验证 |
+| Agent 接入 | 过 | 只读观察 projcache 推导 8 态；桥接插件提供审批内容、过程与会话终止；安装/更新与桥接状态有单测 |
 | 主题切换不挪布局 | 过 | 切亮/暗只换 CSS 变量，两屏叠图无位移 |
 | 设置文件的容错 | 过 | 6 项单测：缺文件 / 坏 JSON / 非法值 / 落盘读回 / 三档单调 |
 | 热更新：发现 / 应用 / 版本比较 / 路径穿越 / zip 炸弹 / 角色随包 / 阶段与补查 / 产物自检 | 过 | 29 项单测（`test/update.test.mjs` + `test/update-artifact.test.mjs`） |
 | 角色包 v2：id/version、同 id 原子更新、回退、重名/大小写折叠、非媒体跳过、导出 | 过 | 9 项单测（`test/character-store-v2.test.mjs`） |
 | 角色远程更新：semver、清单校验、sha256、按角色通道、checkOne | 过 | 9 项单测（`test/remote-update.test.mjs`） |
-| GitHub 同步：字段级合并 / Device Flow / Contents API / 降级保护 / 写权限 | 过 | 22 项单测（`test/sync-merge.test.mjs` + `test/github.test.mjs` + `test/github-sync.test.mjs`） |
+| GitHub 同步：字段级合并 / Device Flow / Contents API / 降级保护 / 写权限 / 分支自动创建 | 过 | 27 项单测（`test/sync-merge.test.mjs` + `test/github.test.mjs` + `test/github-sync.test.mjs`） |
 | 热更新：好包真机热更（窗口不退出、位置比例不丢） | 过 | `smoke:update` 第 1 趟：`phase: applied`，生效版本 0.1.1 |
 | 热更新：坏渲染层自动回滚 | 过 | `smoke:update` 第 2 趟：故意抛错的 `debug.js` → 回滚，版本回到 0.1.0 |
 | 打包态动了主进程只报"换安装包" | 过 | 单测 + 代码路径：`packaged` 时不写任何文件 |
 | 更新横幅与设置页"更新目录"行 | 过 | 设置页按钮显示"已生效"/"重试"；成功后横幅自动收起，回执改走 toast |
-| 8 态真的换画面 | **部分** | `idle` vs `waiting` 差异明显；thinking/working/done/error 四态仍回落 idle（包缺 `working`） |
+| 8 态真的换画面 | **部分** | `idle` vs `waiting` 差异明显；thinking/working 播放大镜；done/error 仍回落 idle |
 | macOS 面板六视图 | 过 | 本次 `audit:ui` 在 macOS 真窗口跑过，无溢出/低对比度/截断 |
 | macOS 桌宠窗口 | 部分 | 有 `.verify/running.png` 实拍；`focusable`/`acceptFirstMouse` 等细节仍需逐项复测 |
 | Windows 全部图形行为 | 过 | 2026-12-11 真机复测：透明（四角 A=0、中心 A=255）、8 态换画面、拖拽 + 位置落盘、单击不挪走、右键原生菜单、比例 0/50/100 → 窗口 264/424/584 且重启位置可复现 |

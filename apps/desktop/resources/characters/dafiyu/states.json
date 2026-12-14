@@ -1,7 +1,18 @@
 {
-  "format": "pet-pack-state/1",
+  "format": "homeport-pack/2",
+  "id": "dafiyu",
+  "version": "1.1.0",
+  "channel": "stable",
   "character": "大肥鱼",
+  "description": "一条住在桌面右下角的大肥鱼。",
+  "author": "蒙古绵羊",
+  "license": "CC-BY-NC-4.0",
+  "homepage": "https://github.com/Bsheepcoder/lingwu-character-dafiyu",
+  "update": {
+    "url": "https://cdn.jsdelivr.net/gh/Bsheepcoder/lingwu-character-dafiyu@latest/dafiyu.update.latest.json"
+  },
   "three_view": "three-view.png",
+  "portrait": "portrait.png",
   "states": {
     "idle": {
       "label_zh": "待机",
@@ -21,7 +32,19 @@
     },
     "working": {
       "label_zh": "工作",
-      "actions": []
+      "actions": [
+        {
+          "scene": "放大镜",
+          "animation": "working/act_56dacc726cad.webm",
+          "pack_key": "act_56dacc726cad",
+          "facing": 0,
+          "loop": true,
+          "sha256": "fa0e7ce882559cbdb4d0e06003dcc7c6fb62bddc59e83475b5db0f6c9200836f",
+          "preview": "working/act_56dacc726cad.png",
+          "preview_sha256": "c8fd6e9645043847bb9d8291126337a20d9a6cd58cdd2d1a7e2779c352354b07",
+          "watermark": "husile"
+        }
+      ]
     },
     "resting": {
       "label_zh": "休息",
@@ -42,17 +65,6 @@
     "feedback": {
       "label_zh": "反馈",
       "actions": [
-        {
-          "scene": "放大镜",
-          "animation": "feedback/act_56dacc726cad.webm",
-          "pack_key": "act_56dacc726cad",
-          "facing": 0,
-          "loop": true,
-          "sha256": "fa0e7ce882559cbdb4d0e06003dcc7c6fb62bddc59e83475b5db0f6c9200836f",
-          "preview": "feedback/act_56dacc726cad.png",
-          "preview_sha256": "c8fd6e9645043847bb9d8291126337a20d9a6cd58cdd2d1a7e2779c352354b07",
-          "watermark": "husile"
-        },
         {
           "scene": "跳跳举手",
           "animation": "feedback/act_617447a5d4c9.webm",

@@ -41,14 +41,16 @@ const ACTIONS: Record<string, ActionView[]> = {
       loop: true,
     },
   ],
-  alert: [
+  work: [
     {
-      id: "preview-alert-1",
+      id: "preview-work-1",
       name: "放大镜",
-      group: "alert",
-      url: `${MEDIA}/feedback/act_56dacc726cad.webm`,
+      group: "work",
+      url: `${MEDIA}/working/act_56dacc726cad.webm`,
       loop: true,
     },
+  ],
+  alert: [
     {
       id: "preview-alert-2",
       name: "跳跳举手",
@@ -59,18 +61,11 @@ const ACTIONS: Record<string, ActionView[]> = {
   ],
 };
 
-const ALL_ACTIONS = [...ACTIONS.idle!, ...ACTIONS.rest!, ...ACTIONS.alert!];
+const ALL_ACTIONS = [...ACTIONS.idle!, ...ACTIONS.rest!, ...ACTIONS.work!, ...ACTIONS.alert!];
 
 const SCENES: SceneView[] = [
   { key: "idle", label: "待机", group: "idle", actions: ACTIONS.idle!, required: true },
-  {
-    key: "working",
-    label: "工作",
-    group: "work",
-    actions: [],
-    required: true,
-    fallback: "work → think → idle",
-  },
+  { key: "working", label: "工作", group: "work", actions: ACTIONS.work!, required: true },
   { key: "resting", label: "休息", group: "rest", actions: ACTIONS.rest!, required: true },
   { key: "feedback", label: "反馈", group: "alert", actions: ACTIONS.alert!, required: true },
 ];
@@ -78,7 +73,7 @@ const SCENES: SceneView[] = [
 const SUMMARY: CharacterSummary = {
   id: "builtin_dafiyu",
   name: "大肥鱼",
-  groups: ["idle", "rest", "alert"],
+  groups: ["alert", "idle", "rest", "work"],
   sceneCount: SCENES.length,
   actions: ALL_ACTIONS.length,
   builtin: true,
@@ -87,10 +82,14 @@ const SUMMARY: CharacterSummary = {
   meta: {
     id: "builtin_dafiyu",
     packId: "dafiyu",
-    version: "0.0.0",
+    version: "1.1.0",
     source: "builtin",
     legacy: false,
+    updateUrl:
+      "https://cdn.jsdelivr.net/gh/Bsheepcoder/lingwu-character-dafiyu@latest/dafiyu.update.latest.json",
   },
+  updateSource:
+    "https://cdn.jsdelivr.net/gh/Bsheepcoder/lingwu-character-dafiyu@latest/dafiyu.update.latest.json",
   canRollback: false,
 };
 
@@ -230,6 +229,47 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
           updatedAt: Date.now(),
           evidence: "工具 x1",
           active: true,
+        },
+      ],
+    },
+    agentPlugin: {
+      repo: "Bsheepcoder/lingwu-plugin-dsh",
+      name: "lingwu-plugin-dsh",
+      profile: "desktop",
+      profileReady: true,
+      installed: true,
+      installedVersion: "0.1.0",
+      latestVersion: "0.1.1",
+      updateAvailable: true,
+      enabled: true,
+    },
+    agentBridge: {
+      connected: true,
+      pluginVersion: "0.1.0",
+      updatedAt: Date.now(),
+      approvals: [
+        {
+          id: "ap-preview-1",
+          sessionId: "session-1",
+          toolName: "bash",
+          detail: "bash · 运行测试 · npm test",
+          reason: "需要在工作区外执行命令",
+          askedAt: Date.now(),
+        },
+      ],
+      sessions: [
+        {
+          id: "session-1",
+          label: "niop-atsp-doc",
+          live: true,
+          status: "running",
+          state: "waiting",
+          confidence: "observed",
+          turn: 1,
+          step: 2,
+          pendingTools: 1,
+          updatedAt: Date.now(),
+          lastSeq: 12,
         },
       ],
     },
@@ -378,6 +418,56 @@ export function createPreviewBridge(): PreviewBridge {
         emit();
       }
       return snapshot();
+    },
+    async checkAgentPlugin() {
+      const plugin = status.agentPlugin;
+      if (!plugin) {
+        return {
+          ok: false,
+          message: "预览模式没有插件状态",
+          status: {
+            repo: "Bsheepcoder/lingwu-plugin-dsh",
+            name: "lingwu-plugin-dsh",
+            profile: "desktop",
+            profileReady: false,
+            installed: false,
+            updateAvailable: false,
+            enabled: false,
+          },
+        };
+      }
+      const message = plugin.updateAvailable
+        ? `发现插件新版本 v${plugin.latestVersion}（当前 v${plugin.installedVersion}）`
+        : `插件已是最新 v${plugin.installedVersion}`;
+      return { ok: true, message, status: clone(plugin) };
+    },
+    async installAgentPlugin() {
+      toast("预览模式：不会写入 dsh profile");
+      const plugin = status.agentPlugin;
+      if (!plugin) {
+        return {
+          ok: false,
+          message: "预览模式没有插件状态",
+          status: {
+            repo: "Bsheepcoder/lingwu-plugin-dsh",
+            name: "lingwu-plugin-dsh",
+            profile: "desktop",
+            profileReady: false,
+            installed: false,
+            updateAvailable: false,
+            enabled: false,
+          },
+        };
+      }
+      return { ok: false, message: "预览模式：不会写入 dsh profile", status: clone(plugin) };
+    },
+    async cancelAgentSession(sessionId: string) {
+      toast("预览模式：不会终止真实会话");
+      return { ok: false, message: `预览模式：不会终止会话 ${sessionId}` };
+    },
+    async openDsh() {
+      toast("预览模式：不会打开 DeepSeek Harness");
+      return { ok: false, message: "预览模式：不会打开 DeepSeek Harness" };
     },
     async setTray(on: boolean): Promise<DebugStatus> {
       status = { ...status, settings: { ...status.settings, tray: on } };

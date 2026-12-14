@@ -74,7 +74,7 @@ export class DevPanel {
        * 漏掉这些字段时渲染层会拿到“少一块”的状态——例如应用更新按钮因为
        * `appUpdate` 为空而直接 return，点了没有任何反应。
        */
-      statusExtra?: () => Partial<DebugStatus>;
+      statusExtra?: () => Partial<DebugStatus> | Promise<Partial<DebugStatus>>;
     },
   ) {
     this.htmlPath = opts.htmlPath;
@@ -398,7 +398,7 @@ export class DevPanel {
       characterUpdates: this.opts.characterUpdates(),
       sync: this.opts.sync(),
       ...(this.opts.versionInfo?.() ?? {}),
-      ...(this.opts.statusExtra?.() ?? {}),
+      ...(await this.opts.statusExtra?.()),
     };
   }
 

@@ -285,7 +285,9 @@ export class GitHubSyncService {
         connected: true,
         pending: undefined,
         error: undefined,
-        summary: `连接正常：${user} · ${ref.owner}/${ref.repo}@${branch}`,
+        summary: `连接正常：${user} · ${ref.owner}/${ref.repo}@${branch}${
+          info.branchCreated ? "（已创建分支）" : ""
+        }`,
       };
       await this.saveState();
     } catch (e) {
@@ -359,6 +361,9 @@ export class GitHubSyncService {
       this.cache = { ...this.cache, syncing: true, error: undefined, summary: undefined };
       this.emit();
 
+      // 分支可能在连接之后被删掉，或配置是别的设备同步过来的：写入前先确保它存在。
+      const branchCreated = await client.ensureBranch(config.owner, config.repo, config.branch);
+
       const deferred = selection.settings ? await this.syncSettings(client, config) : undefined;
       const packs = selection.characters
         ? await this.syncPacks(client, config)
@@ -378,6 +383,7 @@ export class GitHubSyncService {
         lastSyncAt: this.state.lastSyncAt,
         summary: [
           selection.settings ? "设置已同步" : "已跳过设置",
+          branchCreated ? `已创建分支 ${config.branch}` : "",
           selection.characters
             ? [
                 packs.uploaded ? `上传 ${packs.uploaded} 个角色包` : "",

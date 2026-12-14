@@ -209,6 +209,12 @@ export const DEFAULT_FETCH_LIMITS: FetchLimits = {
   maxBytes: 100 * 1024 * 1024,
 };
 
+/** 角色包动辄数 MB，下载超时不能和清单请求共用 15 秒。 */
+export const DEFAULT_DOWNLOAD_LIMITS: FetchLimits = {
+  timeoutMs: 60_000,
+  maxBytes: 100 * 1024 * 1024,
+};
+
 async function readLimited(res: FetchResponse, maxBytes: number): Promise<Uint8Array> {
   const len = Number(res.headers.get("content-length") ?? "0");
   if (Number.isFinite(len) && len > maxBytes) {
@@ -248,7 +254,7 @@ export async function fetchJson(
 export async function fetchBytes(
   url: string,
   fetchImpl: FetchLike,
-  limits: FetchLimits = DEFAULT_FETCH_LIMITS,
+  limits: FetchLimits = DEFAULT_DOWNLOAD_LIMITS,
 ): Promise<Uint8Array> {
   const safe = assertHttps(url);
   let res: FetchResponse;

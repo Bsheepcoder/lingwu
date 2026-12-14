@@ -9,6 +9,7 @@ import type { AgentFacts } from "../../shared/perception";
 import type { StateHost } from "../state-host";
 import { AgentHost } from "./agent-host";
 import { DeepSeekHarnessAdapter } from "./adapters/deepseek-harness";
+import type { DshBridgeClient } from "./dsh-bridge";
 
 export { AgentHost } from "./agent-host";
 
@@ -18,6 +19,8 @@ export function createAgentHost(opts: {
   onChange?: () => void;
   /** 会话投影给感知层（AgentFacts）；感知服务晚于本函数创建时用闭包读取。 */
   onSessions?: (facts: AgentFacts[]) => void;
+  /** lingwu-plugin-dsh 的本机桥接；没装插件时为空连接，projcache 观察器兜底。 */
+  dshBridge?: DshBridgeClient;
 }): AgentHost {
   const agents = new AgentHost({
     sink: opts.host,
@@ -25,7 +28,7 @@ export function createAgentHost(opts: {
     onChange: opts.onChange,
     onSessions: opts.onSessions,
   });
-  agents.register(new DeepSeekHarnessAdapter());
+  agents.register(new DeepSeekHarnessAdapter({ bridge: opts.dshBridge }));
   return agents;
 }
 

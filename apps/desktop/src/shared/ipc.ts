@@ -286,6 +286,94 @@ export interface AgentStatus {
   sessions: AgentSessionSummary[];
 }
 
+/** DeepSeek Harness 桥接插件（lingwu-plugin-dsh）的安装/更新状态。 */
+export interface AgentPluginStatus {
+  repo: string;
+  name: string;
+  /** 目标 profile（desktop）。 */
+  profile: string;
+  /** 是否已生成 dsh 的 desktop profile（启动过 DeepSeek Harness）。 */
+  profileReady: boolean;
+  installed: boolean;
+  installedVersion?: string;
+  latestVersion?: string;
+  /** 已检查到比本机更新的版本，需要用户确认更新。 */
+  updateAvailable: boolean;
+  /** 已写入 profile 的依赖与 dsh.profile.bundles。 */
+  enabled: boolean;
+  error?: string;
+  checkedAt?: number;
+  /** 安装/更新后需要重启 DeepSeek Harness 才能加载。 */
+  restartRequired?: boolean;
+}
+
+/** 检查插件更新 / 安装更新的回执。 */
+export interface AgentPluginActionResult {
+  ok: boolean;
+  message: string;
+  status: AgentPluginStatus;
+}
+
+/** 插件桥上报的单条会话过程摘要。 */
+export interface AgentBridgeActivity {
+  kind?: string;
+  label?: string;
+  detail?: string;
+  reason?: string;
+  toolName?: string;
+  outcome?: string;
+  preview?: string;
+  at?: number;
+}
+
+/** 插件桥上报的活跃会话。 */
+export interface AgentBridgeSession {
+  id: string;
+  title?: string;
+  cwd?: string;
+  label?: string;
+  live: boolean;
+  status: string;
+  state: UnifiedState;
+  confidence: AgentConfidence;
+  turn: number;
+  step: number;
+  pendingTools: number;
+  activity?: AgentBridgeActivity;
+  lastReply?: string;
+  updatedAt: number;
+  lastSeq: number;
+  approvalIds?: string[];
+}
+
+/** 插件桥上报的待审批请求（含工具参数摘要与 reason）。 */
+export interface AgentBridgeApproval {
+  id: string;
+  sessionId: string;
+  toolName: string;
+  detail?: string;
+  reason?: string;
+  title?: string;
+  cwd?: string;
+  askedAt: number;
+}
+
+/** lingwu-plugin-dsh 本机桥接连接状态（未安装/未连接时为 connected:false）。 */
+export interface AgentBridgeStatus {
+  connected: boolean;
+  pluginVersion?: string;
+  updatedAt?: number;
+  error?: string;
+  approvals: AgentBridgeApproval[];
+  sessions: AgentBridgeSession[];
+}
+
+/** 会话控制（终止 / 打开 dsh）的回执。 */
+export interface AgentCommandResult {
+  ok: boolean;
+  message: string;
+}
+
 /** 角色库里的一行。 */
 export interface CharacterSummary {
   id: string;
@@ -442,6 +530,10 @@ export interface DebugStatus extends HostStatus {
   sync: GitHubSyncStatus;
   /** Agent 接入总览（dev-panel 组装的中间态可能暂无此字段）。 */
   agents?: AgentStatus;
+  /** DeepSeek Harness 桥接插件状态（安装/更新）。 */
+  agentPlugin?: AgentPluginStatus;
+  /** DeepSeek Harness 桥接插件的实时状态（会话过程与审批）。 */
+  agentBridge?: AgentBridgeStatus;
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
@@ -523,6 +615,14 @@ export interface DebugBridge {
   setAgentsEnabled(on: boolean): Promise<DebugStatus>;
   /** 开关单个 Agent 适配器。 */
   setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
+  /** 检查 DeepSeek Harness 桥接插件是否有新版本。 */
+  checkAgentPlugin(): Promise<AgentPluginActionResult>;
+  /** 安装或更新 DeepSeek Harness 桥接插件（需重启 dsh 生效）。 */
+  installAgentPlugin(): Promise<AgentPluginActionResult>;
+  /** 终止一个活跃的 DeepSeek Harness 会话当前回合（走桥接插件）。 */
+  cancelAgentSession(sessionId: string): Promise<AgentCommandResult>;
+  /** 唤起 DeepSeek Harness 窗口。 */
+  openDsh(): Promise<AgentCommandResult>;
   minimizePanel(): void;
   closePanel(): void;
   quit(): void;
