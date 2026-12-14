@@ -1281,3 +1281,122 @@
 	text-overflow: clip;
 	white-space: normal;
 }
+
+/* ── Agent 单链接与角色创作台 ─────────────────────────── */
+
+.agent-link-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.agent-link-card {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease;
+}
+
+.agent-link-card:hover {
+	border-color: var(--line-strong);
+	background: var(--panel-2);
+}
+
+.agent-link-card.active {
+	border-color: var(--primary);
+	background: var(--primary-weak);
+}
+
+.agent-link-copy {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	flex: 1;
+	min-width: 0;
+}
+
+.agent-link-title-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.agent-link-name {
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 600;
+}
+
+.agent-link-state {
+	margin: 0;
+	overflow: hidden;
+	color: var(--quiet);
+	font-size: var(--text-body);
+	line-height: 1.45;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.plugin-hint {
+	margin: 0;
+	padding: 0 var(--space-4) var(--space-3);
+	line-height: 1.55;
+	text-overflow: clip;
+	white-space: normal;
+}
+
+.library-creator-card {
+	flex: none;
+}
+
+.creator-tools {
+	justify-content: flex-end;
+}
+
+.creator-form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: 0 var(--space-4) var(--space-3);
+	border-top: 1px solid var(--line);
+}
+
+.creator-form[hidden] {
+	display: none;
+}
+
+.creator-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-2) var(--space-3);
+}
+
+.creator-grid .setting-block {
+	padding: var(--space-2) 0;
+}
+
+.creator-actions {
+	padding-top: var(--space-1);
+}
+
+.creator-result {
+	margin: 0;
+	padding: var(--space-2) var(--space-3);
+	border-radius: var(--radius-sm);
+	background: var(--primary-weak);
+	color: var(--fg);
+	font-size: var(--text-caption);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.creator-result[hidden] {
+	display: none;
+}

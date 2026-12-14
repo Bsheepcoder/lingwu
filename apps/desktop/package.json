@@ -1,6 +1,6 @@
 {
   "name": "@desktop-pet/desktop",
-  "version": "0.2.9",
+  "version": "0.3.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "灵坞 · 桌面宠物",
@@ -65,6 +65,14 @@
       {
         "from": "build/trayTemplate@2x.png",
         "to": "icons/trayTemplate@2x.png"
+      },
+      {
+        "from": "resources/skills",
+        "to": "skills"
+      },
+      {
+        "from": "resources/character-template",
+        "to": "character-template"
       }
     ],
     "fileAssociations": [

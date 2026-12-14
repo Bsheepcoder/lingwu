@@ -1,172 +1,262 @@
-# Agent 插件（open-vetta）、单 Agent 绑定与角色库创作完整方案
+# Agent 插件（open-vetta）、单 Agent 链接与角色库创作完整方案
 
-> v1.0 · 2026-12-15 · **方案基线（未实施）**
-> 依据：本仓代码（`apps/desktop` v0.2.8）+ 既有基线 [Agent接入与场景动作完整方案.md](Agent接入与场景动作完整方案.md)。
-> 已实测：`https://github.com/Bsheepcoder/lingwu-plugin-vetta.git` 目前可访问但为**空仓库**。
-> 术语前提（读完先确认这两条）：
-> 1. **「仅支持启用某一个 Agent 链接角色」**＝同一时刻，当前角色只与**一个** Agent 适配器建立链接；不做跨 Agent 同时接入。同一个 Agent 的多会话仍然支持（由 `AgentHost` 在内部仲裁）。
-> 2. **「skill 规则内容」**＝可交给编码 Agent 或人直接使用的**角色包创作规则集**（一份完整 `SKILL.md`：`homeport-pack/2` 规范、目录结构、校验、发布与版本维护流程），不是运行时角色人格提示词。若需要运行时人格，应单独设计，不混进本方案。
+> v2.0 · 2026-12-15 · **实施状态：已落地（v0.3.0；插件仓库 lingwu-plugin-vetta v0.1.1）**
+> 依据：本仓代码（v0.2.9）+ [Agent接入与场景动作完整方案.md](Agent接入与场景动作完整方案.md) + [homeport-pack-2.md](../spec/homeport-pack-2.md)
+> 已核对：`https://github.com/Bsheepcoder/lingwu-plugin-vetta.git` 当前可访问但为**空仓库**（需初始化）。
+> 术语：**「skill 规则内容」**指角色包创作规则集（完整 `SKILL.md`：`homeport-pack/2` 规范、目录结构、校验、发布与版本维护），不是运行时角色人格提示词。
+
+> **v2 相对 v1 的决策变更**
+> 1. **删除 open-vetta 配对体系**：没有配对码、没有 `bridge.json`、没有 token 鉴权、没有配对面板；open-vetta 只通过桥接插件上报，插件自动连接本机固定端口段。
+> 2. **删除 open-vetta 日志观察回退与独立配对存储**：open-vetta 不再读取 `~/.vetta` 会话日志（`open-vetta-observer.ts` 删除），统一走 `lingwu-plugin-vetta` 桥接插件；未装插件时明确显示“未连接插件”。
+> 3. 插件仓库/包/id 统一为 `lingwu-plugin-vetta`（旧本地目录 `plugins/lingwu-pet-bridge` 迁出，不保留双源；因尚未发布，无需兼容旧 id/配对存储）。
+> 4. 单 Agent 链接、角色库 Skill/脚手架/仓库方案保留并细化。
 
 ---
 
 ## 〇、结论摘要
 
-| # | 需求 | 结论 / 方案主线 | 关键决策 |
+| # | 需求 | 方案主线 | 关键决策 |
 |---|---|---|---|
-| 1 | Agent 插件支持 open-vetta | 把 `plugins/lingwu-pet-bridge` 迁到 `Bsheepcoder/lingwu-plugin-vetta` 作为**唯一源码仓库**，CI 产 `.vettapkg` + `latest.json` + sha256；灵坞侧新增 `OpenVettaPluginService` 做检查/下载/校验/安装引导，不写 open-vetta 宿主目录 | 插件仓库是发布真相；宿主清单 `id` 保持 `lingwu-pet-bridge` 以兼容升级与配对存储；清单安装必须走 open-vetta 自己的权限确认 |
-| 2 | 仅支持启用某一个 Agent 链接角色 | `AgentSettings` 从「多适配器分别开关」改为「**单链接槽**」：`linkedAdapterId` 单选互斥；`AgentHost` 只运行被链接的适配器，切换时原子停旧→清会话→`resetAgent`→启新 | 同一 Agent 多会话保留；选中的适配器不可用**不自动切到别的 Agent**；旧多选配置做一次确定性迁移 |
-| 3 | 角色库：复制 Skill 规则、生成标准包 / 角色 Git 仓库、指导自定义构建并按版本维护 | 新增内置「角色创作 Skill」（单一资源文件，一键复制完整内容）；新增「从模板新建」与「从已装角色生成」两条产线：标准 `.petpkg` 包 / 标准角色 Git 仓库（目录、脚本、CI、Release 工作流、AGENTS/SKILL 规则）；沿用 `homeport-pack/2` 与 `homeport-update/1`，不新增格式版本 | Skill 与模板同源同哈希；生成物先过 `inspectEntries` 校验；仓库结构对齐官方示例 `Bsheepcoder/lingwu-character-dafiyu`；本地生成优先，一键创建 GitHub 仓库放后续可选 |
-
-**顺带必须修的既有缺陷（不修则需求 1 不成立）**：`OpenVettaAdapter` 当前每次启动生成新的配对码，没有从 `userData/bridge.json` 读回旧码；重启灵坞或重开适配器后插件即 401，必须重新配对。方案要求配对码持久化（仅「重置配对码」才轮换）。
+| 1 | Agent 插件支持 open-vetta | 以 `Bsheepcoder/lingwu-plugin-vetta` 为唯一插件仓库；灵坞侧新增 `OpenVettaPluginService` 做检查/下载/校验/安装引导；插件自动连接 `127.0.0.1:18731–18740` | **无配对**；固定端口段 + 宿主侧 `Origin` 拒绝 + `X-Lingwu-Bridge` 头；不写 open-vetta 宿主目录 |
+| 2 | 仅支持启用某一个 Agent 链接角色 | `AgentSettings` 改为单链接槽 `linkedAdapterId`，单选互斥；切换时原子停旧→清会话→`resetAgent`→启新 | 同一 Agent 多会话保留；选中 Agent 不可用不自动切到别的 Agent；旧多选配置做一次迁移 |
+| 3 | 角色库：复制 Skill 规则、生成标准包 / 角色 Git 仓库、指导自定义构建并按版本维护 | 内置完整 `SKILL.md`（单一资源、哈希一致）；「新建角色」模板产线；「从已装角色生成」产线；仓库脚手架含构建/校验/更新清单/CI/Release | `homeport-pack/2` 不升版本；复用现有 `inspectEntries` 校验器与 `homeport-update/1`；本地生成优先 |
 
 ---
 
-## 一、现状核对与差距
+## 一、现状与差距
 
-| 区域 | 现状（代码/仓库事实） | 差距 |
+| 区域 | 现状（v0.2.9） | 要做 |
 |---|---|---|
-| open-vetta 灵坞侧 | `OpenVettaAdapter`、`ingest-server.ts`、`pairing.ts` 已实现；`/v1/hello` `/v1/events` `/v1/selftest`、端口段 18731–18740、配对码、别名映射齐全；接入页已有配对卡 | 配对码未跨重启持久化；`detail` 只显示插件版本；没有插件更新检查/下载/安装引导 |
-| open-vetta 插件 | 源码位于 `plugins/lingwu-pet-bridge`（v0.1.0，`plugin.json` 的 `id` 为 `lingwu-pet-bridge`），含 12 钩子、对话事件、状态页 | 没有独立仓库、没有单测/CI/Release 流水线；目标仓库 `Bsheepcoder/lingwu-plugin-vetta` 为空；`PermissionRequest` 等事件真实触发表尚未验证（沿用 M0b 门禁） |
-| Agent 链接 | `AgentSettings = { enabled, adapters?: Record<id,{enabled}> }`，可同时启用多个适配器；`AgentHost` 跨适配器按优先级/最新事件仲裁焦点 | 没有「角色 ↔ 单一 Agent」的概念；互斥、切换复位、迁移都未实现 |
-| 角色库 | 角色卡片有 使用 / 导出 / 更新通道 / 回退 / 检查更新；导出走 `buildExportPack`（会补 v2 清单）；有公开校验器 `pack-validate.mjs`；官方示例仓库 `lingwu-character-dafiyu` 展示了标准角色仓库结构 | 没有「复制完整 Skill 规则」、没有模板/脚手架生成、没有角色 Git 仓库生成、没有「新建角色」入口；视图里的角色库卡片无创作类操作 |
-| 打包资源 | `extraResources` 只带 `resources/characters`、图标 | 新增的 Skill / 模板 / 占位素材需要加入 `extraResources` |
+| open-vetta 灵坞侧 | `ingest-server.ts`、`pairing.ts`、`open-vetta-observer.ts`、`OpenVettaAdapter`；配对码/端口段/观察器都在 | 去掉 `pairing.ts`、`bridge.json`、token、`AgentPairing`、配对卡、`pairing-reset` IPC；去掉 observer；ingest 只保留自动连接协议 |
+| open-vetta 插件 | 源码在 `plugins/lingwu-pet-bridge`（id `lingwu-pet-bridge`，状态页需要粘贴配对码）；目标仓库为空 | 迁移到 `lingwu-plugin-vetta` 并改名；去掉配对输入与 `storage` 配对文件；状态页只做连接诊断；补测试/CI/Release |
+| Agent 链接 | `AgentSettings = { enabled, adapters?: Record<id,{enabled}> }`，可多开；`AgentHost` 跨适配器仲裁 | 单链接 `linkedAdapterId`；互斥切换、复位、去串扰、迁移 |
+| 角色库 | 卡片有 使用/导出/更新通道/回退/检查更新；`buildExportPack` 可补 v2 清单；有公开校验器 | 加「复制完整 Skill 规则」「新建角色」「生成角色 Git 仓库」「复制带参数 Skill」；补模板资源、脚本和版本维护说明 |
+| 文档 | 有 `Agent接入与场景动作完整方案.md`（含配对章节） | 本方案批准后以本方案为准；旧文档的 open-vetta 配对段落标注已被本方案取代 |
 
 ---
 
-## 二、需求 1：open-vetta Agent 插件支持（`Bsheepcoder/lingwu-plugin-vetta`）
+## 二、需求 1：open-vetta 桥接插件（`lingwu-plugin-vetta`）
 
-### 2.1 单一源码仓库与命名
-
-- 仓库：`https://github.com/Bsheepcoder/lingwu-plugin-vetta`（首次初始化到 `main` 分支）。
-- 单体仓库里的 `plugins/lingwu-pet-bridge` 迁出后**删除**，避免双源；灵坞主仓只保留协议/适配器测试（`apps/desktop/test/open-vetta-*.test.mjs`）。
-- 命名决策：
+### 2.1 单一仓库与命名
 
 | 项 | 取值 | 理由 |
 |---|---|---|
-| 仓库 / npm package 名 | `lingwu-plugin-vetta` | 与 `lingwu-plugin-dsh` 命名一致 |
-| `plugin.json` 的 `id` | **保持 `lingwu-pet-bridge`** | 已安装过的插件按 id 落盘在 `~/.vetta/plugins/<id>/`，配对码存在 `ctx.storage`；改 id 等于新插件，升级与配对全丢。先稳定 id，后续若必须重命名另做迁移说明 |
+| 仓库 | `https://github.com/Bsheepcoder/lingwu-plugin-vetta` | 用户指定；插件独立发版，不跟主应用发版耦合 |
+| npm package | `lingwu-plugin-vetta` | 与仓库一致 |
+| `plugin.json` 的 `id` | `lingwu-plugin-vetta` | 配对存储已删除，没有旧 id 兼容包袱；旧 `lingwu-pet-bridge` 从未发布 |
 | 显示名 | `灵坞桌宠桥接（open-vetta）` | 在 Vetta 插件列表可辨认 |
-| 版本起点 | `0.2.0` | 在现有 0.1.0 之上继续；之后严格 semver，`package.json.version === tag === latest.json.version` |
-| 灵坞适配器 id | 保持 `open-vetta` | 与插件 id 无关，桌面设置与状态投影不变 |
-
-> 如果用户坚持插件 id 也改成 `lingwu-plugin-vetta`：必须同步修改 `plugin.json`、状态页、README、文档，并明确告知已是「重新安装一个新插件」，本方案默认不走这条。
+| 版本起点 | `0.1.0` | 严格 semver；`package.json.version === plugin.json.version === tag === latest.json.version` |
+| 灵坞适配器 id | `open-vetta`（不变） | 与插件 id 无关；设置和状态显示不变 |
+| 源码迁移 | 本仓 `plugins/lingwu-pet-bridge` 整体迁到新仓库后删除 | 禁止双源；本仓只保留桌面侧协议/适配器测试 |
 
 ### 2.2 仓库结构
 
 ```
 lingwu-plugin-vetta/
-├─ plugin.json                 # 宿主清单：id/version/pluginApiVersion/permissions/network
-├─ package.json                # name=lingwu-plugin-vetta, version, scripts: check/test/build/package
+├─ plugin.json                  # id=lingwu-plugin-vetta; permissions 见 2.4
+├─ package.json                 # scripts: check/test/build/package
 ├─ tsconfig.json
-├─ vite.config.ts              # @vetta-org/plugin-vite 的 vettaPluginFederation({ package: true })
+├─ vite.config.ts               # vettaPluginFederation({ name:"lingwu_plugin_vetta", expose:"./plugin", package:true })
 ├─ src/
-│  ├─ index.tsx                # activate：钩子注册、对话事件、上报循环、cleanup
-│  ├─ reducer.ts               # 12 钩子 + 对话事件 → 8 态（纯函数，可测）
-│  ├─ store.ts                 # 状态页本地 store
-│  ├─ StatusView.tsx           # 配对码输入、连接状态、最近事件、重新探测
-│  ├─ protocol.ts              # lingwu-ingest/1 类型与校验（与灵坞协议对齐）
+│  ├─ index.tsx                 # activate：注册 12 钩子 + conversation.on + 上报循环 + cleanup
+│  ├─ reducer.ts                # 钩子/对话事件 → 8 态纯函数
+│  ├─ protocol.ts               # lingwu-ingest/1 类型与事件字段校验
+│  ├─ store.ts                  # 状态页 store（连接状态、最近事件）
+│  ├─ StatusView.tsx            # 连接诊断（无配对输入）
 │  └─ style.css
 ├─ test/
-│  ├─ reducer.test.mjs         # 钩子映射、waiting 恢复集合、终态不重发
-│  ├─ protocol.test.mjs        # 事件字段约束、配对码格式、端口段
-│  └─ manifest.test.mjs        # 清单字段/权限/pluginApiVersion 校验
-├─ scripts/
-│  └─ make-release-manifest.mjs # 生成 latest.json 与 sha256（纯 node）
-├─ .github/workflows/
-│  ├─ ci.yml                   # push/PR: check + test + build + 清单校验
-│  └─ release.yml              # tag v*: 校验版本一致 → package → Release
-├─ README.md                   # 安装、配对、权限、双宠提示、排障
-├─ CHANGELOG.md
-├─ LICENSE                     # Apache-2.0（与主仓代码一致）
-└─ .gitattributes / .gitignore
+│  ├─ reducer.test.mjs          # 钩子映射、waiting 恢复集合、isInterrupt、未知 stopReason
+│  ├─ protocol.test.mjs         # 事件字段约束、端口段、无 Authorization 头
+│  └─ manifest.test.mjs         # 清单字段/权限/pluginApiVersion/网络白名单
+├─ scripts/make-release-manifest.mjs
+├─ .github/workflows/{ci.yml,release.yml}
+├─ README.md / CHANGELOG.md / LICENSE / .gitattributes / .gitignore
 ```
 
-`plugin.json` 要点（沿用已核定版本，不重复踩坑）：
+### 2.3 状态页（唯一 UI，不含配对）
 
-- `pluginApiVersion: "^2.0.0"`（宿主当前 2.20.0）；
-- `entry: "dist/mf-manifest.json"` + `moduleFederation`（Module Federation，不是普通 JS 入口）；
-- 权限：`agent.hooks.register`、`agent.hookHandler.execute`、`agent.session.read`、`network.fetch`、`storage.read`、`storage.write`、`ui.slot.workspace-view`；
-- `network.allowedHosts: ["127.0.0.1"]`；
-- 不声明 `secrets.*`（配对码不是密钥，存插件 `ctx.storage` 的 `pairing.json`）。
+`ctx.ui.registerWorkspaceView`（`sidebar:false`）显示四块：
 
-### 2.3 发布物与流水线
+1. 连接状态：`已连接灵坞 <appVersion> · 端口 <p> · 往返 <ms>`，或 `未发现灵坞（请启动灵坞）`；
+2. 最近一条事件（状态 / 证据 / 时间）；
+3. 自动发现的端口（`18731–18740` 中第一个 `/v1/selftest` 通过的端口）；
+4. “重新探测”按钮 + 双宠提示（若保留 open-vetta 自带桌宠，建议在 Vetta 设置里关闭）。
+
+不再有：配对码输入框、保存配对按钮、`ctx.storage` 的 `pairing.json`、`storage.read/write` 权限。
+
+### 2.4 清单要点
+
+```jsonc
+{
+  "id": "lingwu-plugin-vetta",
+  "name": "灵坞桌宠桥接（open-vetta）",
+  "version": "0.1.0",
+  "pluginApiVersion": "^2.0.0",
+  "entry": "dist/mf-manifest.json",
+  "moduleFederation": { "remoteName": "lingwu_plugin_vetta", "expose": "./plugin" },
+  "styles": ["dist/style.css"],
+  "permissions": [
+    "agent.hooks.register",
+    "agent.hookHandler.execute",
+    "agent.session.read",
+    "network.fetch",
+    "ui.slot.workspace-view"
+  ],
+  "network": { "allowedHosts": ["127.0.0.1"] },
+  "description": "把 open-vetta 的会话状态实时推给灵坞桌宠（只报状态，不选动作）"
+}
+```
+
+- 不声明 `storage.*`（不再保存配对信息）、不声明 `secrets.*`；
+- `network.allowedHosts` 必含 `127.0.0.1`，否则请求被宿主 `host-not-allowed` 拒绝；
+- 入口必须是 Module Federation（不是普通 JS 入口）。
+
+### 2.5 自动连接协议（无配对）
+
+#### 端口与发现
+
+- 灵坞 `IngestServer` 仍绑定 `127.0.0.1`，端口段固定 `18731–18740`（被占用顺延；端口释放/切换 Agent 时不更换端口段）。
+- 插件启动与重试时按 `18731 → 18740` 顺序调用 `GET http://127.0.0.1:<port>/v1/selftest`，第一个返回 `schema === "lingwu-ingest/1"` 且 200 的端口即当前灵坞。
+- 无 token、无 `Authorization`；端口归属由 `X-Lingwu-Bridge: 1` 请求头确认（宿主侧要求该头存在，防普通浏览器页面误打）。
+
+#### 端点
+
+| 端点 | 用途 | 行为 |
+|---|---|---|
+| `GET /v1/selftest` | 探测与诊断 | 200 `{ok:true,schema:"lingwu-ingest/1",appVersion,protocol,ports}` |
+| `POST /v1/hello` | 插件握手（可重复） | 返回 `{ok:true,appVersion,protocol,ports}`；记录插件版本 |
+| `POST /v1/events` | 状态批量上报 | 逐条校验、整批容错；200 `{ok:true,dropped:n}` |
+
+请求头（全部必填）：`content-type: application/json`、`X-Lingwu-Bridge: 1`；**禁止出现 `Origin` 或 `Sec-Fetch-*`**（出现即 403，阻断浏览器网页伪造）。不需要 Cookie。
+
+#### 事件体
+
+```json
+{
+  "schema": "lingwu-ingest/1",
+  "plugin": { "id": "lingwu-plugin-vetta", "version": "0.1.0" },
+  "events": [{
+    "session": "3f2a…", "cwd": "/Users/me/demo", "label": "demo",
+    "state": "working", "confidence": "observed",
+    "evidence": { "kind": "tool", "raw": "edit · src/app.ts", "src": "open-vetta" },
+    "ts": 1765800000000, "seq": 42
+  }]
+}
+```
+
+响应/错误：
+
+| 情况 | 状态码 | 插件行为 |
+|---|---|---|
+| 正常 | 200 | 清失败计数 |
+| `schema` 不匹配 / JSON 坏 | 400 | 丢弃本批，不重试 |
+| 请求体超 64KB | 413 | 丢弃本批 |
+| 缺 `X-Lingwu-Bridge` 或带 `Origin` | 403 | 视为配置/环境错误，记录最后一次错误 |
+| 限流 20/s 突发 60 | 429 | 退避 1s |
+| 连接失败（灵坞没开/端口被占） | 无 | 1/2/5/15s 退避，封顶 15s；失败 3 次后重新扫端口 |
+
+> 安全边界（写进文档）：本机同用户恶意进程可以伪造事件，但危害上限仅为“宠物状态乱动”，不触达文件、不触达 Agent、不提供审批/控制写回。
+
+### 2.6 上报循环（与旧版一致的部分）
+
+- 12 个钩子 + `ctx.conversation.on` 归约到 8 态；`scope_use` 列全 7 个场景；每个钩子注册绑定 `activate` 的 cleanup（热更新重叠激活不重复注册）。
+- 四条铁律：钩子内永不 `await` 网络（120ms 合并）；只留最新不排队；终态不重发（`done/error/paused` 交状态机 3s 回落，心跳只发当前非终态）；handler 整体 try/catch 不向宿主抛错。
+- 心跳 15s 仅在有活跃非终态会话时；空闲零定时器。
+- 事件映射与恢复集合沿用 [Agent接入与场景动作完整方案.md](Agent接入与场景动作完整方案.md) §4.2；`PermissionRequest` 未在真机证实前不对外承诺“精确 waiting”。
+
+### 2.7 灵坞侧改动：彻底删除配对
+
+#### 删除/简化
+
+| 文件/位置 | 动作 |
+|---|---|
+| `apps/desktop/src/main/agents/pairing.ts` | **删除**（配对码生成/比较/bridge.json 写入全部移除） |
+| `apps/desktop/src/main/agents/open-vetta-observer.ts` + `open-vetta-observer.test.mjs` | **删除**（open-vetta 统一走插件，不再读 `~/.vetta` 日志） |
+| `apps/desktop/src/main/agents/ingest-server.ts` | 删除 `token`/`Authorization`/`pairingCodeMatches`；新增 `X-Lingwu-Bridge:1` 校验、`Origin`/`Sec-Fetch-*` 403、403 响应；保留 64KB、20/s 限流、schema/事件校验 |
+| `apps/desktop/src/main/agents/adapters/open-vetta.ts` | 删除 `code`、配对/重置方法、`bridge.json` 读写、observer 构造与 `emitObserved`；`start()` 只起 IngestServer；`detail`: `插件 v… · 已连接 · 端口 18731` / `等待 lingwu-plugin-vetta 插件连接` |
+| `apps/desktop/src/shared/ipc.ts` | 删除 `AgentPairing`、`DebugStatus.agentPairing`、`resetAgentPairing`；保留 `AgentAdapterSummary.detail` |
+| `apps/desktop/src/preload/debug.ts` | 删除 `resetAgentPairing`；新增插件管理 IPC（见 2.8） |
+| `apps/desktop/src/main/main.ts` | 删除 `openVetta` 的 `bridgeFile` 参数与 `agents:pairing-reset` handler；`status()` 不再返回 `agentPairing` |
+| `apps/desktop/src/renderer/debug/views.ts` | 删除「open-vetta 配对」卡片；Agent 页只保留适配器选择/插件状态/会话列表 |
+| 测试 | 删除 `open-vetta-pairing.test.mjs`；更新 `open-vetta-ingest.test.mjs`（403/无 token）、`open-vetta-adapter.test.mjs`（无观察器/配对） |
+
+#### 保留
+
+- `ingest-server.ts` 的 transport 角色与 `lingwu-ingest/1` 协议（只认协议、不认 Agent）；
+- `OpenVettaAdapter` 的别名映射（`waiting_input→waiting`、`success→done`）、证据截断、`AgentEvent` 产出；
+- `open-vetta` 适配器 id 与 `AgentHost` 注册。
+
+### 2.8 灵坞侧插件管理：`OpenVettaPluginService`（新）
+
+参照 `DshPluginService` 的检查/校验模式，但不写 open-vetta 目录。
+
+| 能力 | 行为 |
+|---|---|
+| `check()` | 拉取 `https://raw.githubusercontent.com/Bsheepcoder/lingwu-plugin-vetta/main/latest.json`（或 Release 资产），返回最新版本/notes/asset/sha256；网络失败写入 error |
+| `status()` | 组合：握手得到的插件版本（只信 `/v1/hello`）与最新版本比较 `updateAvailable`；未连接时不臆测本机版本；`connected` / `boundPort` / `error` / `checkedAt` |
+| `download()` | 下载 `.vettapkg` 到 `userData/plugin-downloads/open-vetta/<version>/`，校验 size + sha256，失败删除；返回本地路径；**不执行安装** |
+| 安装引导 | 面板 open-vetta 卡片：下载并打开所在文件夹 → 文案引导到 Vetta Desktop「设置 → 插件 → 选择本地 `.vettapkg` 安装并授权」；不自动写 `~/.vetta/plugins` |
+
+IPC/类型：
+
+```ts
+export interface OpenVettaPluginStatus {
+  repo: string;
+  connected: boolean;
+  hostVersion?: string;
+  boundPort?: number;
+  installedVersion?: string; // 仅握手所得
+  latestVersion?: string;
+  updateAvailable: boolean;
+  downloading?: boolean;
+  downloadedPath?: string;
+  error?: string;
+  checkedAt?: number;
+}
+```
+
+- `DebugStatus.openVettaPlugin?: OpenVettaPluginStatus`；
+- `DebugBridge`: `checkOpenVettaPlugin()`、`downloadOpenVettaPlugin()`、`openOpenVettaPluginFolder()`（复用/新增主进程 `shell.showItemInFolder`）；
+- 面板 Agent 页：仅当 `linkedAdapterId === "open-vetta"` 时展示 open-vetta 卡片（状态、检查更新、下载、安装步骤、已连接端口）；未链接时只显示一行 `open-vetta · 未链接`。
+
+### 2.9 发布流水线（插件仓库）
 
 - 产物：`lingwu-plugin-vetta-<version>.vettapkg`（`plugin.json` + `dist/`）、`latest.json`、发布说明。
-- `latest.json`（新 schema `lingwu-plugin-release/1`，放在 Release 附件与 `main` 根目录/CDN 均可读）：
+- `latest.json` schema `lingwu-plugin-release/1`：
 
 ```jsonc
 {
   "schema": "lingwu-plugin-release/1",
-  "id": "lingwu-pet-bridge",
-  "version": "0.2.0",
+  "id": "lingwu-plugin-vetta",
+  "version": "0.1.0",
   "pluginApiVersion": "^2.0.0",
   "minHostVersion": "2.20.0",
   "releasedAt": "2026-12-15",
-  "notes": ["固定配对码跨重启", "状态页显示宿主版本"],
+  "notes": ["自动连接灵坞，无需配对"],
   "asset": {
-    "name": "lingwu-plugin-vetta-0.2.0.vettapkg",
-    "url": "https://github.com/Bsheepcoder/lingwu-plugin-vetta/releases/download/v0.2.0/lingwu-plugin-vetta-0.2.0.vettapkg",
+    "name": "lingwu-plugin-vetta-0.1.0.vettapkg",
+    "url": "https://github.com/Bsheepcoder/lingwu-plugin-vetta/releases/download/v0.1.0/lingwu-plugin-vetta-0.1.0.vettapkg",
     "size": 123456,
     "sha256": "64 位十六进制"
   }
 }
 ```
 
-- `release.yml` 门禁（缺一失败）：tag `v<version>` 与 `package.json.version`、`plugin.json.version` 三者一致；`npm test` / `npm run check` 通过；产出物可被 `plugin.json` 清单规则校验；计算 sha256 并写入 `latest.json`；用 `softprops/action-gh-release` 发布。
-- `CI`：`npm ci` → `tsc --noEmit` → 单测 → `vite build`（产出 `dist/mf-manifest.json` 等）→ 检查 `dist` 与清单权限声明齐全。
-- 版本发布纪律：先改版本与 CHANGELOG → 提交 → 打 tag `v<version>` → 等 workflow 绿灯 → 验证 Release 资产和 sha256。
-- 本仓（灵坞）不再提交 `.js` 构建产物；插件仓库只提交源码与构建配置，Release 附件由 CI 产出。
+- `ci.yml`：`npm ci` → `tsc --noEmit` → 单测 → 构建 → 校验 `dist/mf-manifest.json` 与 `plugin.json` 权限/白名单。
+- `release.yml`：tag `v<version>` 必须与 `package.json.version`、`plugin.json.version` 一致；构建→打包→sha256→生成 `latest.json`→创建 GitHub Release（`.vettapkg`、`latest.json`）。
+- 先推首提交到 `main` 并验证 CI，再打 `v0.1.0` 发布。
 
-### 2.4 插件功能范围与必须补齐项
-
-范围沿用 `Agent接入与场景动作完整方案.md` §4.2，不扩大：
-
-1. **12 个钩子 + 对话事件 → 8 态**，映射与恢复契约不变（`PermissionRequest` 只在实际触发的门禁通过后启用，否则按基线降级为对话事件驱动；不在对外文案承诺「精确 waiting」）。
-2. **四条铁律**：钩子内永不 `await` 网络；只保留最新快照；终态不重发；永不向宿主抛错。
-3. **心跳与退避**：15s 心跳、无活跃会话零定时器、失败退避 1/2/5/15s、401 标记端口后继续扫完 18731–18740。
-4. **状态页**（`ui.slot.workspace-view`）必须补齐：
-   - 显示连接状态：`已连接灵坞 <appVersion> · 端口 <p> · 往返 <ms>`；
-   - 显示最近一条事件（状态 / 证据 / 时间）；
-   - 「配对码」保存/清除与「重新探测端口」；
-   - 显示提示：若保留 open-vetta 自带桌宠，建议在设置中关闭，避免同一会话画两遍。
-5. **测试**：reducer 纯函数单测（含 `waiting` 退出恢复集合、`isInterrupt`、未知 `stopReason` 按 `done`）；协议字段约束；`plugin.json` 校验；至少一个 `npm run build` 产物检查（`dist/mf-manifest.json` 存在）。
-
-### 2.5 灵坞侧改造
-
-#### 2.5.1 配对码持久化（先修）
-
-- `OpenVettaAdapter` 启动时优先读取 `userData/bridge.json`（或独立 `userData/pairing.json`）中的 `token`；格式不合法才生成新码。
-- `stop()` 只停端口、不删除配对码文件（或保留独立配对文件）；只有面板「重置配对码」才生成新码并原子写回。
-- 验收：重启灵坞、切换 Agent 后再次链接 open-vetta，插件无需重新配对；重置后旧码立即 401。
-
-#### 2.5.2 `OpenVettaPluginService`（新，`apps/desktop/src/main/agents/plugin-vetta.ts`）
-
-参照 `DshPluginService` 的检查/校验模式，但**不写 open-vetta 宿主目录**（前一版文档已核定：`install-from-path` 由宿主做权限确认，绕过会失去合法性）。
-
-| 能力 | 行为 |
-|---|---|
-| `check()` | 拉取 `latest.json`（Release 资产优先，回退 `raw.githubusercontent.com/.../main/latest.json`），返回最新版本、notes、asset、sha256；网络失败写入 `error`，不抛到 UI |
-| `status()` | 组合：本机未安装/未知；open-vetta 适配器握手得到的插件版本（`OpenVettaAdapter` 的 `pluginVersion`，来自 hello/events）与最新版本比较，算出 `updateAvailable`；只在已连接时标「已安装 vX」，未连接不臆测本机版本 |
-| `download()` | 下载 `.vettapkg` 到 `userData/plugin-downloads/open-vetta/<version>/`，校验大小与 sha256，校验失败删除；返回本地路径；不执行安装 |
-| 安装引导 | 面板卡片：① 下载并打开所在文件夹；② 展示 Vetta Desktop → 设置 → 插件 → 从本地 `.vettapkg` 安装步骤；③ 复制配对码按钮；④（可选、默认关闭）检测到本机 `vetta` CLI 时提供「通过 Vetta CLI 安装」，执行前明确提示会在 Vetta 弹权限确认，失败不改状态 |
-| 安全 | 只接受 HTTPS（`latest.json` 与资产 URL）；强制 sha256；下载上限与 zip 限制对齐；不扫描 `~/.vetta/plugins` 目录，不读取 Vetta 会话存储 |
-
-IPC / UI：
-- `shared/ipc.ts` 新增 `OpenVettaPluginStatus`（`repo`, `latestVersion?`, `installedVersion?`（仅握手所得）, `connected`, `updateAvailable`, `downloading?`, `downloadedPath?`, `error?`, `checkedAt?`）与操作回执；`DebugStatus.openVettaPlugin?`。
-- `preload/debug.ts` 白名单新增：`checkOpenVettaPlugin()`、`downloadOpenVettaPlugin()`、`openOpenVettaPluginFolder()`（或复用通用 `showItemInFolder`）。若加 CLI 安装再单独加方法，不把任意命令开放给渲染层。
-- `renderer/debug/views.ts` 在「open-vetta 配对」区上方增加「open-vetta 插件」卡片：状态、检查更新、下载并打开位置、安装步骤说明、复制配对码；只在 `open-vetta` 被链接时高亮，避免和单 Agent 选择打架（见第三节）。
-- 适配器 `status().detail` 补充：`插件 v0.2.0 · 已连接 · 18731 · 宿主 2.20.0`（宿主版本由 hello 响应返回）。
-
-### 2.6 验收（需求 1）
+### 2.10 验收（需求 1）
 
 | # | 断言 | 测法 |
 |---|---|---|
-| 1.1 | 仓库 main 首次提交后 CI 绿灯；打 `v0.2.0` tag 发布成功，资产含 `.vettapkg`、`latest.json`、sha256 一致 | GitHub Actions 日志 + 下载比对 |
-| 1.2 | 在 Vetta 设置 → 插件安装本地 `.vettapkg`，授予权限后状态页可用并配对成功 | 真机 |
-| 1.3 | 重启灵坞后配对码不变，插件无需重新配对；重置配对码后旧码立刻 401 | 真机 + 单测 |
-| 1.4 | 灵坞面板能检查到新版本、下载校验、打开所在文件夹；篡改 sha256 的包被拒绝 | 单测 + 手动 |
-| 1.5 | 未安装/未连接时面板文案不误报「已安装」；网络失败可恢复 | 单测 |
-| 1.6 | M0b 真实事件表产出；未触发的钩子按降级路径处理，不宣称精确 waiting | 真机记录 |
+| 1.1 | 插件仓库 CI 绿灯；tag `v0.1.0` 产出 `.vettapkg` + `latest.json`，sha256 一致 | Actions + 下载核对 |
+| 1.2 | 安装插件并启用后，无需任何配对/输入，自动连接灵坞；状态页显示已连接、端口、最近事件 | 真机 |
+| 1.3 | 重启灵坞/重启 Vetta/切换 Agent 后无需重新配置即可重连 | 真机 |
+| 1.4 | 端口 18731 被占时灵坞顺延、插件自动找到可用端口 | 单测 + 真机 |
+| 1.5 | 缺少 `X-Lingwu-Bridge` 或带 `Origin` 的请求被 403；超限 413；限流 429；坏 JSON 400 | 单测 + curl |
+| 1.6 | 灵坞面板可检查更新、下载并校验 sha256、打开所在文件夹；篡改包被拒绝 | 单测 + 手动 |
+| 1.7 | `open-vetta-observer.ts`、`pairing.ts`、`AgentPairing`、配对 UI、`pairing.json` 全部不存在；全量 typecheck/test/audit 通过 | 搜索 + CI |
 
 ---
 
@@ -174,100 +264,80 @@ IPC / UI：
 
 ### 3.1 目标与边界
 
-- **目标**：当前角色任意时刻最多绑定 **0 或 1 个** Agent 适配器（`deepseek-harness` / `open-vetta` 等）。用户只能在 Agent 接入页单选一个；切换时旧适配器完全停止并清理，新适配器接管。
-- **保留**：同一 Agent 内部多会话仍全部进入 `SessionStore`，由 `AgentHost` 既有优先级/最新时间仲裁焦点。
-- **不做**：多 Agent 同时启用、跨 Agent 焦点仲裁产品化、按角色分别保存多套绑定（当前只有一只在用角色，先单槽位，数据结构可平滑升级）。
+- 当前角色任意时刻最多绑定 **0 或 1 个** Agent 适配器（`deepseek-harness` / `open-vetta` / 未来新增）。
+- 同一 Agent 内部多会话仍进入 `SessionStore`，由 `AgentHost` 既有优先级/最新时间仲裁焦点。
+- 不做：多 Agent 同时链接、跨 Agent 焦点仲裁产品化、按角色保存多套绑定（预留字段可扩展）。
+- 选中 Agent 不可用/未安装插件时保持选中，显示原因，**不自动切到其他 Agent**；宠物走 AutoDirector 或无状态。
 
 ### 3.2 数据模型与迁移
-
-`shared/ipc.ts`：
 
 ```ts
 export interface AgentSettings {
   /** 总闸；关闭时不启动任何适配器。 */
   enabled: boolean;
-  /**
-   * 与当前角色链接的唯一适配器 id。
-   * undefined/null 表示未链接任何 Agent。
-   */
+  /** 当前唯一链接的适配器 id；undefined/null 表示未链接。 */
   linkedAdapterId?: string | null;
-  /**
-   * 旧版多选开关：仅用于迁移读取，不再作为真值；
-   * 写入时镜像为 { [linkedAdapterId]: {enabled:true} }（其余 false），让旧版本降级时不至于全开。
-   */
+  /** 旧多选开关：只读迁移用；写入时镜像为只有 linkedAdapterId 为 true。 */
   adapters?: Record<string, { enabled: boolean }>;
 }
 ```
 
-迁移规则（在 `settings.ts` `normalizeAgents` 里做，纯函数可测）：
+迁移规则（`settings.ts` `normalizeAgents`）：
 
-1. 已有合法 `linkedAdapterId` → 直接使用（不存在于已注册适配器时仍保留值，运行时显示「未知适配器」并保持不启动，防止用户配置被静默清除）。
-2. 没有 `linkedAdapterId` 但有旧 `adapters`：
-   - 恰好一个 `enabled: true` → 取它；
-   - 多个 `true` → 按固定优先级 `deepseek-harness → open-vetta → 其余字典序` 取第一个，并写回 `linkedAdapterId`；
-   - 全部 `false` 或空 → `linkedAdapterId = null`；
-   - 首次迁移后在 UI/toast 提示一次「已从多选开关迁移为单 Agent 链接」。
-3. `normalizeAgents` 输出仍接受旧字段读取；保存时同步写 `linkedAdapterId` 和兼容镜像 `adapters`。
-4. 不同步 `linkedAdapterId` 到多端同步（`SYNC_FIELDS` 不含 Agent 设置，维持现状，本机行为不同步；如需同步另议）。
+1. 有合法 `linkedAdapterId` → 直接使用（即使当前未注册也保留，运行时显示未知适配器且不启动）。
+2. 否则读旧 `adapters`：
+   - 恰好一个 `enabled:true` → 取它；
+   - 多个 true → 按固定优先级 `deepseek-harness → open-vetta → 其余字典序` 取第一个；
+   - 无或全部 false → `null`；
+   - 迁移后写回 `linkedAdapterId` + 兼容镜像；UI 首次提示一次“已迁移为单 Agent 链接”。
+3. 保存时同步写 `linkedAdapterId` 与镜像 `adapters`（旧版本降级不会全开）。
+4. Agent 设置不参与多端同步（维持现状）。
 
 ### 3.3 运行时行为
 
-#### 3.3.1 `AgentHost`（`agent-host.ts`）
+- `AgentHost.isEnabled(id)` → `settings.enabled === true && settings.linkedAdapterId === id`。
+- `applySettings()` 串行化（promise 队列），避免连点切换造成 stop/start 交错或端口占用。
+- 切换固定顺序：
+  1. 旧适配器（运行中且不是目标）`await adapter.stop()`（释放 ingest 端口/观察器已无）；
+  2. `store.removeByAdapter(oldId)` + `emitSessions()`；
+  3. `sink.setAgentActive(false)` + `sink.resetAgent?.()`（清 waiting、让 AutoDirector 延迟接管）；
+  4. 目标适配器未运行且已链接 → `probe()` 成功才 `start(context)`；失败写 `lastError`，不自动切别的；
+  5. `emitFocus(焦点)` + `onChange`。
+- 事件去串扰：`contextFor` 的 `emit` 先检查“适配器 id === 当前 linked 且总闸开”，否则丢弃（防旧适配器异步残留）。
+- `AgentStatus` 增加 `linkedAdapterId`；适配器列表 `enabled` 语义变为“已链接”（仍保留字段名以减小 IPC 变动）。
+- 关闭总闸：停全部、清会话、`resetAgent`；重开恢复 `linkedAdapterId`。
 
-- `isEnabled(id)` 改为：`settings.enabled === true && settings.linkedAdapterId === id`（不再看旧 `adapters` 的逐项开关）。
-- 新增串行队列：`applySettings()` 多次快速调用（用户连点切换）必须串行，避免停/启交错造成端口或会话竞态；同一时刻只执行一个切换流程。
-- 切换流程固定顺序：
-  1. 若旧适配器在运行且不是目标 → `await adapter.stop()`（open-vetta 释放 ingest 端口）；
-  2. `store.removeByAdapter(oldId)` 并 `emitSessions()`；
-  3. `sink.setAgentActive(false)` 且 `sink.resetAgent?.()`（清掉 `waiting` 卡住状态、让 AutoDirector 延迟接管）；
-  4. 目标适配器未运行且已链接 → `probe()` 成功才 `start(context)`；失败记录 `lastError`，不自动改选其他适配器；
-  5. `emitFocus(全部会话焦点)`，`onChange`。
-- 防串扰：`contextFor` 的 `emit` 包一层检查——适配器 id 不是当前链接或总闸关闭时直接丢弃事件（防止旧适配器异步残留事件写入会话表）。
-- 状态输出 `AgentStatus` 增加 `linkedAdapterId?: string | null`；适配器列表保留每行 `enabled` 语义改为「是否链接中」，UI 不再画多个开关。
-- 不可用/未连接不是错误自动切换的理由：若选中的 Agent 不可用，显示「已链接 · 不可用：<原因>」，桌宠回到 AutoDirector，不偷偷切到另一个 Agent。
+### 3.4 设置/IPC/面板
 
-#### 3.3.2 Settings / IPC / Preload
+- `settings.setAgentLink(adapterId: string | null)`；保留 `setAgentAdapterEnabled` 兼容包装（true→setAgentLink(id)，false→仅当当前链接是该 id 时置 null）。
+- `main.ts` 新 IPC `agents:set-link`；`shared/ipc.ts` `DebugBridge.setAgentLink(adapterId|null)`；`preload/debug.ts` 白名单加该方法；`AgentStatus.linkedAdapterId`。
+- 面板 `createPluginsView`：
+  - 顶部说明「同一时间仅一个 Agent 链接当前角色」；
+  - 每行适配器：当前链接显示 badge「已链接」+「断开」；其他显示「切换为此 Agent」；不可用时可选中但显示 `不可用 · 原因`；
+  - 切换按钮点击后 disabled，成功 toast「已切换由 X 驱动，旧 Agent 已断开」；
+  - open-vetta 插件卡只在该 Agent 已链接时展开（DSH 卡同理），无关卡片不混入；
+  - 改视图后跑 `npm run audit:ui -- --strict`。
 
-- `settings.ts`：新增 `setAgentLink(adapterId: string | null)`（校验 id 非空字符串或 null；写 `agents.linkedAdapterId` 与兼容镜像；返回设置）。
-- 保留 `setAgentAdapterEnabled(id, on)` 作为兼容包装：`on=true` → `setAgentLink(id)`；`on=false` → 若当前链接是该 id 则置 null，否则不变。新渲染层只调用新方法。
-- `main.ts` IPC 新增 `agents:set-link`，参数 `adapterId: string | null`；调用 `settings.setAgentLink` → `agents.applySettings()` → 推送状态。
-- `shared/ipc.ts` 的 `DebugBridge` 增 `setAgentLink(adapterId: string | null): Promise<DebugStatus>`；`preload/debug.ts` 白名单加这一个方法。
-- `AgentStatus` 增加 `linkedAdapterId`；`AgentAdapterSummary.enabled` 文案/语义在 UI 中显示为「已链接」。
-
-#### 3.3.3 面板 UI（`renderer/debug/views.ts` 的 `createPluginsView`）
-
-- 总闸下新增一行说明：「同一时间只能把一个 Agent 链接到当前角色」。
-- 适配器列表改为单选：每行右侧不是 toggle，而是按钮/状态：
-  - 当前链接：badge「已链接」+ 按钮「断开」；
-  - 其他可用适配器：按钮「切换为此 Agent」；
-  - 不可用：按钮禁用并说明原因（仍可选中？建议允许选中但展示不可用，便于用户先选再装插件；或禁用并提示；推荐允许选中，状态行显式「不可用 · 原因」）。
-- 点击切换后的处理：按钮进入 disabled（防连点），成功后 toast「已切换由 XXX 驱动；旧 Agent 已断开」；失败 toast 错误。
-- open-vetta 相关卡片（配对码、插件下载）只在链接为 `open-vetta` 时展开显示；DeepSeek Harness 插件卡只在链接为 `deepseek-harness` 时展开，避免无关功能干扰单选语义。
-- 会话列表仍只显示当前适配器会话（运行时已保证）。
-- 改渲染层后必须跑 `npm run audit:ui -- --strict`。
-
-### 3.4 测试与验收（需求 2）
+### 3.5 测试与验收（需求 2）
 
 | # | 断言 | 测法 |
 |---|---|---|
-| 2.1 | 开启总闸并链接 A 时，仅 A 的 `start()` 被调用，B 保持停止；链接 B 后 A `stop()`、B `start()` | `agent-host.test.mjs` 用假适配器记录调用 |
-| 2.2 | 切换时旧会话清空、`resetAgent` 被调用、不卡 `waiting`；旧适配器异步 emit 被丢弃 | 单测 |
-| 2.3 | 快速连续切换 5 次最终只运行最后一个链接的适配器，无并发 start/stop | 单测（promise 栅栏） |
-| 2.4 | 旧配置 `adapters` 多开 → 迁移为单选且规则确定；回写兼容镜像只有一项 true | `settings.test.mjs` |
-| 2.5 | 选中的适配器不可用时保持链接、不自动切其他 Agent；AutoDirector 接管 | 单测 + 面板 |
-| 2.6 | 重启应用后链接保持；open-vetta 配对码不因切换/重启改变 | 真机 + 单测 |
-| 2.7 | 关闭总闸停止全部并复位；重新开启恢复原链接 | 单测 + 面板 |
-| 2.8 | 面板只有单选链接操作；`typecheck && test && audit:ui --strict` 全绿 | CI |
+| 2.1 | 链接 A 仅 A `start()`；切 B 时 A `stop()`、B `start()` | `agent-host.test.mjs` 假适配器 |
+| 2.2 | 切换清旧会话、调用 `resetAgent`、旧适配器异步事件被丢弃 | 单测 |
+| 2.3 | 快速连点切换 5 次只运行最后目标，无并发 start/stop | 串行队列测试 |
+| 2.4 | 旧多开 `adapters` 迁移确定；镜像只有一项 true | `settings.test.mjs` |
+| 2.5 | 选中适配器不可用时保持链接不自动切；AutoDirector 接管 | 单测 + 面板 |
+| 2.6 | 重启保持链接；关闭总闸复位，重开恢复原链接 | 真机 + 单测 |
+| 2.7 | 面板只有单选/断开；`typecheck && test && audit:ui --strict` 全绿 | CI |
 
 ---
 
-## 四、需求 3：角色库——复制 Skill 规则、生成标准角色包 / 角色 Git 仓库、版本维护
+## 四、需求 3：角色库——复制 Skill 规则、生成标准包 / 角色 Git 仓库、版本维护
 
-### 4.1 角色创作 Skill（规则集）
+### 4.1 角色创作 Skill（单一真相）
 
-- **定位**：一份自包含、可整段复制给编码 Agent（Codex / Claude Code / open-vetta 等）或人的 `SKILL.md`，指导其从零或从现有角色构建、校验、发布并持续维护灵坞角色包。
-- **单一真相文件**：`apps/desktop/resources/skills/lingwu-character/SKILL.md`（随应用打包，`extraResources` 带出）。应用内「复制 Skill 规则」与生成仓库时写入仓库的 `SKILL.md`/`AGENTS.md` 必须来自同一文件；测试断言哈希一致，禁止两份手写文本漂移。
-- **文件头（frontmatter）**：
+- 资源文件：`apps/desktop/resources/skills/lingwu-character/SKILL.md`（打包进 `extraResources`；应用内复制与生成仓库写入的 `SKILL.md` 必须同源，测试校验 sha256）。
+- frontmatter：
 
 ```markdown
 ---
@@ -278,96 +348,82 @@ packFormat: homeport-pack/2
 ---
 ```
 
-- **内容必须完整覆盖（不能是摘要或省略版）**：
-  1. `homeport-pack/2` 全部字段：`format/id/version/channel/name/character/description/author/license/homepage/minApp/update.url/portrait`；`id` 正则 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`；semver。
-  2. 四个基础场景 `idle / working / resting / feedback` 与状态映射、回落链；扩展场景 `binds` 规则；动作字段 `scene/animation/loop/states/autoDuration`；`states` 只能取 8 态；`loop:false` 只允许 `done/error` 终态动作；允许媒体仅 `.webm/.mp4`（动作）与 `portrait.png/jpg/jpeg/webp`、`master.*`（头像/母图）；单包动作数上限 500；旧格式 `character-forge/1`、`pet-pack-state/1` 迁移到 v2 的做法。
-  3. 目录结构模板（按场景分目录，如 `idle/a.webm`；根目录 `states.json`、头像、`LICENSE-ZH.txt`、`LICENSE-EN.txt`、`README.md`）。
-  4. 本地校验命令与判据：`npm run pack:validate -- <包> --strict`（在灵坞主仓运行），以及校验器覆盖项（缺场景警告、坏媒体、非法 `states`、`binds` 冲突、`autoDuration`、版本一致）。
-  5. Git 仓库工作流：`main` 分支、`.gitattributes` LF、`.gitignore`、CI 校验、tag 规范 `pack-<id>-v<version>`、Release 资产（`.petpkg`、`<id>.update.json`）、`homeport-update/1` 清单字段与 sha256、`update.url` 两种托管（raw / jsDelivr，GitHub raw 对大文件不稳定时用 jsDelivr）。
-  6. 版本维护循环：修改 → `version` 按 semver 升级（内容更新升 patch/minor，结构/状态语义变化升 minor/major）→ CHANGELOG/发布说明 → 提交 → tag → CI 发布 → 灵坞角色库检查更新（自动下载/安装后可回退上一版）→ 同步冲突处理（`id` 一致才能原地更新）。
-  7. 合规与安全：角色素材必须自附 `LICENSE-ZH.txt`/`LICENSE-EN.txt`；保留原作者署名与许可（如 CC BY-NC 4.0）；不得删改许可文件；包内不得放可执行文件/密钥；路径不得含 `..`。
-  8. 验收清单：导入灵坞不报错；四基础场景齐全；8 态状态树逐态有动作；`autoDuration`/`states` 指向合理；`--strict` 无警告；更新通道可检查。
-  9. 附：面向 Agent 的执行步骤（先读后改、每次改动跑校验、不要凭空改版本号）。
-- **复制入口与行为**：
-  - 角色库顶部/「自定义角色」区提供「复制 Skill 规则（完整）」按钮；`main` 用 `clipboard.writeText` 写入完整文件（含 frontmatter），成功后 toast「已复制完整规则（N 字）」；不截断。
-  - 对某个具体角色，额外提供「复制带参数版本」：完整规则 + 末尾附加 `## 当前角色` 块（id/name/version/场景摘要/更新通道），同样全文复制。
-  - 复制内容不做 Markdown 转义；换行统一 LF；复制失败（clipboard 不可用）提示用户手动打开文件（提供「查看规则文件」）。
+- 正文必须完整覆盖（不能省略）：
+  1. `homeport-pack/2` 全部字段与校验规则：`format/id/version/channel/name/description/author/license/homepage/minApp/update.url/portrait`；`id` 正则、semver、缺 id/version 的后果。
+  2. 四个基础场景 `idle/working/resting/feedback` → 组 `idle/work/rest/alert` → 8 态映射与回落链；扩展场景 `binds`（显式绑定才参与、优先于基础、key 不与基础/key/core 组名冲突）；动作字段 `scene/animation/loop/states/autoDuration`；`states` 8 态子集、`states:[]` 仅手动；`loop:false` 仅 `done/error` 终态动作；媒体扩展名 `.webm/.mp4`（动作）、`portrait.png/jpg/jpeg/webp`、`master.*`；单包最多 500 动作；旧格式 `character-forge/1`、`pet-pack-state/1` 迁移到 v2。
+  3. 目录模板：`states.json`、四个场景目录、`portrait.png`、`LICENSE-ZH.txt`/`LICENSE-EN.txt`、`README.md`。
+  4. 校验：`npm run pack:validate -- <包> --strict`；检查项（缺场景警告、坏媒体、非法 `states`/`binds`、`autoDuration`、版本一致、`loop:false` 限制、严格模式零警告）。
+  5. Git/发布工作流：LF 的 `.gitattributes`、`.gitignore`、CI 校验、tag 规范 `pack-<id>-v<version>`、Release 资产 `.petpkg` + `<id>.update.json`、`homeport-update/1` 清单字段与 sha256、`update.url`（jsDelivr 优先，raw 备选）。
+  6. 版本维护循环：改内容 → `states.json.version` 按 semver 升级（patch 修正/替换素材，minor 新增场景或状态标签，major 破坏结构）→ CHANGELOG → 提交 → tag → CI 发布 → 灵坞检查更新 → 原子安装/回退；`id` 必须稳定才能原地更新。
+  7. 合规与安全：素材自带许可文件；不得删除署名/许可；不放可执行文件/密钥；路径不含 `..`；包内路径 NFC/正斜杠。
+  8. 验收清单与 Agent 执行步骤：先读后改、每次改动跑校验、不要凭空改版本号。
+
+- 复制入口：
+  - 角色库顶部「复制 Skill 规则（完整）」→ 主进程 `clipboard.writeText` 写入完整文件；toast「已复制完整规则（N 字）」；不截断。
+  - 角色卡片「复制带参数 Skill」→ 完整规则 + 文档末尾附加 `## 当前角色` 块（id/name/version/场景摘要/更新通道）。
+  - 复制失败提示并可「查看规则文件」（`openPath`/`showItemInFolder`）。
 
 ### 4.2 生成标准角色包
 
-两条路径，统一由一个纯逻辑模块 `character-scaffold.ts` 生成，走与 `buildExportPack` 相同的 v2 规范，生成后必须用 `inspectEntries(readZipSafely(bytes))` 校验。
+统一由纯逻辑模块 `character-scaffold.ts` 生成，与 `buildExportPack` 共用 `homeport-pack/2`，生成后必须用 `inspectEntries(readZipSafely(bytes))` 校验。
 
-#### A. 从模板新建（「新建角色包」）
+#### A. 从模板新建（角色库「新建角色」）
 
-- 入口：角色库底部「新建角色」卡片 → 选「标准角色包」或「角色 Git 仓库」。
-- 表单字段（面板内简单表单或原生对话框，遵循现有 UI 组件，不新造重组件）：
-  - `id`（必填，实时校验正则与目录占用）；
-  - `name`、`description`、`author`、`license`（选填，但 `license` 缺省时警告）；
-  - `version`（默认 `1.0.0`）；
-  - 输出目录（系统目录选择框）；在其下建 `<id>/`，已存在且非空则拒绝覆盖，要求换名或换目录；写入用 staging + rename 原子完成。
-- 产物（标准包目录 + 可直接导入的 `.petpkg`）：
-  - `states.json`：v2 最小合法清单，四个基础场景齐全，每个基础场景至少 1 个动作，动作带合理 `states` 与 `autoDuration`（如 idle `["offline","idle"]`、working `["thinking","working"]`、resting `["paused"]`、feedback `["waiting","done","error"]`）。
-  - 占位素材：随应用提供一个极小的 CC0 占位动画（`resources/character-template/placeholder.webm`，≤ 几百 KB，由仓库构建脚本生成并提交，许可随模板声明），复制到四个场景目录；`states.json` 标注场景名「占位动作（请替换）」。这样生成的包**立刻可安装验证链路**，用户替换素材即可，不出现「装不进去」的坏包。
-  - `portrait.png`（可选占位或留空，缺失只告警不失败）、`LICENSE-ZH.txt`/`LICENSE-EN.txt` 模板（明确提示需填写真实许可与署名）、`README.md`（按模板填 id/version/结构/安装/发布说明）、`SKILL.md`（同 §4.1 完整规则）。
-  - 打 `.petpkg`：`<id>-<version>.petpkg`，条目为清单 + 媒体 + 许可 + README；ZIP 名称 NFC、正斜杠、禁止目录穿越。
-- 生成完成后提供「立即导入」按钮（复用现有 `importPack` 流程，激活或仅加入库由用户决定；建议默认导入并设为当前角色，和现有导入一致）与「打开所在文件夹」。
+- 表单字段：`id`（必填，正则校验、检查目标占用）、`name`、`description`、`author`、`license`、`version`（默认 `1.0.0`）、输出目录。
+- 输出目录下建 `<id>/`；目标已存在且非空则拒绝；staging + rename 原子写，失败不留半成品。
+- 产物目录（可直接导入，也是 Git 仓库的初始内容）：
+  - `states.json`：v2 最小合法清单，四个基础场景齐全各 ≥1 段，带推荐 `states`/`autoDuration`（idle `["offline","idle"]` [30–70s]；working `["thinking","working"]` [90–180s]；resting `["paused"]` [60–120s]；feedback `["waiting","done","error"]` [20–40s]）；
+  - 占位动画：`resources/character-template/placeholder.webm`（应用自带 CC0 极小 WebM，≤几百 KB，四个场景各一份），场景名标「占位动作（请替换）」；保证生成的包立刻可导入验证；
+  - `portrait.png` 可选占位（缺失只告警）；`LICENSE-ZH.txt`/`LICENSE-EN.txt` 模板（提示填写真实许可与署名）；`README.md`（id/version/结构/安装/发布）；`SKILL.md`（同 §4.1 全文）。
+- 同时打一份 `<id>-<version>.petpkg`；完成后按钮：「立即导入」（复用现有 importPack 流程，默认设为当前角色）、「打开所在文件夹」。
 
-#### B. 从已装角色生成标准包
+#### B. 从已装角色导出标准包
 
-- 复用并增强现有「导出」：`buildExportPack` 已经会优先原样使用 `pack.zip`，旧清单则补 v2 `id/version`；增加：
-  - 导出前 `inspectEntries` 严格校验并在预览/回执里列出警告（缺基础场景、缺许可、跳过动作等）；
-  - 若旧角色缺 `id`/`version`，在向导中让用户确认/填写 id、版本再打包（不再静默 `character` / `1.0.0`）；
-  - 可选「同时升级版本号」勾选（默认不改，改则写回新版本号并提示旧版可回退）；
-  - 导出成功后回执附带校验结果与路径；不改现有导出 IPC 契约的前提下扩展字段。
+- 复用现有 `buildExportPack`（优先使用 `pack.zip`，否则按角色视图重建 v2 清单并打包），增强：
+  - 导出前跑 `inspectEntries` 并展示警告（缺场景、缺许可、跳过动作等）；
+  - 旧角色缺 `id`/`version` 时向用户确认 id/version，不再静默默认；
+  - 可选「导出时把版本号升到 x.y.z」（默认不改；改则写回新版本并提示上一版可回退）；
+  - 完成后回执带校验结果与路径，可打开所在文件夹。
 
 ### 4.3 生成角色 Git 仓库
 
-- 入口：角色卡片「更多」/新建角色向导选择「角色 Git 仓库」；两条来源：
-  1. **从新建模板**：§4.2 A 的目录 + 仓库附加文件，`git init -b main` 并首次提交。
-  2. **从已装角色生成**：
-     - 若角色目录有原始 `pack.zip`：读取其条目（保留作者原始目录结构、许可、README、附加图片），只修补/规范化清单（`patchManifest` 同类逻辑，保留未知字段；确保 `format: homeport-pack/2`、`id`、`version`），排除应用产物 `index.json`、`pack.zip`、`.previous/`；
-     - 若没有 `pack.zip`（例如同步来的或旧安装）：根据 `CharacterView.scenes` + `character.files`（安装目录是拍平的文件）重建嵌套目录：`<scene.key>/<安全文件名>`，重写 `states.json` 的 `animation` 路径；重名文件按现有去重规则换名并在清单同步引用；
-     - 媒体保持二进制原样，不做转码；路径统一 NFC + 正斜杠。
-- 仓库结构（对齐官方 `Bsheepcoder/lingwu-character-dafiyu`，并补齐跨平台脚本）：
+两条来源，共用同一模板与仓库骨架：
+
+1. **从新建模板**：§4.2 A 的目录 + 仓库附加文件，`git init -b main` + 首次提交。
+2. **从已装角色生成**（角色卡片「生成 Git 仓库」）：
+   - 有原始 `pack.zip`：读出条目（保留原目录结构、许可、README、附加图片），只规范化/升级清单（确保 `format/id/version/update.url`，保留未知字段），排除 `index.json`、`pack.zip`、`.previous/`；
+   - 无 `pack.zip`：按 `CharacterView.scenes` + `character.files` 重建场景目录，重写 `states.json` 的 `animation` 路径；重名按现有去重规则换名并同步清单；媒体二进制原样不改；
+   - 路径统一 NFC/正斜杠；生成后跑严格校验。
+
+仓库结构（对齐官方示例 `Bsheepcoder/lingwu-character-dafiyu`）：
 
 ```
 <id>/
-├─ states.json                        # homeport-pack/2，id/version/update.url
-├─ README.md                          # 项目说明、安装、远程更新、目录结构、许可
-├─ SKILL.md                           # 与内置 Skill 同一份完整规则（哈希一致）
-├─ AGENTS.md                          # 给编码 Agent 的仓库级约定（引用/等同 SKILL.md 要点）
-├─ LICENSE-ZH.txt / LICENSE-EN.txt    # 保留原许可；新建则模板并提示填写
-├─ portrait.png / three-view.png      # 可选
-├─ idle/ working/ resting/ feedback/  # 动作媒体（按场景分目录）
+├─ states.json
+├─ README.md
+├─ SKILL.md                 # 与内置 Skill 同源
+├─ AGENTS.md                # 仓库级 Agent 约定（引用/要点）
+├─ LICENSE-ZH.txt / LICENSE-EN.txt
+├─ portrait.png / three-view.png（可选）
+├─ idle/ working/ resting/ feedback/
 ├─ scripts/
-│  ├─ build-pack.mjs                  # 跨平台打 <id>-<version>.petpkg（fflate devDependency，纯 node）
-│  └─ make-update-manifest.mjs        # 生成 <id>.update.json（homeport-update/1 + sha256 + size）
+│  ├─ build-pack.mjs        # 打 <id>-<version>.petpkg（fflate devDependency）
+│  └─ make-update-manifest.mjs # 生成 <id>.update.json（homeport-update/1 + sha256 + size）
 ├─ .github/workflows/
-│  ├─ validate.yml                    # push/PR：校验清单、版本、媒体引用、strict 规则
-│  └─ release.yml                     # tag pack-<id>-v* → 校验版本=tag → 打包含清单与发布说明
-├─ .gitattributes                     # 文本统一 LF；*.webm/*.png 等 binary
-├─ .gitignore                         # dist/、.DS_Store、缓存
-└─ package.json                       # scripts: build/validate/update-manifest，devDependencies: fflate
+│  ├─ validate.yml          # push/PR：校验清单、版本、媒体引用、strict
+│  └─ release.yml           # tag pack-<id>-v*：版本=tag → 打包+发布
+├─ .gitattributes           # 文本 LF；*.webm/*.png 等 binary
+├─ .gitignore               # dist/、.DS_Store、缓存
+└─ package.json             # scripts: validate/build/update-manifest; devDependencies: fflate
 ```
 
-- `update.url` 可选：向导中填 GitHub 仓库地址（`owner/repo`）时，生成 `https://cdn.jsdelivr.net/gh/<owner>/<repo>@latest/<id>.update.latest.json`（若用户不用 jsDelivr 可改成 raw URL 并提示大文件限制）；未填则清单写 `update: {}` 省略并在 README 指导后续补。
-- Git 初始化：
-  - 检测本机 `git`；存在则 `git init -b main`、写 `.gitattributes` 防 CRLF、`git add -A`、尝试 initial commit（`chore: 初始化角色包 <id> v<version>`）。若本机未配置 `user.name`/`user.email`，不修改全局配置，不提交，提示用户配置后自行提交；
-  - 不存在 `git` 时仍生成完整文件并提示手动 `git init`；
-  - 绝不把 token 写入 `.git/config` 或输出到日志。
-- GitHub 远程发布（分阶段）：
-  - **v1（本次）**：本地仓库 + 提示下一步命令（`gh repo create` 或 `git remote add origin ... && git push -u origin main`）+ 打 tag 说明；不做自动建仓。
-  - **v2（可选，后置）**：若用户已在灵坞设置连接 GitHub，可在明确确认后调用 API 创建仓库并推送（需 `repo`/`Contents: write` 权限校验、失败可重试、绝不静默复用令牌）；不是本次必做。
-- 版本持续维护：
-  - 规范写入 Skill/README：改内容 → 升 `states.json.version` 与 `package.json.version` → 更新 CHANGELOG/发布说明 → `npm run validate` → 提交 → `git tag pack-<id>-v<version>` → push tag → Actions 发布 Release（`.petpkg` + `<id>.update.json`）→ 灵坞角色库「检查更新」/启动自动检查 → 原子安装保留上一版 → 可回退。
-  - 生成的 `states.json` 自带 `update.url` 时，导入灵坞后角色卡片直接显示更新通道；也可在卡片里手动粘贴仓库清单地址（现有 `characterUpdateSources` 能力）。
+- `update.url`：向导填写 `owner/repo` 时生成 `https://cdn.jsdelivr.net/gh/<owner>/<repo>@latest/<id>.update.latest.json`；未填省略 `update` 并在 README 指导后续补；用户也可回灵坞卡片手动粘贴更新通道。
+- Git 初始化：检测本机 `git`；有则 `git init -b main`、写 `.gitattributes`、`git add -A`、尝试首次提交（无 `user.name/email` 时不改全局配置、不提交，只提示）；无 git 则生成完整文件并给出手动命令。
+- 推送指引：输出 `git remote add origin <url> && git push -u origin main` 与打 tag 命令；**v1 不自动创建 GitHub 仓库**。后续（可选）才接入 GitHub token 建仓/推送，需显式确认、校验权限、不写凭据到仓库或日志。
+- 版本维护：`README` 与 `SKILL.md` 写清 `version`/`package.json.version` 同步升级、CHANGELOG、tag `pack-<id>-v<version>`、CI 发布 `.petpkg` + update manifest → 灵坞角色库检查更新/自动下载/原子安装/回退上一版。
 
-### 4.4 UI / IPC / 资源改动
+### 4.4 UI / IPC / 资源
 
-- 角色库（`renderer/debug/views.ts`）：
-  - 顶部操作区增加「复制 Skill 规则」按钮和「新建角色」入口；角色卡片操作区增加「生成 Git 仓库」与「复制带参数 Skill」；
-  - 向导可用原生 `dialog`（选择目录、保存） + 面板内轻量表单（复用现有 `textField`/`button`/`card`，不新增 CSS 类；若必须新增，按 `audit:ui --strict` 清理样式债）；
-  - 导出/生成成功后 toast +「打开所在文件夹」按钮（`shell.showItemInFolder` 放在主进程方法里，白名单只加必要的方法）。
 - `shared/ipc.ts` 新增：
 
 ```ts
@@ -375,7 +431,6 @@ export interface CharacterSkillInfo {
   name: string;
   version: string;
   packFormat: string;
-  /** 完整规则文本（与资源文件逐字一致）。 */
   content: string;
   sha256: string;
 }
@@ -386,9 +441,7 @@ export interface CharacterScaffoldInput {
   author?: string;
   license?: string;
   version?: string;
-  /** 生成类型：标准包目录 / 角色 Git 仓库。 */
   kind: "pack" | "repo";
-  /** 可选：GitHub owner/repo，用于预填 update.url。 */
   repo?: string;
 }
 export interface CharacterScaffoldResult {
@@ -400,81 +453,75 @@ export interface CharacterScaffoldResult {
 }
 ```
 
-  `DebugBridge` 新方法（白名单一一对应）：`getCharacterSkill(): Promise<CharacterSkillInfo>`、`copyCharacterSkill(opts?)`（主进程 `clipboard.writeText`，避免 renderer 剪贴板权限差异）、`createCharacterScaffold(input)`（主进程弹目录选择或由渲染层先选目录）、`createCharacterRepoFrom(id)`、`showCharacterFolder(id)`。
-- 主进程新模块：
-  - `main/character-skill.ts`：读取资源文件、sha256、可选拼当前角色参数块；
-  - `main/character-scaffold.ts`：纯生成逻辑（不 import electron，便于单测）；
-  - `main/dev-panel.ts` / `main/main.ts`：接 IPC、弹目录对话框、调用生成后再走既有导入流程；
-  - `extraResources` 增加 `resources/skills` 与 `resources/character-template`；开发态与打包态的路径解析统一（仿照内置角色目录定位方式）。
-- 资源：
-  - `apps/desktop/resources/skills/lingwu-character/SKILL.md`；
-  - `apps/desktop/resources/character-template/`（`states.json` 模板片段、占位 `placeholder.webm`、`portrait` 缺省策略、许可与 README 模板、仓库脚本与 workflow 模板、`AGENTS.md` 模板）。模板文件放资源目录而不是字符串常量，便于评审与校验。
-- 测试（`apps/desktop/test/`）：
-  - `character-skill.test.mjs`：资源存在、frontmatter 完整、复制内容与生成仓库内 `SKILL.md` sha256 相同；
-  - `character-scaffold.test.mjs`：新建包清单通过 `inspectEntries`、生成 zip 解压/校验 strict 无错误、四基础场景覆盖 8 态、非法 id/version 拒绝、目标非空拒绝覆盖、从旧格式角色生成仓库时清单升级为 v2 且媒体引用重写正确、保留原许可、无 `index.json/pack.zip` 泄漏；
-  - `character-repo.test.mjs`：仓库结构/脚本/workflow 存在；git 可用时 init + 提交成功（临时目录，需跳过无 git 环境）；`.gitattributes` LF；tag 模板中版本一致检查逻辑单测（把 workflow 使用的版本校验抽成可测脚本函数）。
-- 文档更新：`docs/design/README.md` 加本方案索引；`docs/spec/homeport-pack-2.md` 若 Skill 中引用到的细节有补充说明（不改变格式版本）；插件仓库 README 写安装/配对/更新链路。
+- `DebugBridge` 新方法（preload 白名单一一对应）：
+  - `getCharacterSkill(): Promise<CharacterSkillInfo>`
+  - `copyCharacterSkill(targetId?: string): Promise<{ ok: boolean; chars: number; message: string }>`（主进程 `clipboard.writeText`）
+  - `createCharacterScaffold(input: CharacterScaffoldInput): Promise<CharacterScaffoldResult>`（主进程弹目录选择/校验/写盘/打包/导入联动）
+  - `createCharacterRepoFrom(id: string): Promise<CharacterScaffoldResult>`
+  - `showCharacterFolder(id: string): void`
+- 主进程模块：`character-skill.ts`、`character-scaffold.ts`、`character-repo.ts`（纯生成，可单测）；`dev-panel.ts`/`main.ts` 接 IPC 和目录对话框。
+- 资源目录：`resources/skills/lingwu-character/SKILL.md`、`resources/character-template/**`（列表/占位/许可/README/scripts/workflows/AGENTS）；`extraResources` 增加两项；开发态/打包态路径统一解析。
+- 面板 `views.ts`：角色库顶部加「复制 Skill 规则」「新建角色」；角色卡加「复制带参数 Skill」「生成 Git 仓库」；操作后 toast + 打开文件夹；不新增未清理的 CSS 类，改完跑 `audit:ui -- --strict`。
 
-### 4.5 验收（需求 3）
+### 4.5 测试与验收（需求 3）
 
 | # | 断言 | 测法 |
 |---|---|---|
-| 3.1 | 角色库「复制 Skill 规则」一键把完整 `SKILL.md` 写入剪贴板（字数/哈希与资源一致，无截断） | 单测 + 手动粘贴核对 |
-| 3.2 | 新建标准包：生成目录与 `.petpkg`，`pack:validate -- <petpkg> --strict` 通过，可导入灵坞并在状态树 8 态都有动作 | 自动化 + 手动 |
-| 3.3 | 非法 id/版本、非空目录拒绝并给出可读提示；生成失败不留下半成品 | 单测 |
-| 3.4 | 从已装角色（旧格式/有 `pack.zip`/无 `pack.zip` 三种）生成仓库后，文件可重新打包并通过严格校验，许可/署名未丢失 | 单测 |
-| 3.5 | 生成的角色仓库含 Skill、README、LICENSE 模板、CI/Release 工作流、脚本；`git init` 后首次提交成功（环境有 git 时） | 单测 + 手动 |
-| 3.6 | 仓库打 `pack-<id>-v<version>` tag 后 workflow 能产出 Release（版本不一致必失败） | 在示例仓库跑一遍 |
-| 3.7 | 生成角色的 `update.url`/手动更新通道可被灵坞检查更新，更新后保持上一版可回退 | 真机 |
-| 3.8 | 面板改动后 `npm run audit:ui -- --strict` 通过；新增资源在打包产物中存在 | CI + 打包检查 |
+| 3.1 | 一键复制写入完整 `SKILL.md`，字数/哈希与资源一致，无截断 | 单测 + 手动粘贴 |
+| 3.2 | 新建标准包目录与 `.petpkg` 通过 `pack:validate --strict`，可导入且 8 态有动作 | 自动化 + 手动 |
+| 3.3 | 非法 id/version、非空目录拒绝且不留下半成品 | 单测 |
+| 3.4 | 三种来源（有 pack.zip / 无 pack.zip / 旧格式）生成仓库后重新打包通过严格校验，许可与署名不丢 | 单测 |
+| 3.5 | 仓库含 Skill/README/LICENSE/CI/Release 脚本/workflow；有 git 时初始化+首提交成功 | 单测 + 手动 |
+| 3.6 | 示例仓库打 `pack-<id>-v<version>` 后 workflow 产出 Release；版本不一致必失败 | 示例仓库跑通 |
+| 3.7 | 生成角色的 `update.url`/手动通道可被灵坞检查更新，更新后可回退 | 真机 |
+| 3.8 | 面板改动通过 `audit:ui -- --strict`；新增资源在打包产物中存在 | CI + 打包检查 |
 
 ---
 
-## 五、总体改动清单（文件级）
+## 五、文件级改动清单
 
 ### 5.1 新仓库 `Bsheepcoder/lingwu-plugin-vetta`
 
-见 §2.2；首次提交从 `plugins/lingwu-pet-bridge` 迁移并补齐测试/工作流；随后本仓删除 `plugins/lingwu-pet-bridge/`（保留桌面侧协议测试）。
+按 §2.2 建仓库并从本仓 `plugins/lingwu-pet-bridge` 迁移源码；改 id/包名/状态页/网络请求头/删除配对存储与权限；补测试/CI/Release；随后本仓删除 `plugins/lingwu-pet-bridge/`。
 
-### 5.2 灵坞主仓改动
+### 5.2 灵坞主仓
 
 | 文件 | 改动 |
 |---|---|
-| `apps/desktop/src/main/agents/adapters/open-vetta.ts` | 启动读回配对码；`stop` 不删配对码；`detail` 加宿主/插件版本；配对接口配合 |
-| `apps/desktop/src/main/agents/pairing.ts` | 读配对文件辅助函数；常量时间比较保持不变 |
-| `apps/desktop/src/main/agents/plugin-vetta.ts`（新） | `OpenVettaPluginService`：check/status/download/校验/打开文件夹；可选 CLI 安装后置 |
-| `apps/desktop/src/main/agents/agent-host.ts` | 单链接 `isEnabled`；串行 `applySettings`；切换清理/复位；丢弃非链接适配器事件；`AgentStatus.linkedAdapterId` |
-| `apps/desktop/src/main/agents/index.ts` | 适配器注册列表不变；补充 linkedAdapterId 说明 |
-| `apps/desktop/src/main/settings.ts` | `AgentSettings.linkedAdapterId` 迁移/归一/写兼容镜像；`setAgentLink`；保留旧方法包装 |
-| `apps/desktop/src/main/character-skill.ts`（新） | 加载 Skill 资源、哈希、复制文本 |
-| `apps/desktop/src/main/character-scaffold.ts`（新） | 标准包 / 仓库生成纯逻辑、模板渲染、zip、目录安全、清单校验 |
-| `apps/desktop/src/main/dev-panel.ts` | 目录选择对话框、复制/生成 IPC 实现、导入联动 |
-| `apps/desktop/src/main/main.ts` | 装配 `OpenVettaPluginService`、注册 IPC（`agents:set-link`、Skill/生成/插件操作） |
-| `apps/desktop/src/shared/ipc.ts` | `AgentSettings`、`AgentStatus`、`OpenVettaPluginStatus`、`CharacterSkillInfo`/`CharacterScaffold*`、`DebugBridge` 方法 |
-| `apps/desktop/src/preload/debug.ts` | 白名单新增上述方法（只加必需项） |
-| `apps/desktop/src/renderer/debug/views.ts` | Agent 接入改单选链接 + open-vetta 插件卡；角色库加 Skill/新建/生成仓库入口；卡片操作区扩展 |
+| 删除 `apps/desktop/src/main/agents/pairing.ts` | 配对机制移除 |
+| 删除 `apps/desktop/src/main/agents/open-vetta-observer.ts` + 测试 | 统一走插件，不再日志观察 |
+| `apps/desktop/src/main/agents/ingest-server.ts` | 去掉 token/Authorization；加 `X-Lingwu-Bridge` 与 `Origin` 403；保留端口段/限流/64KB/校验 |
+| `apps/desktop/src/main/agents/adapters/open-vetta.ts` | 去 code/pairing/bridge.json/observer；detail 文案；仅 ingest |
+| `apps/desktop/src/main/agents/agent-host.ts` | 单链接 `isEnabled`；`applySettings` 串行；切换清理/复位；丢弃非链接事件；`linkedAdapterId` |
+| `apps/desktop/src/main/agents/plugin-vetta.ts`（新） | `OpenVettaPluginService`：check/status/download/open folder |
+| `apps/desktop/src/main/settings.ts` | `linkedAdapterId` 迁移/归一/镜像；`setAgentLink`；兼容旧方法 |
+| `apps/desktop/src/main/character-skill.ts`（新） | 读 Skill 资源、sha256、复制文本 |
+| `apps/desktop/src/main/character-scaffold.ts` / `character-repo.ts`（新） | 标准包与仓库生成、zip、校验、git init 提示 |
+| `apps/desktop/src/main/dev-panel.ts` | 目录选择对话框、复制/生成/打开文件夹 IPC |
+| `apps/desktop/src/main/main.ts` | 去 pairing 参数/IPC；接 `OpenVettaPluginService`、`agents:set-link`、角色 Skill/生成 IPC；bundle 资源路径 |
+| `apps/desktop/src/shared/ipc.ts` | 删 `AgentPairing`/`agentPairing`/`resetAgentPairing`；加 `linkedAdapterId`、`OpenVettaPluginStatus`、`CharacterSkillInfo/Scaffold*`、新 `DebugBridge` 方法 |
+| `apps/desktop/src/preload/debug.ts` | 同步白名单（删 resetAgentPairing，加新方法） |
+| `apps/desktop/src/renderer/debug/views.ts` | Agent 页单选链接 + open-vetta 插件卡（无配对）；角色库 Skill/新建/仓库入口 |
 | `apps/desktop/resources/skills/lingwu-character/SKILL.md`（新） | 完整角色创作规则 |
-| `apps/desktop/resources/character-template/**`（新） | 模板清单/占位素材/许可/README/scripts/workflows |
-| `apps/desktop/package.json` | `extraResources` 增加 skills 与 character-template |
-| `apps/desktop/test/*` | `agent-link.test.mjs`、`open-vetta-plugin.test.mjs`、`character-skill.test.mjs`、`character-scaffold.test.mjs`、`character-repo.test.mjs`；更新 `agent-host.test.mjs`、`settings.test.mjs`、`open-vetta-adapter.test.mjs` |
-| `docs/design/README.md` | 加本方案索引 |
-| `docs/design/Agent接入与场景动作完整方案.md` | 标注 §4.2 插件源码/发布仓库迁移为 `lingwu-plugin-vetta`（保留历史结论） |
+| `apps/desktop/resources/character-template/**`（新） | 模板、占位素材、许可、脚本、workflows |
+| `apps/desktop/package.json` | `extraResources` 加 skills/character-template |
+| `apps/desktop/test/*` | 删配对测试/观察器测试；补 `agent-link.test.mjs`、`open-vetta-plugin.test.mjs`、`character-skill.test.mjs`、`character-scaffold.test.mjs`、`character-repo.test.mjs`；更新 ingest/adapter/settings/agent-host 测试 |
+| `docs/design/README.md` | 加本方案索引；旧方案配对章节标注被本方案取代 |
+| `docs/design/Agent接入与场景动作完整方案.md` | §4.2 标注：配对与日志观察已由本方案移除，统一 `lingwu-plugin-vetta` |
 
-不改：`packages/core` 状态机与 8 态（本次不需要改）；`homeport-pack/2` 格式版本（只新增可选模板/仓库约定，不破坏旧包）；桌宠窗口渲染层；open-vetta 宿主文件。
+不改：`packages/core` 8 态与状态机；`homeport-pack/2` 格式版本；桌宠窗口渲染层；open-vetta 宿主文件。
 
 ---
 
-## 六、里程碑与工作量（约 7.5–10.5 人日）
+## 六、里程碑与工作量（约 8–11 人日）
 
 | 阶段 | 内容 | 估时 | 验收 |
 |---|---|---:|---|
-| P0 核验与仓库初始化 | M0b 真实事件表复核（沿用基线门禁）；初始化 `lingwu-plugin-vetta` 空仓库首提交；配对码持久化修复 | 0.5–1d | 仓库可推送；重启配对不丢；事件表有结论 |
-| P1 open-vetta 插件与灵坞侧支持 | 插件测试/CI/Release 工作流；`OpenVettaPluginService` + IPC + 面板卡片 + 安装引导；联调真机安装/配对/升级 | 2.5–3d | §2.6 验收 1.1–1.6 |
-| P2 单 Agent 链接 | 设置迁移、AgentHost 互斥/串行/复位、IPC/Preload、面板单选 UI、单测 | 1.5–2d | §3.4 验收 2.1–2.8 |
-| P3 角色 Skill 与生成器 | SKILL.md 完整内容；模板资源；标准包生成；角色 Git 仓库生成；面板入口与复制；测试；`audit:ui --strict` | 2.5–3.5d | §4.5 验收 3.1–3.8 |
-| P4 收尾 | 打包资源检查（extraResources 真实打包产物）；文档更新；端到端走一遍「生成仓库 → 推 tag → Release → 灵坞更新」；发布说明 | 0.5–1d | 全量 `typecheck && test && audit:ui --strict` + 手动端到端 |
-
-依赖与顺序：P2 与 P1 可并行（都涉及 `views.ts`，合并时注意冲突）；P3 独立，但共用角色库视图与资源打包配置。P1 发版依赖 GitHub 仓库写入权限与 open-vetta 真机安装验证。
+| P0 仓库初始化 | 建 `lingwu-plugin-vetta` 首提交/CI；迁移插件源码并去除配对；确认 open-vetta 真机安装与事件表 | 1d | 仓库 CI 绿灯；插件可安装；事件表有结论 |
+| P1 open-vetta 自动连接与插件管理 | 灵坞删除配对/观察器、ingest 新协议、`OpenVettaPluginService`、面板卡、插件 Release `v0.1.0` | 2–2.5d | §2.10 1.1–1.7 |
+| P2 单 Agent 链接 | 设置迁移、AgentHost 互斥串行、IPC/preload、面板单选、测试 | 1.5d | §3.5 2.1–2.7 |
+| P3 角色 Skill 与生成器 | 完整 SKILL.md、模板资源、标准包/仓库生成、面板入口、复制、测试、audit | 3–4d | §4.5 3.1–3.8 |
+| P4 端到端收尾 | 打包资源检查；示例仓库 tag→Release→灵坞更新；文档与发布说明 | 0.5–1d | 全量 typecheck/test/audit + 真机流转 |
 
 ---
 
@@ -482,23 +529,21 @@ export interface CharacterScaffoldResult {
 
 | 风险 | 影响 | 对策 |
 |---|---|---|
-| 目标插件仓库当前为空、可能无首推权限 / 默认分支不一致 | 无法发布 | P0 先确认主仓推送权限与默认分支（建议 `main`）；本地先建好首提交与 workflow，权限到位后直推 |
-| 插件 id 重命名造成升级断链 | 已装用户丢配对 | 保持 `id: lingwu-pet-bridge`；只改仓库/包名；后续若必须改，单独写迁移与卸载重装说明 |
-| 灵坞写 open-vetta 插件目录越权 | 违反宿主权限模型、可能被杀软/更新覆盖 | 不写 `~/.vetta`、不扫宿主目录；下载后由用户在 Vetta 安装；CLI 安装仅显式可选且需用户确认 |
-| 配对码重启轮换（现有 bug） | 每次重启都要重配，需求 1 实际不可用 | P0 必须修复并补单测与真机验证 |
-| `PermissionRequest` 等钩子不触发 | 无法宣称精确 waiting | 沿用 M0b 门禁与降级路径；文档/Skill 不夸大能力 |
-| 单 Agent 迁移导致用户多开的适配器被静默停掉 | 预期外行为 | 首次迁移 toast 提示 + 面板写明单选规则；保留旧字段镜像；切换有明确 toast |
-| 快速切换 Agent 产生 stop/start 竞态、端口未释放 | 状态错乱/端口占用 | `applySettings` 串行队列；切换顺序固定；测试覆盖连点；open-vetta stop 等端口释放 |
-| 生成仓库时从拍平的安装目录重建路径出错（重名/NFD/丢失许可） | 仓库坏包 | 优先使用原 `pack.zip`；重建时走安全文件名去重 + 清单同步；生成后强制严格校验 |
-| Skill 多份拷贝漂移 | 用户拿到的规则与实际校验不一致 | 资源单一真相 + 生成物同源 + 哈希测试 |
-| GitHub 自动建仓/推送滥用已存 token | 安全问题 | v1 只本地生成+命令指引；v2 若做必须显式确认、校验 scope、不落日志、不写凭据到仓库 |
-| 占位素材许可/体积 | 合规与包体积 | 使用仓库自产 CC0 极小 WebM；明确标注「请替换」；不引入第三方素材 |
-| 生成仓库 workflow 在用户仓库跑失败（版本不一致、缺依赖） | 发布失败 | 与官方示例同构的版本门禁脚本；模板自带 `package.json` 固定 fflate 版本；先跑通示例仓库再交付 |
+| 目标插件仓库为空/无推送权限 | 无法发布 | P0 先确认权限与默认分支；本地准备首提交与 workflow，权限到位推送 |
+| 无配对后本机进程伪造状态 | 宠物乱动 | 威胁边界写入文档：仅 127.0.0.1 + `X-Lingwu-Bridge` + 拒绝 `Origin`；不提供写回/控制 |
+| 插件 id 从 `lingwu-pet-bridge` 改为 `lingwu-plugin-vetta` | 若有人装过开发版会成新插件 | 旧 id 从未发布；README 说明卸载旧开发版重装；不做迁移逻辑 |
+| 端口段被占满 | 插件无法连接 | 端口段 10 个；全占时面板/插件显示明确原因；可扩展端口段常量 |
+| `PermissionRequest` 等钩子真实不触发 | 无法宣称精确 waiting | 沿用 M0b 门禁与降级路径；不夸大 |
+| 单 Agent 迁移静默停掉多开 | 预期外 | 首次迁移提示 + 面板写明单选；兼容镜像回写 |
+| 快速切换 Agent stop/start 竞态 | 端口/会话错乱 | `applySettings` 串行队列 + 丢弃非链接事件 + 连点测试 |
+| 生成仓库从拍平目录重建路径出错 | 坏包 | 优先 `pack.zip`；重建去重 + 清单同步；生成后严格校验 |
+| Skill 多份漂移 | 规则不一致 | 单一资源 + 生成物同源 + 哈希测试 |
+| 占位素材许可/体积 | 合规/包体 | 自产 CC0 极小 WebM，明确标“请替换”，不引第三方素材 |
 
 ### 明确不做
 
-- 不做多 Agent 同时链接/跨 Agent 焦点仲裁的产品化；不按角色维护多套绑定（仅保留单链接槽位，数据字段留扩展余地）。
-- 不做在线角色商店/社区下载；Skill 复制与生成器完全本地、离线可用（联网只用于 GitHub 插件检查/下载与角色更新）。
-- 不改变 `homeport-pack/2` 格式版本，不改变现有状态机与运行时表现规则。
-- 不自动转码/剪辑视频素材，不代用户生成角色动作内容。
-- 不做 open-vetta 内置桌宠的配置改写（继续只提示双宠问题）。
+- 不做多 Agent 同时链接/跨 Agent 焦点仲裁产品化；
+- 不做在线角色商店、不自动转码/生成素材、不代写人格提示词；
+- 不修改 `homeport-pack/2` 版本、状态机、桌宠渲染规则；
+- v1 不自动创建 GitHub 仓库/推送（只本地生成与命令指引）；
+- 不自动写 open-vetta `~/.vetta/plugins`，插件安装由宿主权限页完成。

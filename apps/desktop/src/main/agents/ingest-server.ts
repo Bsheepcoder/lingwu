@@ -1,15 +1,16 @@
 /**
  * open-vetta 桥接的 HTTP ingest（transport，不认识具体 Agent）。
  *
- * 监听 127.0.0.1 的固定端口段；鉴权用配对码；限流 20/s（突发 60）；
- * 请求体上限 64KB；只认 `lingwu-ingest/1`。字段映射由适配器负责。
+ * 绑定 127.0.0.1 固定端口段，只接受带 `X-Lingwu-Bridge: 1` 的本机桥接插件请求；
+ * 拒绝带 Origin / Sec-Fetch-* 的浏览器请求。无配对码、无 token。
+ * 限流 20/s（突发 60）；请求体上限 64KB；只认 `lingwu-ingest/1`。
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-import { pairingCodeMatches } from "./pairing";
-
 export const INGEST_SCHEMA = "lingwu-ingest/1";
+export const INGEST_PORTS: readonly number[] = [18731, 18732, 18733, 18734, 18735, 18736, 18737, 18738, 18739, 18740];
+export const BRIDGE_HEADER = "x-lingwu-bridge";
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_EVENTS_PER_BATCH = 200;
 export const RATE_LIMIT_PER_SEC = 20;
@@ -20,7 +21,6 @@ export interface IngestHello {
 }
 
 export interface IngestServerOptions {
-  token: string;
   appVersion: string;
   ports: readonly number[];
   /** 接收一批事件；返回被接受（进入适配器）的条数，其余计入 dropped。 */
@@ -113,10 +113,17 @@ export class IngestServer {
     res.end(text);
   }
 
-  private authorized(req: IncomingMessage): boolean {
-    const header = req.headers.authorization;
-    const token = typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7).trim() : undefined;
-    return pairingCodeMatches(this.opts.token, token);
+  /**
+   * 桥接头校验 + 浏览器页面请求拒绝。
+   * 缺头、带 Origin、或带 Sec-Fetch-Site（浏览器发起）按 403，不区分原因。
+   * 不拒绝 Sec-Fetch-Mode：Node/Electron 的 fetch 会自动附带。
+   */
+  private bridgeAllowed(req: IncomingMessage): boolean {
+    const header = req.headers[BRIDGE_HEADER];
+    if (header !== "1") return false;
+    if (req.headers.origin !== undefined) return false;
+    if (req.headers["sec-fetch-site"] !== undefined) return false;
+    return true;
   }
 
   private readBody(req: IncomingMessage): Promise<{ ok: true; text: string } | { ok: false; code: 413 | 400 }> {
@@ -167,8 +174,8 @@ export class IngestServer {
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
-      if (!this.authorized(req)) {
-        this.json(res, 401, { ok: false, error: "unauthorized" });
+      if (!this.bridgeAllowed(req)) {
+        this.json(res, 403, { ok: false, error: "bridge-header-required" });
         return;
       }
       if (req.method === "GET" && url.pathname === "/v1/selftest") {

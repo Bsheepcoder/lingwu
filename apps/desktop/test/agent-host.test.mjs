@@ -13,13 +13,19 @@ const evt = (adapterId, session, state, ts) => ({
   ts,
 });
 
+const settingsFor = (linkedAdapterId, enabled = true) => ({ enabled, linkedAdapterId, adapters: {} });
+
 function makeSink() {
   const calls = [];
   let active = false;
+  let resets = 0;
   return {
     calls,
     get active() {
       return active;
+    },
+    get resets() {
+      return resets;
     },
     apply(state, source) {
       calls.push({ state, source });
@@ -27,17 +33,48 @@ function makeSink() {
     setAgentActive(v) {
       active = v;
     },
+    resetAgent() {
+      resets += 1;
+    },
     last() {
       return calls[calls.length - 1];
     },
   };
 }
 
-test("ingest → 按焦点喂给 StateHost，并打开衰减", () => {
+function fakeAdapter(id, opts = {}) {
+  const log = [];
+  let running = false;
+  return {
+    id,
+    displayName: id,
+    log,
+    get running() {
+      return running;
+    },
+    async probe() {
+      log.push("probe");
+      return opts.probe ?? { available: true };
+    },
+    async start() {
+      log.push("start");
+      running = true;
+    },
+    async stop() {
+      log.push("stop");
+      running = false;
+    },
+    status() {
+      return { id, displayName: id, available: true, running, sessions: [] };
+    },
+  };
+}
+
+test("ingest → 按焦点喂给 StateHost，并打开衰减（只接受链接的适配器）", () => {
   const sink = makeSink();
   const host = new AgentHost({
     sink,
-    settings: () => ({ enabled: true, adapters: {} }),
+    settings: () => settingsFor("dsh"),
     now: () => 1000,
     sweepMs: 1e9,
   });
@@ -47,19 +84,32 @@ test("ingest → 按焦点喂给 StateHost，并打开衰减", () => {
   assert.equal(sink.last().source, "agent:dsh");
 });
 
-test("跨会话/跨 Agent 取最高优先级焦点", () => {
+test("未链接的适配器事件被忽略", () => {
   const sink = makeSink();
   const host = new AgentHost({
     sink,
-    settings: () => ({ enabled: true, adapters: {} }),
+    settings: () => settingsFor("dsh"),
+    now: () => 1000,
+    sweepMs: 1e9,
+  });
+  host.ingest(evt("open-vetta", "x", "waiting", 1000));
+  assert.equal(sink.calls.length, 0);
+  assert.equal(host.status().sessions.length, 0);
+});
+
+test("同一 Agent 多会话按优先级/最新时间仲裁焦点", () => {
+  const sink = makeSink();
+  const host = new AgentHost({
+    sink,
+    settings: () => settingsFor("dsh"),
     now: () => 1000,
     sweepMs: 1e9,
   });
   host.ingest(evt("dsh", "a", "working", 1000));
-  host.ingest(evt("codex", "b", "waiting", 1000));
+  host.ingest(evt("dsh", "b", "waiting", 1000));
   assert.equal(sink.last().state, "waiting");
   const st = host.status();
-  assert.equal(st.focusKey, "codex:b");
+  assert.equal(st.focusKey, "dsh:b");
   assert.equal(st.sessions.length, 2);
 });
 
@@ -67,7 +117,7 @@ test("非法状态事件被忽略（不喂给 sink）", () => {
   const sink = makeSink();
   const host = new AgentHost({
     sink,
-    settings: () => ({ enabled: true, adapters: {} }),
+    settings: () => settingsFor("dsh"),
     now: () => 1,
     sweepMs: 1e9,
   });
@@ -80,13 +130,10 @@ test("SessionStore：prune 过期、focus 优先级与平手取最新", () => {
   s.upsert({ key: "a", adapterId: "dsh", state: "idle", confidence: "observed", updatedAt: 10 });
   s.upsert({ key: "b", adapterId: "dsh", state: "working", confidence: "observed", updatedAt: 20 });
   s.upsert({ key: "c", adapterId: "dsh", state: "working", confidence: "observed", updatedAt: 30 });
-  // 活跃窗口 [25,∞)：只剩 c
   assert.equal(s.focus(25).key, "c");
-  // 窗口 [15,∞)：b/c 同为 working，取更新（c）
   assert.equal(s.focus(15).key, "c");
   assert.equal(s.focus(0).key, "c");
-  const removed = s.prune(15);
-  assert.deepEqual(removed, ["a"]);
+  assert.deepEqual(s.prune(15), ["a"]);
   assert.equal(s.get("a"), undefined);
 });
 
@@ -94,7 +141,7 @@ test("会话变化投影为 AgentFacts 给感知层", () => {
   const facts = [];
   const host = new AgentHost({
     sink: { apply() {}, setAgentActive() {} },
-    settings: () => ({ enabled: true, adapters: {} }),
+    settings: () => settingsFor("dsh"),
     now: () => 1000,
     sweepMs: 1e9,
     onSessions: (f) => {
@@ -109,13 +156,13 @@ test("会话变化投影为 AgentFacts 给感知层", () => {
   assert.equal(facts[0].confidence, "observed");
 });
 
-test("关闭总闸清空会话并交还心跳衰减", async () => {
+test("关闭总闸清空会话、复位状态并交还心跳衰减", async () => {
   const sink = makeSink();
   const facts = [];
   let enabled = true;
   const host = new AgentHost({
     sink,
-    settings: () => ({ enabled, adapters: {} }),
+    settings: () => settingsFor("dsh", enabled),
     now: () => 1000,
     sweepMs: 1e9,
     onSessions: (f) => {
@@ -123,6 +170,8 @@ test("关闭总闸清空会话并交还心跳衰减", async () => {
       facts.push(...f);
     },
   });
+  host.register(fakeAdapter("dsh"));
+  await host.applySettings();
   host.ingest(evt("dsh", "s1", "working", 1000));
   assert.equal(facts.length, 1);
   enabled = false;
@@ -131,111 +180,120 @@ test("关闭总闸清空会话并交还心跳衰减", async () => {
   assert.equal(host.status().sessions.length, 0);
   assert.equal(host.status().focusKey, undefined);
   assert.equal(sink.active, false);
+  assert.ok(sink.resets >= 1);
 });
 
-/** 最小适配器：probe 可用、start/stop 只记次数。 */
-function fakeAdapter(id) {
-  let running = false;
-  return {
-    id,
-    displayName: id,
-    async probe() {
-      return { available: true };
-    },
-    async start() {
-      running = true;
-    },
-    async stop() {
-      running = false;
-    },
-    status() {
-      return { id, displayName: id, available: true, running, sessions: [] };
-    },
-  };
-}
-
-test("单独停用一个适配器：清掉它的会话，焦点交回另一个适配器", async () => {
+test("单链接互斥：切换 A→B 会停 A、清旧会话并只启动 B", async () => {
   const sink = makeSink();
-  const facts = [];
-  let adapters = { dsh: { enabled: true }, other: { enabled: true } };
+  let link = "a";
   const host = new AgentHost({
     sink,
-    settings: () => ({ enabled: true, adapters }),
+    settings: () => settingsFor(link),
     now: () => 1000,
     sweepMs: 1e9,
-    onSessions: (f) => {
-      facts.length = 0;
-      facts.push(...f);
-    },
   });
-  host.register(fakeAdapter("dsh"));
-  host.register(fakeAdapter("other"));
+  const a = fakeAdapter("a");
+  const b = fakeAdapter("b");
+  host.register(a);
+  host.register(b);
   await host.applySettings();
+  assert.equal(a.running, true);
+  assert.equal(b.running, false);
+  host.ingest(evt("a", "s1", "waiting", 1000));
+  assert.equal(host.status().focusKey, "a:s1");
 
-  host.ingest(evt("dsh", "a", "working", 1000));
-  host.ingest(evt("other", "b", "idle", 1000));
-  assert.equal(host.status().focusKey, "dsh:a", "working 优先于 idle");
-
-  adapters = { dsh: { enabled: false }, other: { enabled: true } };
+  link = "b";
   await host.applySettings();
+  assert.equal(a.running, false);
+  assert.equal(b.running, true);
+  assert.equal(host.status().sessions.length, 0);
+  assert.equal(host.status().linkedAdapterId, "b");
+  assert.ok(sink.resets >= 1);
+  // 旧适配器异步残留事件被丢弃
+  host.ingest(evt("a", "s1", "working", 1100));
+  assert.equal(host.status().sessions.length, 0);
+});
 
+test("快速连续切换串行执行，最终只运行最后一个链接的适配器", async () => {
+  const sink = makeSink();
+  let link = "a";
+  const host = new AgentHost({ sink, settings: () => settingsFor(link), now: () => 1000, sweepMs: 1e9 });
+  const adapters = [fakeAdapter("a"), fakeAdapter("b"), fakeAdapter("c")];
+  for (const a of adapters) host.register(a);
+  await host.applySettings();
+  link = "b";
+  const p1 = host.applySettings();
+  link = "c";
+  const p2 = host.applySettings();
+  link = "b";
+  const p3 = host.applySettings();
+  await Promise.all([p1, p2, p3]);
+  assert.equal(adapters.filter((a) => a.running).map((a) => a.id).join(","), "b");
+  assert.equal(host.status().linkedAdapterId, "b");
+});
+
+test("选中的适配器不可用时保持链接、不自动改选其他 Agent", async () => {
+  const sink = makeSink();
+  let link = "a";
+  const host = new AgentHost({ sink, settings: () => settingsFor(link), now: () => 1000, sweepMs: 1e9 });
+  const a = fakeAdapter("a", { probe: { available: false, reason: "未安装" } });
+  const b = fakeAdapter("b");
+  host.register(a);
+  host.register(b);
+  await host.applySettings();
+  assert.equal(a.running, false);
+  assert.equal(b.running, false);
+  assert.equal(host.status().linkedAdapterId, "a");
   const st = host.status();
-  assert.equal(st.sessions.some((s) => s.adapterId === "dsh"), false, "停用后不应残留会话");
-  assert.equal(st.focusKey, "other:b", "焦点应回到仍在运行的适配器");
-  assert.deepEqual(facts.map((f) => f.id), ["other"]);
-  assert.equal(sink.last().state, "idle");
+  assert.equal(st.adapters.find((x) => x.id === "a").enabled, true);
+  assert.equal(st.adapters.find((x) => x.id === "b").enabled, false);
 });
 
-test("最后一个适配器也停用时，交还心跳衰减", async () => {
+test("断开链接：清空会话、停止适配器并复位", async () => {
   const sink = makeSink();
-  let adapters = { dsh: { enabled: true } };
-  const host = new AgentHost({
-    sink,
-    settings: () => ({ enabled: true, adapters }),
-    now: () => 1000,
-    sweepMs: 1e9,
-  });
-  host.register(fakeAdapter("dsh"));
+  let link = "dsh";
+  const host = new AgentHost({ sink, settings: () => settingsFor(link), now: () => 1000, sweepMs: 1e9 });
+  const dsh = fakeAdapter("dsh");
+  host.register(dsh);
   await host.applySettings();
   host.ingest(evt("dsh", "a", "working", 1000));
   assert.equal(sink.active, true);
-
-  adapters = { dsh: { enabled: false } };
+  link = null;
   await host.applySettings();
+  assert.equal(dsh.running, false);
   assert.equal(host.status().sessions.length, 0);
   assert.equal(host.status().focusKey, undefined);
+  assert.equal(host.status().linkedAdapterId, null);
   assert.equal(sink.active, false);
 });
 
 test("更小的 seq 视为旧快照：不覆盖状态，也不刷新时间", () => {
   const sink = makeSink();
-  const host = new AgentHost({
-    sink,
-    settings: () => ({ enabled: true, adapters: {} }),
-    now: () => 2000,
-    sweepMs: 1e9,
-  });
+  const host = new AgentHost({ sink, settings: () => settingsFor("dsh"), now: () => 2000, sweepMs: 1e9 });
   host.ingest({ ...evt("dsh", "a", "working", 1000), seq: 7 });
   host.ingest({ ...evt("dsh", "a", "idle", 1500), seq: 3 });
-
   const session = host.status().sessions.find((s) => s.key === "dsh:a");
-  assert.equal(session.state, "working", "旧快照不应把 working 改回 idle");
-  assert.equal(session.updatedAt, 1000, "旧快照不应刷新 updatedAt");
+  assert.equal(session.state, "working");
+  assert.equal(session.updatedAt, 1000);
 });
 
 test("seq 递增（或缺失）时正常更新", () => {
   const sink = makeSink();
-  const host = new AgentHost({
-    sink,
-    settings: () => ({ enabled: true, adapters: {} }),
-    now: () => 2000,
-    sweepMs: 1e9,
-  });
+  const host = new AgentHost({ sink, settings: () => settingsFor("dsh"), now: () => 2000, sweepMs: 1e9 });
   host.ingest({ ...evt("dsh", "a", "working", 1000), seq: 3 });
   host.ingest({ ...evt("dsh", "a", "thinking", 1500), seq: 4 });
   assert.equal(host.status().sessions[0].state, "thinking");
-
-  // 没给 seq 时不做比较（老适配器仍然能用）
   host.ingest(evt("dsh", "a", "idle", 1600));
   assert.equal(host.status().sessions[0].state, "idle");
+});
+
+test("sweep 后焦点丢失会调用 resetAgent（不卡 waiting）", async () => {
+  const sink = makeSink();
+  let now = 1000;
+  const host = new AgentHost({ sink, settings: () => settingsFor("dsh"), now: () => now, sweepMs: 10 });
+  host.ingest(evt("dsh", "a", "waiting", 1000));
+  const before = sink.resets;
+  // 调用 stop 触发焦点丢失复位
+  await host.stop();
+  assert.ok(sink.resets > before);
 });

@@ -6,10 +6,13 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type {
   AgentCommandResult,
-  AgentPairing,
   AgentPluginActionResult,
   AppUpdateStatus,
   ApplyResult,
+  CharacterScaffoldInput,
+  CharacterScaffoldResult,
+  CharacterSkillCopyResult,
+  CharacterSkillInfo,
   CharacterView,
   CharacterUpdateBehavior,
   CharacterUpdateStatus,
@@ -20,6 +23,7 @@ import type {
   GitHubSyncTestInput,
   GitHubSyncStatus,
   ImportResult,
+  OpenVettaPluginStatus,
   PanelView,
   ThemePref,
   UnifiedState,
@@ -93,11 +97,26 @@ const bridge: DebugBridge = {
   onToast: (cb) => {
     ipcRenderer.on("panel:toast", (_e, t: { text: string; kind: "ok" | "error" }) => cb(t));
   },
-  resetAgentPairing: () => ipcRenderer.invoke("agents:pairing-reset") as Promise<AgentPairing>,
   setAgentsEnabled: (on: boolean) =>
     ipcRenderer.invoke("agents:set-enabled", on) as Promise<DebugStatus>,
+  setAgentLink: (adapterId: string | null) =>
+    ipcRenderer.invoke("agents:set-link", adapterId) as Promise<DebugStatus>,
   setAgentAdapterEnabled: (id: string, on: boolean) =>
     ipcRenderer.invoke("agents:adapter-enabled", id, on) as Promise<DebugStatus>,
+  checkOpenVettaPlugin: () =>
+    ipcRenderer.invoke("agents:vetta-plugin-check") as Promise<OpenVettaPluginStatus>,
+  downloadOpenVettaPlugin: () =>
+    ipcRenderer.invoke("agents:vetta-plugin-download") as Promise<OpenVettaPluginStatus>,
+  openOpenVettaPluginFolder: () =>
+    ipcRenderer.invoke("agents:vetta-plugin-folder") as Promise<boolean>,
+  getCharacterSkill: () => ipcRenderer.invoke("characters:skill") as Promise<CharacterSkillInfo>,
+  copyCharacterSkill: (targetId?: string) =>
+    ipcRenderer.invoke("characters:copy-skill", targetId) as Promise<CharacterSkillCopyResult>,
+  createCharacterScaffold: (input: CharacterScaffoldInput) =>
+    ipcRenderer.invoke("characters:create-scaffold", input) as Promise<CharacterScaffoldResult>,
+  createCharacterRepoFrom: (id: string) =>
+    ipcRenderer.invoke("characters:create-repo", id) as Promise<CharacterScaffoldResult>,
+  showCharacterFolder: (id: string) => ipcRenderer.send("characters:show-folder", id),
   checkAgentPlugin: () =>
     ipcRenderer.invoke("agents:plugin-check") as Promise<AgentPluginActionResult>,
   installAgentPlugin: () =>

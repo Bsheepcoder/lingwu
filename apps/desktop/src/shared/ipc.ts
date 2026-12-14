@@ -283,11 +283,13 @@ export interface AppUpdateStatus {
   downloadedPath?: string;
 }
 
-/** Agent 接入的总配置。默认开启，探测不到适配器时静默降级。 */
+/** Agent 接入的总配置。同一时间只链接一个适配器（linkedAdapterId）。 */
 export interface AgentSettings {
   /** 总开关；关闭时不启动任何适配器。 */
   enabled: boolean;
-  /** 单个适配器开关；缺省视为开启。 */
+  /** 当前唯一链接的适配器 id；null/undefined 表示未链接。 */
+  linkedAdapterId?: string | null;
+  /** 旧版多选开关：仅用于迁移读取与降级兼容镜像，不再作为真值。 */
   adapters?: Record<string, { enabled: boolean }>;
 }
 
@@ -322,10 +324,66 @@ export interface AgentSessionSummary {
 /** Agent 接入总览。 */
 export interface AgentStatus {
   enabled: boolean;
+  /** 当前唯一链接的适配器 id；null 表示未链接。 */
+  linkedAdapterId?: string | null;
   /** 当前上屏焦点会话的 key（没有则 undefined）。 */
   focusKey?: string;
   adapters: AgentAdapterSummary[];
   sessions: AgentSessionSummary[];
+}
+
+/** open-vetta 桥接插件（lingwu-plugin-vetta）的状态。 */
+export interface OpenVettaPluginStatus {
+  repo: string;
+  connected: boolean;
+  hostVersion?: string;
+  boundPort?: number;
+  /** 仅由 /v1/hello 握手得到的插件版本；未连接不臆测。 */
+  installedVersion?: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  downloading?: boolean;
+  downloadedPath?: string;
+  error?: string;
+  checkedAt?: number;
+  notes?: string[];
+}
+
+/** 角色创作 Skill 信息。 */
+export interface CharacterSkillInfo {
+  name: string;
+  version: string;
+  packFormat: string;
+  content: string;
+  sha256: string;
+}
+
+/** 面板复制 Skill 的回执。 */
+export interface CharacterSkillCopyResult {
+  ok: boolean;
+  chars: number;
+  message: string;
+}
+
+/** 生成标准角色包 / 角色 Git 仓库的输入。 */
+export interface CharacterScaffoldInput {
+  id: string;
+  name?: string;
+  description?: string;
+  author?: string;
+  license?: string;
+  version?: string;
+  kind: "pack" | "repo";
+  repo?: string;
+}
+
+/** 生成结果。 */
+export interface CharacterScaffoldResult {
+  ok: boolean;
+  message: string;
+  dir?: string;
+  packPath?: string;
+  warnings: string[];
 }
 
 /** DeepSeek Harness 桥接插件（lingwu-plugin-dsh）的安装/更新状态。 */
@@ -565,15 +623,6 @@ export interface AutoStatus {
   since?: number;
 }
 
-/** open-vetta 桥接的配对信息（面板复制用）。 */
-export interface AgentPairing {
-  adapterId: string;
-  code: string;
-  ports: number[];
-  boundPort?: number;
-  connected: boolean;
-}
-
 export interface DebugStatus extends HostStatus {
   view: PanelView;
   characters: CharacterSummary[];
@@ -595,8 +644,8 @@ export interface DebugStatus extends HostStatus {
   agentPlugin?: AgentPluginStatus;
   /** DeepSeek Harness 桥接插件的实时状态（会话过程与审批）。 */
   agentBridge?: AgentBridgeStatus;
-  /** open-vetta 桥接配对信息。 */
-  agentPairing?: AgentPairing;
+  /** open-vetta 桥接插件状态。 */
+  openVettaPlugin?: OpenVettaPluginStatus;
   /** 应用本体自动更新状态。 */
   appUpdate?: AppUpdateStatus;
 }
@@ -678,12 +727,28 @@ export interface DebugBridge {
   onToast(cb: (t: { text: string; kind: ToastKind }) => void): void;
   /** 无 Agent 时自动轮换基础场景动作。 */
   setAutoPlay(on: boolean): Promise<DebugStatus>;
-  /** 重置 open-vetta 桥接配对码（旧码立即失效）。 */
-  resetAgentPairing(): Promise<AgentPairing>;
   /** 开关 Agent 接入总闸。 */
   setAgentsEnabled(on: boolean): Promise<DebugStatus>;
-  /** 开关单个 Agent 适配器。 */
+  /** 单 Agent 链接：同一时间只链接一个适配器；传 null 断开。 */
+  setAgentLink(adapterId: string | null): Promise<DebugStatus>;
+  /** 兼容旧调用：等价于 setAgentLink(id) / 断开当前 id。 */
   setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
+  /** 检查 open-vetta 桥接插件更新。 */
+  checkOpenVettaPlugin(): Promise<OpenVettaPluginStatus>;
+  /** 下载 open-vetta 桥接插件安装包并校验 sha256（不自动安装）。 */
+  downloadOpenVettaPlugin(): Promise<OpenVettaPluginStatus>;
+  /** 打开已下载的 open-vetta 插件所在文件夹。 */
+  openOpenVettaPluginFolder(): Promise<boolean>;
+  /** 获取角色创作 Skill 全文与哈希。 */
+  getCharacterSkill(): Promise<CharacterSkillInfo>;
+  /** 复制完整 Skill 规则到剪贴板；可附当前角色参数块。 */
+  copyCharacterSkill(targetId?: string): Promise<CharacterSkillCopyResult>;
+  /** 从模板生成标准角色包或角色 Git 仓库。 */
+  createCharacterScaffold(input: CharacterScaffoldInput): Promise<CharacterScaffoldResult>;
+  /** 从已装角色生成角色 Git 仓库。 */
+  createCharacterRepoFrom(id: string): Promise<CharacterScaffoldResult>;
+  /** 在文件管理器中显示角色目录。 */
+  showCharacterFolder(id: string): void;
   /** 检查 DeepSeek Harness 桥接插件是否有新版本。 */
   checkAgentPlugin(): Promise<AgentPluginActionResult>;
   /** 安装或更新 DeepSeek Harness 桥接插件（需重启 dsh 生效）。 */

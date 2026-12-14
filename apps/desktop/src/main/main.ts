@@ -8,6 +8,8 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
+  dialog,
   ipcMain,
   Menu,
   net,
@@ -18,6 +20,7 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import { UNIFIED_STATES, type UnifiedState } from "@desktop-pet/core";
@@ -53,6 +56,9 @@ import { createAgentHost } from "./agents";
 import { OpenVettaAdapter } from "./agents/adapters/open-vetta";
 import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
+import { PluginVettaService } from "./agents/plugin-vetta";
+import { loadSkillResource, skillWithCharacterContext } from "./character-skill";
+import { createCharacterScaffold, createRepoFromCharacter, validateScaffoldInput } from "./character-scaffold";
 import { autoUpdater } from "electron-updater";
 import { AppUpdateService, type UpdaterLike } from "./app-update";
 import { downloadDirectUpdate } from "./app-update-direct";
@@ -111,6 +117,10 @@ const builtinRoot = app.isPackaged
   ? path.join(process.resourcesPath, "characters")
   : path.join(appRoot, "resources", "characters");
 allowMediaRoot(builtinRoot);
+
+const bundledResourcesRoot = app.isPackaged ? process.resourcesPath : path.join(appRoot, "resources");
+const characterSkillFile = path.join(bundledResourcesRoot, "skills", "lingwu-character", "SKILL.md");
+const characterTemplateDir = path.join(bundledResourcesRoot, "character-template");
 
 // 必须在 ready 之前
 registerMediaScheme();
@@ -296,10 +306,22 @@ function boot(): void {
   // Agent 接入：把外部 Agent 状态灌进 host（唯一写入口）。只装配，不认识具体 Agent。
   const dshBridge = new DshBridgeClient();
   const openVetta = new OpenVettaAdapter({
-    bridgeFile: path.join(userData, "bridge.json"),
     appVersion: APP_VERSION,
     onChange: () => void panel?.pushStatus(),
   });
+  const openVettaPlugin = new PluginVettaService({
+    fetchImpl: netFetch,
+    downloadDir: path.join(userData, "plugin-downloads", "open-vetta"),
+  });
+  const openVettaPluginStatus = () => {
+    const p = openVetta.plugin();
+    return openVettaPlugin.status({
+      connected: p.connected,
+      ...(p.version ? { installedVersion: p.version } : {}),
+      ...(p.port !== undefined ? { boundPort: p.port } : {}),
+      ...(openVetta.hostVersionSeen() ? { hostVersion: openVetta.hostVersionSeen() } : {}),
+    });
+  };
   const agents = createAgentHost({
     host,
     settings: () => settings.all(),
@@ -462,7 +484,7 @@ function boot(): void {
       agents: agents.status(),
       agentPlugin: await dshPlugin.status(),
       agentBridge: dshBridge.snapshot(),
-      agentPairing: openVetta.pairing(),
+      openVettaPlugin: openVettaPluginStatus(),
       appUpdate: appUpdate.status(),
     };
   };
@@ -647,7 +669,7 @@ function boot(): void {
         agents: agents.status(),
         agentPlugin: await dshPlugin.status(),
         agentBridge: dshBridge.snapshot(),
-        agentPairing: openVetta.pairing(),
+        openVettaPlugin: openVettaPluginStatus(),
         appUpdate: appUpdate.status(),
       }),
     });
@@ -1000,6 +1022,95 @@ function boot(): void {
     }
   });
 
+  ipcMain.handle("characters:skill", async () => {
+    const res = await loadSkillResource(characterSkillFile);
+    return res.info;
+  });
+
+  ipcMain.handle("characters:copy-skill", async (_e, targetId: unknown) => {
+    try {
+      const res = await loadSkillResource(characterSkillFile);
+      let content = res.content;
+      if (typeof targetId === "string" && targetId.trim()) {
+        const character = await loadById(targetId.trim());
+        content = skillWithCharacterContext(content, character?.view);
+      }
+      clipboard.writeText(content);
+      return { ok: true, chars: content.length, message: `已复制完整规则（${content.length} 字）` };
+    } catch (e) {
+      return { ok: false, chars: 0, message: `复制规则失败：${e instanceof Error ? e.message : String(e)}` };
+    }
+  });
+
+  ipcMain.handle("characters:create-scaffold", async (_e, raw: unknown) => {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, message: "输入无效", warnings: [] };
+    }
+    const inputRaw = raw as Record<string, unknown>;
+    const input = {
+      id: typeof inputRaw.id === "string" ? inputRaw.id.trim() : "",
+      ...(typeof inputRaw.name === "string" ? { name: inputRaw.name } : {}),
+      ...(typeof inputRaw.description === "string" ? { description: inputRaw.description } : {}),
+      ...(typeof inputRaw.author === "string" ? { author: inputRaw.author } : {}),
+      ...(typeof inputRaw.license === "string" ? { license: inputRaw.license } : {}),
+      ...(typeof inputRaw.version === "string" ? { version: inputRaw.version } : {}),
+      kind: inputRaw.kind === "repo" ? ("repo" as const) : ("pack" as const),
+      ...(typeof inputRaw.repo === "string" && inputRaw.repo.trim() ? { repo: inputRaw.repo.trim() } : {}),
+    };
+    const problem = validateScaffoldInput(input);
+    if (problem) return { ok: false, message: problem, warnings: [] };
+    const picked = await dialog.showOpenDialog({
+      title: "选择输出目录",
+      buttonLabel: "生成到这里",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { ok: false, message: "已取消", warnings: [] };
+    }
+    const skill = await loadSkillResource(characterSkillFile);
+    const result = await createCharacterScaffold({
+      input,
+      outDir: picked.filePaths[0]!,
+      templateDir: characterTemplateDir,
+      skillContent: skill.content,
+    });
+    if (result.ok) panel?.toast(result.message, "ok");
+    return result;
+  });
+
+  ipcMain.handle("characters:create-repo", async (_e, id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) {
+      return { ok: false, message: "角色 id 非法", warnings: [] };
+    }
+    const character = await loadById(id.trim());
+    if (!character) return { ok: false, message: "找不到这个角色", warnings: [] };
+    const picked = await dialog.showOpenDialog({
+      title: "选择角色 Git 仓库输出目录",
+      buttonLabel: "生成到这里",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { ok: false, message: "已取消", warnings: [] };
+    }
+    const skill = await loadSkillResource(characterSkillFile);
+    const result = await createRepoFromCharacter({
+      character,
+      outDir: picked.filePaths[0]!,
+      skillContent: skill.content,
+    });
+    if (result.ok) panel?.toast(result.message, "ok");
+    return result;
+  });
+
+  ipcMain.on("characters:show-folder", async (_e, id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) return;
+    const character = await loadById(id.trim());
+    if (!character) return;
+    const statesFile = path.join(character.dir, "states.json");
+    if (existsSync(statesFile)) shell.showItemInFolder(statesFile);
+    else void shell.openPath(character.dir);
+  });
+
   ipcMain.handle("characters:export", async (_e, id: unknown): Promise<ExportResult> => {
     if (typeof id !== "string") {
       return { ok: false, message: "角色 id 非法", warnings: [] };
@@ -1123,16 +1234,19 @@ function boot(): void {
 
   ipcMain.handle("app:version", () => ({ app: APP_VERSION, effective: updates.get().current }));
 
-  // ── IPC：Agent 接入开关 ─────────────────────────────────
-  ipcMain.handle("agents:pairing-reset", async () => {
-    const pairing = await openVetta.resetPairing();
-    await panel?.pushStatus();
-    return pairing;
-  });
-
+  // ── IPC：Agent 接入（单 Agent 链接） ─────────────────────
   ipcMain.handle("agents:set-enabled", async (_e, on: unknown) => {
     if (typeof on === "boolean") {
       settings.setAgentsEnabled(on);
+      await agents.applySettings();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("agents:set-link", async (_e, adapterId: unknown) => {
+    if (adapterId === null || typeof adapterId === "string") {
+      settings.setAgentLink(adapterId === null ? null : adapterId);
       await agents.applySettings();
     }
     await panel?.pushStatus();
@@ -1146,6 +1260,25 @@ function boot(): void {
     }
     await panel?.pushStatus();
     return status();
+  });
+
+  ipcMain.handle("agents:vetta-plugin-check", async () => {
+    await openVettaPlugin.check();
+    await panel?.pushStatus();
+    return openVettaPluginStatus();
+  });
+
+  ipcMain.handle("agents:vetta-plugin-download", async () => {
+    await openVettaPlugin.download();
+    await panel?.pushStatus();
+    return openVettaPluginStatus();
+  });
+
+  ipcMain.handle("agents:vetta-plugin-folder", async () => {
+    const folder = openVettaPlugin.folder();
+    await mkdir(folder, { recursive: true }).catch(() => {});
+    const opened = await shell.openPath(folder);
+    return !opened;
   });
 
   ipcMain.handle("agents:plugin-check", async () => {
