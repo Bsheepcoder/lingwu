@@ -140,29 +140,70 @@ test("checkRepo：分支不存在时从默认分支 HEAD 建一条，而不是�
   assert.deepEqual(created.body, { ref: "refs/heads/sync", sha: "abc123" });
 });
 
-test("ensureBranch：空仓库先造空提交再建分支，不塞占位文件", async () => {
+test("ensureBranch：空仓库用 Contents API 写首个文件，再从默认分支补建目标分支", async () => {
   const calls = [];
+  const bootstrap = {
+    path: "sync/index.json",
+    bytes: new TextEncoder().encode('{"schema":1,"characters":{}}'),
+  };
   const client = new GitHubClient("t", async (url, init) => {
     calls.push({ url, method: init.method, body: init.body ? JSON.parse(String(init.body)) : undefined });
     if (url.includes("/branches/sync")) return response({}, { status: 404 });
-    if (url.endsWith("/git/trees")) return response({ sha: "tree-1" });
-    if (url.endsWith("/git/commits")) return response({ sha: "commit-1" });
+    if (url.includes("/git/ref/heads/main")) {
+      return calls.some((c) => c.method === "PUT")
+        ? response({ object: { sha: "init-1" } })
+        : response({}, { status: 409 });
+    }
+    if (url.includes("/contents/sync/index.json")) return response({ content: { sha: "blob" } });
     if (url.endsWith("/git/refs")) return response({ ref: "refs/heads/sync" });
     throw new Error(`unexpected ${url}`);
   });
-  assert.equal(await client.ensureBranch("o", "r", "sync"), true);
-  assert.deepEqual(
-    calls.map((c) => (c.method ?? "GET") + " " + c.url.replace("https://api.github.com", "")),
-    [
-      "GET /repos/o/r/branches/sync",
-      "POST /repos/o/r/git/trees",
-      "POST /repos/o/r/git/commits",
-      "POST /repos/o/r/git/refs",
-    ],
+  assert.equal(await client.ensureBranch("o", "r", "sync", "main", bootstrap), true);
+  const put = calls.find((c) => c.method === "PUT");
+  assert.match(put.url, /repos\/o\/r\/contents\/sync\/index\.json$/);
+  assert.equal(put.body.branch, "main");
+  assert.equal(
+    new TextDecoder().decode(Buffer.from(put.body.content, "base64")),
+    '{"schema":1,"characters":{}}',
   );
-  assert.deepEqual(calls[1].body, { tree: [] });
-  assert.deepEqual(calls[2].body, { message: "lingwu: init sync branch", tree: "tree-1", parents: [] });
-  assert.deepEqual(calls[3].body, { ref: "refs/heads/sync", sha: "commit-1" });
+  const ref = calls.find((c) => c.method === "POST" && c.url.endsWith("/git/refs"));
+  assert.deepEqual(ref.body, { ref: "refs/heads/sync", sha: "init-1" });
+});
+
+test("ensureBranch：同步分支就是默认分支时，首个提交落上去即可", async () => {
+  let putDone = false;
+  const client = new GitHubClient("t", async (url, init) => {
+    if (url.includes("/branches/main")) return response({}, { status: 404 });
+    if (url.endsWith("/repos/o/r")) return response({ default_branch: "main" });
+    if (url.includes("/git/ref/heads/main")) {
+      return putDone ? response({ object: { sha: "init-1" } }) : response({}, { status: 409 });
+    }
+    if (url.includes("/contents/sync/index.json") && init.method === "PUT") {
+      putDone = true;
+      return response({ content: { sha: "blob" } });
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+  assert.equal(
+    await client.ensureBranch("o", "r", "main", "", {
+      path: "sync/index.json",
+      bytes: new TextEncoder().encode("{}"),
+    }),
+    true,
+  );
+  assert.equal(putDone, true);
+});
+
+test("ensureBranch：空仓库且没有初始化文件时，直接说清原因", async () => {
+  const client = new GitHubClient("t", async (url) => {
+    if (url.includes("/branches/sync")) return response({}, { status: 404 });
+    if (url.includes("/git/ref/heads/main")) return response({}, { status: 409 });
+    throw new Error(`unexpected ${url}`);
+  });
+  await assert.rejects(
+    () => client.ensureBranch("o", "r", "sync", "main"),
+    (e) => e instanceof GitHubError && e.status === 409 && /仓库还是空的/.test(e.message),
+  );
 });
 
 test("ensureBranch：并发下另一台设备已建好同名分支时不算失败", async () => {
