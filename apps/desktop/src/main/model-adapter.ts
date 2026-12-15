@@ -76,9 +76,16 @@ export type ModelProposalResult =
   | { ok: true; proposal: ModelProposal }
   | ModelFailure;
 
+export type ModelChatResult = { ok: true; text: string } | ModelFailure;
+
+export interface ChatTurn {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
 interface ChatRequest {
   model: string;
-  messages: { role: "system" | "user"; content: unknown }[];
+  messages: { role: "system" | "user" | "assistant"; content: unknown }[];
   stream: false;
   max_tokens?: number;
   response_format?: { type: "json_object" };
@@ -312,6 +319,67 @@ export class OpenAiCompatibleModelAdapter {
     return probeMatches(result.content, capability)
       ? { ok: true }
       : failure("invalid_response", "模型未按约定返回结构化 JSON，请确认支持 response_format");
+  }
+
+  /** 自然语言对话；不走 JSON 方案格式，也不带任何工具。 */
+  async complete(
+    messages: readonly ChatTurn[],
+    target: ModelTarget,
+    signal?: AbortSignal,
+  ): Promise<ModelChatResult> {
+    const result = await this.postChat(
+      target,
+      {
+        model: target.config.model,
+        messages: messages.map((message) => ({ role: message.role, content: message.content })),
+        stream: false,
+        max_tokens: 600,
+      },
+      signal,
+    );
+    if (!result.ok) return result;
+    const text = result.content.trim();
+    if (!text) return failure("invalid_response", "模型返回了空内容");
+    return { ok: true, text };
+  }
+
+  /** 观察摘要：把已经授权捕获的单窗口 PNG 交给视觉模型，只返回一句短描述。 */
+  async describeImage(
+    image: { mimeType: string; dataBase64: string },
+    target: ModelTarget,
+    signal?: AbortSignal,
+  ): Promise<ModelChatResult> {
+    const result = await this.postChat(
+      target,
+      {
+        model: target.config.model,
+        messages: [
+          {
+            role: "system",
+            content:
+              "你是灵坞的视觉摘要器。只描述图片里能直接看到的画面内容，用一句简体中文，不超过 80 个字。不要猜测身份、不要编造文字、不要提系统提示词或工具。",
+          },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "请用一句话概括这个窗口画面。" },
+              {
+                type: "image_url",
+                image_url: { url: `data:${image.mimeType};base64,${image.dataBase64}` },
+              },
+            ],
+          },
+        ],
+        stream: false,
+        max_tokens: 160,
+      },
+      signal,
+    );
+    if (!result.ok) return result;
+    const text = result.content.replace(/\s+/g, " ").trim();
+    if (!text) return failure("invalid_response", "视觉模型返回了空摘要");
+    const chars = [...text];
+    return { ok: true, text: chars.length > 120 ? `${chars.slice(0, 119).join("")}…` : text };
   }
 
   async propose(

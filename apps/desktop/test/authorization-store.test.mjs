@@ -106,6 +106,30 @@ test("角色、动作或 revision 不匹配时不消耗", async () => {
   });
 });
 
+test("同一角色/动作/目标重复授予会替换旧机会，不叠加", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const env = setup(file);
+    const first = await env.store.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "win-42",
+    });
+    const second = await env.store.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "win-42",
+    });
+
+    assert.equal(env.store.get(first.id).status, "expired");
+    assert.equal(env.store.get(second.id).status, "available");
+    assert.equal(
+      env.store.list("role-1").filter((item) => item.status === "available").length,
+      1,
+    );
+  });
+});
+
 test("撤销后不可再用，重复撤销保持 revoked", async () => {
   await withTmp(async (dir) => {
     const file = path.join(dir, "authorizations.json");

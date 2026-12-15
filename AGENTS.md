@@ -4,7 +4,7 @@
 
 ## 验证（没有 linter/formatter）
 
-- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 626 项）。
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 640 项）。
 - 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
 - 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
 
@@ -60,7 +60,7 @@
 - 源图是**方底无 alpha**（四角黑），生成器按圆角几何蒙版抠透明；**不要改成亮度阈值**——角色内部有近黑会抠穿。
 - ICO 里 ≤64px 用 BMP 条目、128/256 用 PNG 条目：GDI+/旧壳对 PNG 条目解析不稳，别全换成 PNG。
 - 托盘图标：Windows 用彩色 `tray.png`（深色任务栏里深色剪影会消失），macOS 用 `trayTemplate*.png` + `setTemplateImage(true)`。
-- 托盘开关存 `settings.json` 的 `tray`，默认开；`productName` 改过两次（`Homeport` → `Lingwu` → `Lumi`），打包态 `userData` 跟着变。启动时由 `user-data-migration.ts` 迁移旧目录（`@desktop-pet/desktop` / `Lingwu` / `Homeport`），只搬可见数据、不搬凭据；新增改名必须先把旧名字加进 `LEGACY_PRODUCT_NAMES`。
+- 托盘开关存 `settings.json` 的 `tray`，默认开。品牌名是 `Lumi`，但 Electron 的 `app.getName()` 来自顶层包名 `@desktop-pet/desktop`，`userData` 仍是 `@desktop-pet/desktop`；不要误加顶层 `productName` 把现有数据搬走。`user-data-migration.ts` 仍兼容 `@desktop-pet/desktop` / `Lingwu` / `Homeport`，只搬可见数据、不搬凭据。
 
 ## 架构与分层约束
 
@@ -72,9 +72,16 @@
 - 一次性授权在 `authorization-store.ts`：只存不透明的窗口目标标识；`consume()` 是唯一消耗入口，成功返回前必须已落盘；撤销/目标失效只改状态，不要绕过存储直接改内存。
 - 窗口观察在 `window-observer.ts`：只接受授权里的 target，先校验目标再消耗，再调用 provider；失败不重试、不退回整屏，provider 返回别的目标要丢弃。
 - Electron 捕获适配在 `desktop-window-capture.ts`：只请求 `window`，永不请求 `screen`；空画面/权限错误直接失败，不换目标。真实捕获需在 macOS/Windows 真机确认屏幕录制权限与窗口标识。
-- 窗口授权界面在设置 → 模型页：只做“选窗口 / 授予一次 / 撤销 / 状态显示”，渲染层不直接调用 `desktopCapturer`；授予前必须校验目标仍可见。
+- 窗口授权界面已迁到能力页「授权」Tab：只做“选窗口 / 授予一次 / 撤销 / 状态显示”，渲染层不直接调用 `desktopCapturer`；授予前必须校验目标仍可见。
 - 窗口目录在 `window-sources.ts`：只提供 `{id,name}` 与有效性判断；消耗授权前的有效性检查必须强制刷新，不能吃缓存。列表失败与窗口失效要区分，前者不能作废授权。
 - 主动方案来源在 `proposal-source.ts`：模型/假实现只返回 `ModelProposal`，只能选已登记动作；`InitiativeService.propose()` 只裁决、不执行、不消耗授权。
+- 角色对话在 `chat-service.ts` → `ModelService.chat()`：只发性格说明与最近历史，不接工具、不读文件；历史只在内存，切换角色或重启清空。
+- 角色实例可创建/切换/删除（`character-profile-store.ts` + `activeRoleId`）：主动判断、对话、身份都按当前实例解析，不要只用默认实例。
+- 主动触发器在 `main.ts`（`unlock-screen` / `resume` / `user-did-become-active`）→ `InitiativeService.runReturn()`：先绑定角色，再检查会话阻断；观察分支按“校验 → 消耗 → 捕获 → 视觉摘要 → 第二轮只能 bubble.say”执行，失败不重试。
+- 身份设定存在角色实例上（`character-profile-store.ts` 的 identity* 字段），只进入当前角色的对话提示词；身份页保存后 `status.identity` 与对话上下文同步。
+- 对话回复成功后通过 `onReply` 走进 `StateHost.presentInitiative`，桌宠气泡与对话页共用一条回复；不要另开气泡通道。
+- 面板「能力」页只读：信息源来自 `system-facts.ts`，动作来自 `BUILTIN_ACTIONS`，MCP 目前只展示本机窗口网关与“第三方未开放”；不要在渲染层直接调 `desktopCapturer`。
+- 能力页的「观察一次」只在已有可用授权时走 `window-observer.ts`；画面只留在主进程内存并由 IPC 返回 data URL，不落盘、不进日志。
 - `ModelService` 通过 `model-proposal-source.ts` 适配成方案来源；调试入口是 `debug:initiative:propose`（只裁决、不表现），模型未配置时返回 `unavailable`，不自动换供应商。
 - Agent 接入在 `src/main/agents/`：`AgentHost`（会话仲裁/心跳）→ `StateHost.apply`。适配器只做"该 Agent → 统一 AgentEvent"，新增 Agent 只加 `adapters/<x>.ts` 并在 `agents/index.ts` 注册，别改渲染层或 AgentHost。DeepSeek Harness 适配器只读观察 `~/.dsh/storages/session_projcache/sessions/*.json`，不顺带写 Harness 文件。
 - 接入插件归每个 Agent 自己维护：适配器持有统一 `AgentConnectionPlugin`（descriptor + inspect + execute），自己负责连接方式、状态与动作；`plugin-view.ts` 只翻译成 `AgentPluginView`，`plugin-actions.ts` 只按 pluginId 通用分发。在 `createAgentHost({ plugins })` 按 Agent id 替换插件实现，不改编排层、IPC 或渲染层；不要再做跨 Agent 的统一提示词上报。

@@ -98,7 +98,12 @@ const currentNav = [...document.querySelectorAll(".primary-nav-item[aria-current
 OUT.primaryNav = {
   count: currentNav.length,
   active: currentNav[0]?.dataset.primaryNav ?? null,
-  expected: OUT.activeView === "tree" ? "library" : OUT.activeView,
+  expected:
+    OUT.activeView === "tree"
+      ? "library"
+      : OUT.activeView === "scenes"
+        ? null
+        : OUT.activeView,
 };
 
 // ── 2. 活动视图是否溢出 / 是否被裁 ──────────────────────

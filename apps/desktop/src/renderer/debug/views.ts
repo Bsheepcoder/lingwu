@@ -13,7 +13,12 @@ import type {
   AgentSessionSummary,
   AppearancePatch,
   AuthorizationView,
+  CapabilityOverview,
   CharacterView,
+  ChatView,
+  IdentityView,
+  ObservationView,
+  ProactiveStatus,
   CharacterSummary,
   CharacterUpdateBehavior,
   CharacterUpdateEntry,
@@ -714,6 +719,33 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   const where = placeCard();
   body.append(where.el);
 
+  const proactiveCard = h("section", { class: "next-step panel-proactive" });
+  const proactiveCopy = h("div", { class: "next-step-copy" });
+  const proactiveTitle = h("p", { id: "p-proactive-title", class: "next-step-title", text: "主动性" });
+  const proactiveNote = h("p", { id: "p-proactive-note", class: "next-step-note", text: "读取中…" });
+  proactiveCopy.append(proactiveTitle, proactiveNote);
+  let proactiveAction: "toggle" | "pause" | "settings" | "capabilities" = "settings";
+  const proactiveBtn = button({
+    id: "p-proactive-action",
+    label: "去设置",
+    variant: "field",
+    onClick: () => {
+      if (proactiveAction === "settings") {
+        ctx.go("settings");
+      } else if (proactiveAction === "capabilities") {
+        ctx.go("capabilities");
+      } else if (proactiveAction === "pause") {
+        void ctx.bridge.setProactivePaused(true).catch(() => undefined);
+      } else {
+        void ctx.bridge.setProactive(true).catch(() => undefined);
+      }
+    },
+  });
+  const proactiveLabel = proactiveBtn.querySelector<HTMLSpanElement>("span");
+  if (!proactiveLabel) throw new Error("缺主动性按钮文案");
+  proactiveCard.append(proactiveCopy, proactiveBtn);
+  body.append(proactiveCard);
+
   const next = h("section", { class: "next-step" });
   const nextCopy = h("div", { class: "next-step-copy" });
   const nextTitle = h("p", { id: "p-next-title", class: "next-step-title", text: "接入 Agent" });
@@ -768,6 +800,45 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       $text("p-now-group", status.group ? groupLabel(status.group) : "");
 
       where.update(status);
+
+      const proactive = status.proactive;
+      const structuredReady = status.model?.capabilities.structured.status === "verified";
+      const availableAuth = status.capabilities?.window.available ?? 0;
+      if (!proactive || !proactive.enabled) {
+        proactiveTitle.textContent = "主动性已关闭";
+        proactiveNote.textContent = "开启后，角色在“刚回来”等机会里才会按性格和身份行动。";
+        proactiveLabel.textContent = "开启主动性";
+        proactiveAction = "toggle";
+      } else if (proactive.paused) {
+        proactiveTitle.textContent = "本次会话已暂停";
+        proactiveNote.textContent = "角色不会主动观察或开口；重启或恢复后重新开始。";
+        proactiveLabel.textContent = "恢复主动";
+        proactiveAction = "toggle";
+      } else if (!structuredReady) {
+        proactiveTitle.textContent = "模型还没准备好";
+        proactiveNote.textContent = "结构化能力未通过检查，角色不会请求主动方案。";
+        proactiveLabel.textContent = "去设置模型";
+        proactiveAction = "settings";
+      } else if (availableAuth <= 0) {
+        proactiveTitle.textContent = "还没有可看的窗口";
+        proactiveNote.textContent = "自动观察需要先授予一次窗口机会。";
+        proactiveLabel.textContent = "去能力页授予";
+        proactiveAction = "capabilities";
+      } else if (proactive.last && !proactive.last.ok) {
+        proactiveTitle.textContent = "上次没有行动";
+        proactiveNote.textContent = `原因：${proactive.last.reason}；等你下一次回来。`;
+        proactiveLabel.textContent = "查看能力";
+        proactiveAction = "capabilities";
+      } else {
+        proactiveTitle.textContent = "主动性就绪";
+        proactiveNote.textContent = proactive.last?.summary
+          ? `上次观察：${proactive.last.summary}`
+          : "等你切回桌面时，角色会看一眼已授权窗口。";
+        proactiveLabel.textContent = "暂停本次主动";
+        proactiveAction = "pause";
+      }
+      proactiveBtn.disabled = proactiveAction === "pause" ? false : false;
+
       const linkedAgent = status.agents?.linkedAdapterId;
       if (!linkedAgent) {
         nextTitle.textContent = "连接一个 Agent";
@@ -3369,7 +3440,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     }),
   };
   panels.appearance.append(appearance);
-  panels.model.append(modelCard, authorizationCard);
+  panels.model.append(modelCard);
   panels.sync.append(syncCard);
   panels.update.append(appAutoCard, updateCard);
   panels.about.append(aboutCard, footer);
@@ -3584,6 +3655,939 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 }
 
 // ── 空态 ────────────────────────────────────────────────
+
+// ── 身份 ──────────────────────────────────────────────
+
+export function createIdentityView(ctx: ViewContext): ViewInstance {
+  const el = makeView("identity");
+  const header = pageHeader({
+    title: "身份",
+    note: "当前角色的自我设定",
+  });
+  const body = h("div", { class: "view-scroll identity-body" });
+
+  const meta = h("div", { class: "identity-meta" });
+  const metaCharacter = h("span", { class: "badge accent", text: "未选择角色" });
+  const metaPack = h("span", { class: "setting-sub" });
+  const metaPersona = h("span", { class: "setting-sub" });
+  meta.append(metaCharacter, metaPack, metaPersona);
+
+  const nameField = textField({
+    id: "identity-name",
+    label: "身份名",
+    placeholder: "例如：小助手",
+  });
+  const titleField = textField({
+    id: "identity-title",
+    label: "一句话身份",
+    placeholder: "例如：陪你写代码的桌面伙伴",
+  });
+  const description = h("textarea", {
+    id: "identity-description",
+    class: "identity-textarea",
+    ariaLabel: "背景设定",
+  });
+  description.rows = 4;
+  description.placeholder = "它是谁、从哪里来、在意什么。只进入当前角色的对话，不影响其他角色。";
+  const style = h("textarea", {
+    id: "identity-style",
+    class: "identity-textarea",
+    ariaLabel: "说话方式",
+  });
+  style.rows = 3;
+  style.placeholder = "例如：简短、直白，偶尔用一点比喻。";
+
+  const save = button({
+    id: "identity-save",
+    label: "保存身份",
+    variant: "primary",
+    onClick: () => void saveIdentity(),
+  });
+  const feedback = h("p", {
+    id: "identity-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const field = (label: string, control: HTMLElement): HTMLElement =>
+    h("div", { class: "identity-field" },
+      h("p", { class: "setting-title", text: label }),
+      control,
+    );
+
+  const cardEl = card(
+    "settings-group identity-card",
+    h("div", { class: "authorization-head" }, sectionLabel("身份设定"), save),
+    h("p", {
+      class: "model-help",
+      text: "身份只属于当前角色；切换角色、重启或换角色包都不会串到别处。它只进入对话提示词，不包含截图或窗口内容。",
+    }),
+    meta,
+    divider(),
+    field("身份名", nameField.el),
+    field("一句话身份", titleField.el),
+    field("背景设定", description),
+    field("说话方式", style),
+    feedback,
+  );
+
+  const empty = emptyState({
+    icon: "paw",
+    title: "还没有角色",
+    note: "先在角色页选择一个角色，再回来写它的身份。",
+    action: button({
+      label: "去角色页",
+      variant: "primary",
+      onClick: () => ctx.go("library"),
+    }),
+  });
+
+  body.append(cardEl, empty);
+  el.append(header.el, body);
+
+  let currentRoleId: string | undefined;
+  let dirty = false;
+  const markDirty = (): void => {
+    dirty = true;
+  };
+  nameField.el.addEventListener("input", markDirty);
+  titleField.el.addEventListener("input", markDirty);
+  description.addEventListener("input", markDirty);
+  style.addEventListener("input", markDirty);
+
+  const applyIdentity = (identity: IdentityView | undefined): void => {
+    if (!identity) {
+      currentRoleId = undefined;
+      cardEl.hidden = true;
+      empty.hidden = false;
+      header.setNote("还没有角色");
+      return;
+    }
+    cardEl.hidden = false;
+    empty.hidden = true;
+    header.setNote(`${identity.characterName} · ${identity.name ?? "未命名身份"}`);
+    metaCharacter.textContent = identity.characterName;
+    metaPack.textContent = `角色包：${identity.packageId}`;
+    metaPersona.textContent = identity.personaName
+      ? `性格：${identity.personaName}${identity.personaType ? ` · ${identity.personaType}` : ""}`
+      : "性格：未关联";
+    if (currentRoleId !== identity.roleId || !dirty) {
+      currentRoleId = identity.roleId;
+      dirty = false;
+      nameField.set(identity.name ?? "");
+      titleField.set(identity.title ?? "");
+      description.value = identity.description ?? "";
+      style.value = identity.style ?? "";
+    }
+  };
+
+  const setFeedback = (text: string, tone?: "ok" | "error"): void => {
+    feedback.textContent = text;
+    feedback.classList.toggle("ok", tone === "ok");
+    feedback.classList.toggle("error", tone === "error");
+    feedback.hidden = !text;
+  };
+
+  async function saveIdentity(): Promise<void> {
+    if (!currentRoleId) return;
+    save.disabled = true;
+    setFeedback("");
+    try {
+      const status = await ctx.bridge.saveIdentity({
+        name: nameField.el.value.trim(),
+        title: titleField.el.value.trim(),
+        description: description.value.trim(),
+        style: style.value.trim(),
+      });
+      dirty = false;
+      applyIdentity(status.identity);
+      setFeedback("身份已保存，下一句对话就会带上它。", "ok");
+    } catch (error) {
+      setFeedback(`保存失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      save.disabled = false;
+    }
+  }
+
+  return {
+    el,
+    update(status: DebugStatus) {
+      applyIdentity(status.identity);
+    },
+  };
+}
+
+// ── 能力（信息源 / 能力清单 / MCP）────────────────────
+
+export function createCapabilitiesView(ctx: ViewContext): ViewInstance {
+  const el = makeView("capabilities");
+  const header = pageHeader({
+    title: "能力",
+    note: "信息源 · 能力清单 · MCP",
+  });
+  const body = h("div", { class: "view-scroll capability-body" });
+
+  const proactiveToggle = toggle({
+    id: "cap-proactive",
+    label: "允许角色主动行动",
+    onChange: (on) => {
+      proactiveToggle.el.disabled = true;
+      void ctx.bridge
+        .setProactive(on)
+        .then((status) => {
+          if (status.proactive) applyProactive(status.proactive);
+        })
+        .catch((error) => {
+          proactiveToggle.set(!on);
+          ctx.toast(`切换主动性失败：${error instanceof Error ? error.message : String(error)}`, "error");
+        })
+        .finally(() => {
+          proactiveToggle.el.disabled = false;
+        });
+    },
+  });
+  const proactiveNote = h("p", {
+    id: "cap-proactive-note",
+    class: "model-help",
+    text: "默认关闭。开启后，角色在“刚回来”等确定性机会里才会尝试行动；没有模型或授权时会明确停在不可用状态。",
+  });
+  const proactiveFeedback = h("p", {
+    id: "cap-proactive-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const proactivePause = button({
+    id: "cap-proactive-pause",
+    label: "暂停本次主动",
+    variant: "field",
+    onClick: () => {
+      if (proactiveToggle.el.disabled) return;
+      proactivePause.disabled = true;
+      void ctx.bridge
+        .setProactivePaused(!proactivePaused)
+        .then((status) => {
+          if (status.proactive) applyProactive(status.proactive);
+        })
+        .catch((error) => {
+          proactiveFeedback.textContent = `切换暂停失败：${error instanceof Error ? error.message : String(error)}`;
+          proactiveFeedback.className = "diagnostics-feedback error";
+          proactiveFeedback.hidden = false;
+        })
+        .finally(() => {
+          proactivePause.disabled = false;
+        });
+    },
+  });
+  const proactiveIgnore = button({
+    id: "cap-proactive-ignore",
+    label: "忽略这次",
+    variant: "field",
+    onClick: () => {
+      proactiveIgnore.disabled = true;
+      void ctx.bridge
+        .ignoreProactive()
+        .then((status) => {
+          if (status.proactive) applyProactive(status.proactive);
+          proactiveFeedback.textContent = "已忽略这次机会，稍后再试。";
+          proactiveFeedback.className = "diagnostics-feedback ok";
+          proactiveFeedback.hidden = false;
+        })
+        .catch((error) => {
+          proactiveFeedback.textContent = `忽略失败：${error instanceof Error ? error.message : String(error)}`;
+          proactiveFeedback.className = "diagnostics-feedback error";
+          proactiveFeedback.hidden = false;
+        })
+        .finally(() => {
+          proactiveIgnore.disabled = false;
+        });
+    },
+  });
+  const proactiveActions = h("div", { class: "proactive-actions" }, proactivePause, proactiveIgnore);
+  const proactiveCard = card(
+    "settings-group",
+    h("div", { class: "authorization-head" },
+      sectionLabel("主动性"),
+      proactiveToggle.el,
+    ),
+    proactiveNote,
+    proactiveActions,
+    proactiveFeedback,
+  );
+
+  let proactivePaused = false;
+  const proactiveReasonText: Record<string, string> = {
+    accepted: "已通过",
+    below_threshold: "性格阈值没有通过",
+    proposal_declined: "模型这次选择不行动",
+    no_action: "模型这次选择不行动",
+    paused: "本次会话已暂停",
+    silent: "正在安静",
+    interacting: "你正在交互",
+    ignored: "刚被忽略",
+    cooldown: "还在冷却",
+    unauthorized: "没有可用的窗口授权",
+    unavailable: "能力暂时不可用",
+    stale: "这次机会已经过期",
+    vision_unavailable: "视觉能力未通过检查",
+    observe_not_connected: "观察链路未接通",
+    target_invalid: "授权窗口已关闭",
+    target_unknown: "暂时无法确认窗口",
+    provider_failed: "窗口画面获取失败",
+    ignored_by_user: "你刚刚忽略了这次",
+    timeout: "模型响应超时",
+    unavailable_model: "模型不可用",
+  };
+  const applyProactive = (proactive: ProactiveStatus): void => {
+    proactivePaused = proactive.paused;
+    proactiveToggle.set(proactive.enabled);
+    proactivePause.disabled = !proactive.enabled;
+    proactivePause.querySelector("span")!.textContent = proactive.paused ? "恢复主动" : "暂停本次主动";
+    proactiveIgnore.disabled = !proactive.enabled;
+    if (!proactive.enabled) {
+      proactiveNote.textContent = "已关闭：角色不会主动观察或开口。";
+      return;
+    }
+    if (proactive.paused) {
+      proactiveNote.textContent = "本次会话已暂停：不会再主动；重启或恢复后重新开始。";
+      return;
+    }
+    if (!proactive.last) {
+      proactiveNote.textContent = "已开启：等待下一次“刚回来”的机会。";
+      return;
+    }
+    const at = timeOf(proactive.last.at);
+    const reason = proactiveReasonText[proactive.last.reason] ?? proactive.last.reason;
+    proactiveNote.textContent = proactive.last.ok
+      ? `已开启 · 上次 ${at} 主动执行了 ${proactive.last.actionId ?? "一个动作"}${proactive.last.summary ? `：${proactive.last.summary}` : "。"}`
+      : `已开启 · 上次 ${at} 没有行动：${reason}。`;
+  };
+
+  // ── 窗口授权（从设置 → 模型迁入）────────────────────
+  let windowItems: WindowSourceView[] = [];
+  let authorizationItems: AuthorizationView[] = [];
+  let selectedWindow: string | undefined;
+  let authBusy = false;
+  const capWindowSelect = h("select", {
+    id: "cap-window-target",
+    class: "binding-select",
+    ariaLabel: "可观察窗口",
+  });
+  const capWindowRefresh = button({
+    id: "cap-window-refresh",
+    label: "刷新窗口",
+    variant: "field",
+    onClick: () => void refreshWindows(),
+  });
+  const capWindowGrant = button({
+    id: "cap-window-grant",
+    label: "授予一次",
+    variant: "primary",
+    disabled: true,
+    onClick: () => void grantSelectedWindow(),
+  });
+  const capWindowPicker = h("div", { class: "window-picker" }, capWindowSelect, capWindowRefresh, capWindowGrant);
+  const capAuthFeedback = h("p", {
+    id: "cap-authorization-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const capAuthList = h("div", { class: "authorization-list", id: "cap-authorization-list" });
+  const capAuthCard = card(
+    "settings-group",
+    h("div", { class: "authorization-head" }, sectionLabel("窗口授权")),
+    h("p", {
+      class: "model-help",
+      text: "授权只对所选窗口生效一次：灵坞不会截取整屏，授权用掉、撤销或窗口关闭后都不能再用。",
+    }),
+    capWindowPicker,
+    capAuthFeedback,
+    divider(),
+    capAuthList,
+  );
+
+  const capStatusText: Record<AuthorizationView["status"], string> = {
+    available: "已配置",
+    consumed: "已使用",
+    revoked: "已撤销",
+    expired: "已失效",
+  };
+  const capStatusTone: Record<AuthorizationView["status"], "accent" | "muted" | "warning"> = {
+    available: "accent",
+    consumed: "muted",
+    revoked: "warning",
+    expired: "muted",
+  };
+  const setAuthFeedback = (text: string, tone?: "ok" | "error"): void => {
+    capAuthFeedback.textContent = text;
+    capAuthFeedback.classList.toggle("ok", tone === "ok");
+    capAuthFeedback.classList.toggle("error", tone === "error");
+    capAuthFeedback.hidden = !text;
+  };
+  const renderCapWindows = (): void => {
+    capWindowSelect.replaceChildren();
+    if (windowItems.length === 0) {
+      const empty = h("option", { text: "还没有可观察窗口" });
+      empty.value = "";
+      empty.disabled = true;
+      capWindowSelect.append(empty);
+      capWindowSelect.disabled = true;
+      selectedWindow = undefined;
+      capWindowGrant.disabled = true;
+      return;
+    }
+    capWindowSelect.disabled = false;
+    if (!selectedWindow || !windowItems.some((item) => item.id === selectedWindow)) {
+      selectedWindow = windowItems[0]!.id;
+    }
+    for (const item of windowItems) {
+      const option = h("option", { text: item.name });
+      option.value = item.id;
+      if (item.id === selectedWindow) option.selected = true;
+      capWindowSelect.append(option);
+    }
+    capWindowGrant.disabled = authBusy;
+  };
+  const renderCapAuthorizations = (): void => {
+    capAuthList.replaceChildren();
+    if (authorizationItems.length === 0) {
+      capAuthList.append(
+        h("p", { class: "model-help", text: "还没有授权记录。选中窗口后点「授予一次」。" }),
+      );
+      return;
+    }
+    for (const item of authorizationItems) {
+      const copy = h("div", { class: "authorization-copy" });
+      copy.append(
+        h("p", { class: "setting-title", text: item.targetName ?? "目标窗口（当前不可见）" }),
+        h("p", {
+          class: "setting-sub",
+          text:
+            item.status === "available"
+              ? "只可观察一次；窗口关闭后自动失效"
+              : item.status === "consumed"
+                ? "这次机会已经用掉"
+                : item.status === "revoked"
+                  ? "已由你撤销"
+                  : "窗口关闭或授权已过期",
+        }),
+      );
+      const actions = h("div", { class: "authorization-actions" });
+      actions.append(badge(capStatusText[item.status], capStatusTone[item.status]));
+      if (item.status === "available") {
+        actions.append(
+          button({ label: "撤销", variant: "link", onClick: () => void revokeCapAuthorization(item) }),
+        );
+      }
+      const row = h("div", { class: "authorization-row", dataset: { status: item.status } });
+      row.append(copy, actions);
+      capAuthList.append(row);
+    }
+  };
+  const refreshCapAuthorizations = async (): Promise<void> => {
+    try {
+      authorizationItems = await ctx.bridge.listAuthorizations();
+      renderCapAuthorizations();
+    } catch (error) {
+      setAuthFeedback(`无法读取授权记录：${error instanceof Error ? error.message : String(error)}`, "error");
+    }
+  };
+  const refreshWindows = async (): Promise<void> => {
+    authBusy = true;
+    capWindowRefresh.disabled = true;
+    setAuthFeedback("");
+    try {
+      windowItems = await ctx.bridge.listWindows();
+      renderCapWindows();
+      await refreshCapAuthorizations();
+      if (windowItems.length === 0) {
+        setAuthFeedback("没有读到可观察窗口；请确认系统屏幕录制权限。", "error");
+      }
+    } catch (error) {
+      setAuthFeedback(`无法读取窗口列表：${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      authBusy = false;
+      capWindowRefresh.disabled = false;
+      renderCapWindows();
+    }
+  };
+  const grantSelectedWindow = async (): Promise<void> => {
+    if (!selectedWindow) return;
+    authBusy = true;
+    capWindowGrant.disabled = true;
+    setAuthFeedback("");
+    try {
+      const granted = await ctx.bridge.grantWindowAuthorization(selectedWindow);
+      setAuthFeedback(`已为「${granted.targetName ?? granted.target}」授予一次观察机会。`, "ok");
+      await refreshCapAuthorizations();
+    } catch (error) {
+      setAuthFeedback(`授予失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      authBusy = false;
+      renderCapWindows();
+    }
+  };
+  const revokeCapAuthorization = async (item: AuthorizationView): Promise<void> => {
+    authBusy = true;
+    try {
+      await ctx.bridge.revokeAuthorization(item.id);
+      setAuthFeedback("已撤销这次观察授权。", "ok");
+      await refreshCapAuthorizations();
+    } catch (error) {
+      setAuthFeedback(`撤销失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      authBusy = false;
+    }
+  };
+  capWindowSelect.addEventListener("change", () => {
+    selectedWindow = capWindowSelect.value || undefined;
+    capWindowGrant.disabled = authBusy || !selectedWindow;
+  });
+  renderCapWindows();
+  renderCapAuthorizations();
+  void refreshCapAuthorizations();
+
+  let latestObservation: ObservationView | undefined;
+  let capabilityState: CapabilityOverview | undefined;
+  let observationBusy = false;
+  const observationImage = h("img", {
+    class: "observation-image",
+    id: "cap-observation-image",
+  });
+  observationImage.alt = "已授权窗口画面";
+  observationImage.hidden = true;
+  const observationSummary = h("p", { class: "setting-title", id: "cap-observation-summary" });
+  const observationMeta = h("p", { class: "setting-sub", id: "cap-observation-meta" });
+  const observationEmpty = h("p", {
+    class: "model-help",
+    id: "cap-observation-empty",
+    text: "还没有观察记录。需要先在设置 → 模型里授予一次窗口观察机会。",
+  });
+  const observationFeedback = h("p", {
+    class: "diagnostics-feedback",
+    id: "cap-observation-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const observationCapture = button({
+    id: "cap-observation-capture",
+    label: "观察一次",
+    variant: "field",
+    onClick: () => void captureObservation(),
+  });
+  const observationCard = card(
+    "settings-group",
+    h("div", { class: "authorization-head" },
+      sectionLabel("最近观察"),
+      observationCapture,
+    ),
+    h("p", {
+      class: "model-help",
+      text: "只观察你在设置 → 模型中授予过的那个窗口；画面只留在本次运行内存里，不落盘、不进入日志。",
+    }),
+    observationImage,
+    observationSummary,
+    observationMeta,
+    observationEmpty,
+    observationFeedback,
+  );
+
+  const factsList = h("div", { class: "capability-list", id: "cap-facts" });
+  const factsCard = card(
+    "settings-group",
+    h("div", { class: "authorization-head" }, sectionLabel("信息源")),
+    h("p", {
+      class: "model-help",
+      text: "只读、带有效期；不包含窗口内容、截图或键盘输入。过期事实不会进入下一次判断。",
+    }),
+    divider(),
+    factsList,
+  );
+
+  const actionsList = h("div", { class: "capability-list", id: "cap-actions" });
+  const windowNote = h("p", { class: "model-help", id: "cap-window-note" });
+  const actionsCard = card(
+    "settings-group",
+    h("div", { class: "authorization-head" }, sectionLabel("能力清单")),
+    h("p", {
+      class: "model-help",
+      text: "模型只能从已登记动作里选择，不能发明动作或指定窗口。需要授权的动作必须先在设置 → 模型中授予。",
+    }),
+    divider(),
+    actionsList,
+    windowNote,
+  );
+
+  const mcpCard = card(
+    "settings-group",
+    h("div", { class: "authorization-head" }, sectionLabel("MCP")),
+    h("div", { class: "capability-row" },
+      h("div", { class: "capability-copy" },
+        h("p", { class: "setting-title", text: "本机窗口观察网关" }),
+        h("p", { class: "setting-sub", text: "官方只读能力：只观察已授权窗口，不提供整屏或原始工具" }),
+      ),
+      badge("已接入", "accent"),
+    ),
+    h("div", { class: "capability-row" },
+      h("div", { class: "capability-copy" },
+        h("p", { class: "setting-title", text: "第三方 MCP 服务器" }),
+        h("p", { class: "setting-sub", text: "当前不开放；外部写操作同样不开放" }),
+      ),
+      badge("未开放", "muted"),
+    ),
+  );
+
+  const infoPanel = h("div", { class: "capability-info" }, observationCard, factsCard);
+  const panels = {
+    info: infoPanel,
+    capability: actionsCard,
+    authorization: capAuthCard,
+    mcp: mcpCard,
+  };
+  const showPanel = (key: keyof typeof panels): void => {
+    for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== key;
+  };
+  const tabs = segmented({
+    value: "info" as "info" | "capability" | "authorization" | "mcp",
+    ariaLabel: "能力分层",
+    options: [
+      { value: "info", label: "信息源" },
+      { value: "capability", label: "能力" },
+      { value: "authorization", label: "授权" },
+      { value: "mcp", label: "MCP" },
+    ],
+    onChange: showPanel,
+  });
+  showPanel("info");
+
+  body.append(
+    proactiveCard,
+    h("div", { class: "capability-tabs" }, tabs.el),
+    infoPanel,
+    actionsCard,
+    capAuthCard,
+    mcpCard,
+  );
+  el.append(header.el, body);
+
+  const kindLabel: Record<string, string> = {
+    time: "时间",
+    idle: "空闲",
+    returned: "刚回来",
+  };
+  const actionKindLabel: Record<string, string> = {
+    observe: "观察",
+    connect: "连接",
+    play: "玩耍",
+  };
+  const timeOf = (ts: number): string => {
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  };
+
+  const renderFacts = (cap: CapabilityOverview): void => {
+    factsList.replaceChildren();
+    if (cap.facts.length === 0) {
+      factsList.append(h("p", { class: "model-help", text: "此刻没有有效事实。" }));
+      return;
+    }
+    for (const fact of cap.facts) {
+      const row = h("div", { class: "capability-row" });
+      const copy = h("div", { class: "capability-copy" });
+      copy.append(h("p", { class: "setting-title", text: fact.summary }));
+      copy.append(
+        h("p", {
+          class: "setting-sub",
+          text: `${kindLabel[fact.kind] ?? fact.kind} · ${timeOf(fact.observedAt)} 取得 · ${timeOf(fact.expiresAt)} 失效`,
+        }),
+      );
+      row.append(copy, badge("有效", "accent"));
+      factsList.append(row);
+    }
+  };
+
+  const renderActions = (cap: CapabilityOverview): void => {
+    actionsList.replaceChildren();
+    for (const action of cap.actions) {
+      const row = h("div", { class: "capability-row" });
+      const copy = h("div", { class: "capability-copy" });
+      copy.append(h("p", { class: "setting-title", text: action.label }));
+      copy.append(
+        h("p", {
+          class: "setting-sub",
+          text: `${action.id} · ${actionKindLabel[action.kind] ?? action.kind}`,
+        }),
+      );
+      const tags = h("div", { class: "capability-tags" });
+      tags.append(badge(action.available ? "可用" : "不可用", action.available ? "accent" : "muted"));
+      if (action.requiresAuthorization) tags.append(badge("需授权", "warning"));
+      row.append(copy, tags);
+      actionsList.append(row);
+    }
+    windowNote.textContent = `窗口授权：可用 ${cap.window.available} 次，已使用 ${cap.window.consumed} 次。真实捕获仍由主进程执行，渲染层不直接调用 desktopCapturer。`;
+  };
+
+  const renderObservation = (observation: ObservationView | undefined): void => {
+    latestObservation = observation;
+    if (!observation) {
+      observationImage.hidden = true;
+      observationSummary.textContent = "";
+      observationMeta.textContent = "";
+      observationEmpty.hidden = false;
+      return;
+    }
+    observationEmpty.hidden = true;
+    observationSummary.textContent = observation.targetName ?? "已授权窗口";
+    observationMeta.textContent = `${observation.summary} · ${timeOf(observation.observedAt)} 取得 · ${
+      observation.expiresAt <= Date.now() ? "已过期" : `${timeOf(observation.expiresAt)} 失效`
+    }`;
+    if (observation.imageDataUrl) {
+      observationImage.src = observation.imageDataUrl;
+      observationImage.hidden = false;
+    } else {
+      observationImage.hidden = true;
+    }
+  };
+
+  async function loadObservation(): Promise<void> {
+    try {
+      renderObservation(await ctx.bridge.getLatestObservation());
+    } catch {
+      renderObservation(undefined);
+    }
+  }
+
+  async function captureObservation(): Promise<void> {
+    if (observationBusy) return;
+    observationBusy = true;
+    observationCapture.disabled = true;
+    observationFeedback.hidden = true;
+    try {
+      const result = await ctx.bridge.captureWindowObservation();
+      if (result.ok && result.observation) {
+        renderObservation(result.observation);
+        observationFeedback.textContent = "已观察一次；画面只在本次运行内存里。";
+        observationFeedback.className = "diagnostics-feedback ok";
+        observationFeedback.hidden = false;
+        const fresh = await ctx.bridge.getStatus();
+        if (fresh.capabilities) {
+          capabilityState = fresh.capabilities;
+          renderFacts(fresh.capabilities);
+          renderActions(fresh.capabilities);
+        }
+      } else {
+        observationFeedback.textContent = result.message ?? "这次没有观察到窗口";
+        observationFeedback.className = "diagnostics-feedback error";
+        observationFeedback.hidden = false;
+      }
+    } catch (error) {
+      observationFeedback.textContent = `观察失败：${error instanceof Error ? error.message : String(error)}`;
+      observationFeedback.className = "diagnostics-feedback error";
+      observationFeedback.hidden = false;
+    } finally {
+      observationBusy = false;
+      observationCapture.disabled = (capabilityState?.window.available ?? 0) <= 0;
+    }
+  }
+
+  void loadObservation();
+
+  return {
+    el,
+    update(status: DebugStatus) {
+      if (status.proactive) applyProactive(status.proactive);
+      const cap = status.capabilities;
+      if (!cap) return;
+      capabilityState = cap;
+      renderFacts(cap);
+      renderActions(cap);
+      observationCapture.disabled = cap.window.available <= 0 || observationBusy;
+    },
+  };
+}
+
+// ── 对话 ──────────────────────────────────────────────
+
+export function createChatView(ctx: ViewContext): ViewInstance {
+  const el = makeView("chat");
+  const clear = button({
+    id: "chat-clear",
+    label: "清空对话",
+    variant: "link",
+    onClick: () => void clearChat(),
+  });
+  const header = pageHeader({
+    title: "对话",
+    note: "本次会话 · 切换角色或重启会清空",
+    actions: clear,
+  });
+  const hint = h("p", {
+    id: "chat-hint",
+    class: "chat-hint",
+    text: "正在读取模型状态…",
+  });
+  const contextBar = h("div", {
+    id: "chat-context",
+    class: "chat-context",
+    hidden: true,
+  });
+  const log = h("div", { class: "view-scroll chat-log", id: "chat-log" });
+  const feedback = h("p", {
+    id: "chat-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const input = h("textarea", {
+    id: "chat-input",
+    class: "chat-input",
+    ariaLabel: "对话输入",
+  });
+  input.placeholder = "和它说句话…（Enter 发送，Shift+Enter 换行）";
+  input.rows = 2;
+  const send = button({
+    id: "chat-send",
+    label: "发送",
+    variant: "primary",
+    onClick: () => void sendMessage(),
+  });
+  const composer = h("div", { class: "chat-composer" }, input, send);
+  el.append(header.el, hint, contextBar, log, feedback, composer);
+
+  let current: ChatView = { messages: [], modelReady: false };
+  let busy = false;
+  let lastCharacterId: string | undefined;
+  let lastIdentityAt: number | undefined;
+  let sendLabel: HTMLSpanElement | undefined = send.querySelector("span") ?? undefined;
+
+  const showFeedback = (text: string, tone?: "ok" | "error"): void => {
+    feedback.textContent = text;
+    feedback.classList.toggle("ok", tone === "ok");
+    feedback.classList.toggle("error", tone === "error");
+    feedback.hidden = !text;
+  };
+  const setBusy = (next: boolean): void => {
+    busy = next;
+    send.disabled = next || !current.modelReady;
+    input.disabled = next || !current.modelReady;
+    if (sendLabel) sendLabel.textContent = next ? "发送中…" : "发送";
+  };
+
+  const render = (view: ChatView): void => {
+    current = view;
+    log.replaceChildren();
+    if (view.messages.length === 0) {
+      log.append(
+        h("div", { class: "chat-empty" },
+          h("p", { class: "chat-empty-title", text: "还没开口" }),
+          h("p", { class: "chat-empty-note", text: "说一句「在吗」，看看它怎么回答。" }),
+        ),
+      );
+    } else {
+      for (const message of view.messages) {
+        const bubble = h("div", {
+          class: "chat-message",
+          dataset: { role: message.role },
+          text: message.text,
+        });
+        log.append(bubble);
+      }
+    }
+    hint.textContent = view.modelReady
+      ? (view.personaName ? `正在和「${view.personaName}」对话` : "正在和当前角色对话")
+      : "文本能力未通过检查，先在设置 → 模型里验证后再对话。";
+    const context = view.context;
+    contextBar.replaceChildren();
+    if (context) {
+      const item = (label: string, value: string): HTMLElement => {
+        const el = h("span", { class: "chat-context-item" });
+        el.append(
+          h("span", { class: "chat-context-label", text: label }),
+          h("span", { class: "chat-context-value", text: value }),
+        );
+        return el;
+      };
+      contextBar.append(
+        item("角色", context.characterName),
+        item("身份", context.identityName ?? "未设定"),
+        item("角色包", context.packageName),
+        item("性格", `${context.personaName} · ${context.personaType}`),
+        item("信息", context.info.length ? context.info.join(" · ") : "暂无"),
+      );
+      contextBar.hidden = false;
+    } else {
+      contextBar.hidden = true;
+    }
+    setBusy(false);
+    log.scrollTop = log.scrollHeight;
+  };
+
+  async function loadChat(): Promise<void> {
+    try {
+      render(await ctx.bridge.getChat());
+    } catch (error) {
+      showFeedback(`读取对话失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    }
+  }
+
+  async function sendMessage(): Promise<void> {
+    if (busy || !current.modelReady) return;
+    const text = input.value.trim();
+    if (!text) return;
+    setBusy(true);
+    showFeedback("");
+    try {
+      const result = await ctx.bridge.sendChat(text);
+      if (result.chat) render(result.chat);
+      if (!result.ok) {
+        showFeedback(result.message || "这次没有回复", "error");
+      } else {
+        input.value = "";
+      }
+    } catch (error) {
+      showFeedback(`发送失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearChat(): Promise<void> {
+    if (busy) return;
+    try {
+      render(await ctx.bridge.clearChat());
+      showFeedback("已清空本次会话", "ok");
+    } catch (error) {
+      showFeedback(`清空失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    }
+  }
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    event.preventDefault();
+    void sendMessage();
+  });
+  void loadChat();
+
+  return {
+    el,
+    update(status: DebugStatus) {
+      const characterId = status.character?.id;
+      if (characterId !== lastCharacterId) {
+        lastCharacterId = characterId;
+        void loadChat();
+      }
+      if (status.identity?.updatedAt !== lastIdentityAt) {
+        lastIdentityAt = status.identity?.updatedAt;
+        void loadChat();
+      }
+      const ready = status.model?.capabilities.text.status === "verified";
+      if (ready !== current.modelReady) {
+        render({ ...current, modelReady: ready });
+      }
+    },
+  };
+}
 
 export function createEmptyView(ctx: ViewContext): ViewInstance {
   const el = makeView("panel");

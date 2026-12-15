@@ -1,7 +1,7 @@
 /**
  * 面板入口。
  *
- * 六块内容 + 空态都由 `views.ts` 里的组件构建；这里只负责：
+ * 八个视图 + 空态都由 `views.ts` 里的组件构建；这里只负责：
  *  1. 选真实 IPC 桥或浏览器预览桥；
  *  2. 切视图、更新左栏、更新横幅；
  *  3. 提供 toast / 导入 / 更新这三个跨视图动作。
@@ -17,7 +17,10 @@ import type {
 } from "../../shared/ipc";
 import { getDebugBridge } from "./preview";
 import {
+  createCapabilitiesView,
+  createChatView,
   createEmptyView,
+  createIdentityView,
   createLibraryView,
   createPanelView,
   createPluginsView,
@@ -237,10 +240,13 @@ const ctx: ViewContext = {
 
 const views: Record<PanelView, ViewInstance> = {
   panel: createPanelView(ctx),
+  chat: createChatView(ctx),
   library: createLibraryView(ctx),
   tree: createTreeView(ctx),
   plugins: createPluginsView(ctx),
   scenes: createScenesView(ctx),
+  identity: createIdentityView(ctx),
+  capabilities: createCapabilitiesView(ctx),
   settings: createSettingsView(ctx),
 };
 const emptyView = createEmptyView(ctx);

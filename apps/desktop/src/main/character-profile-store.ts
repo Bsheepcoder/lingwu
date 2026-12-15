@@ -40,6 +40,19 @@ export interface CharacterIdentity {
   createdAt: number;
   /** 当前关联的性格；未关联时缺省。 */
   personaId?: string;
+  /** 这个角色自己的身份设定；只进入对话提示词，不进入其他角色。 */
+  identityName?: string;
+  identityTitle?: string;
+  identityDescription?: string;
+  identityStyle?: string;
+  identityUpdatedAt?: number;
+}
+
+export interface CharacterIdentityPatch {
+  name?: string;
+  title?: string;
+  description?: string;
+  style?: string;
 }
 
 export interface CharacterCreateOptions {
@@ -176,6 +189,7 @@ function parseCharacterDoc(
       packageId,
       createdAt: numberOr(item.createdAt, Date.now()),
       ...(personaId ? { personaId } : {}),
+      ...optionalIdentity(item),
     });
   }
 
@@ -219,6 +233,28 @@ function migrateV1(raw: Record<string, unknown>): CharacterStateDoc | undefined 
     characters.push({ id: roleId, packageId, createdAt, personaId });
   }
   return { format: FORMAT, version: VERSION, characters, personas };
+}
+
+function optionalIdentity(item: Record<string, unknown>): Partial<CharacterIdentity> {
+  const fields: Partial<CharacterIdentity> = {};
+  const name = normalizeName(item.identityName);
+  const title = normalizeName(item.identityTitle);
+  const description = cleanLongText(item.identityDescription, 800);
+  const style = cleanLongText(item.identityStyle, 240);
+  if (name) fields.identityName = name;
+  if (title) fields.identityTitle = title;
+  if (description) fields.identityDescription = description;
+  if (style) fields.identityStyle = style;
+  if (typeof item.identityUpdatedAt === "number" && Number.isFinite(item.identityUpdatedAt)) {
+    fields.identityUpdatedAt = item.identityUpdatedAt;
+  }
+  return fields;
+}
+
+function cleanLongText(value: unknown, maxChars: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return text ? [...text].slice(0, maxChars).join("") : undefined;
 }
 
 function emptyDoc(): CharacterStateDoc {
@@ -445,6 +481,48 @@ export class CharacterProfileStore {
       if (!this.defaults.has(packageId)) this.defaults.set(packageId, character.id);
       return { result: cloneCharacter(character), changed: true };
     });
+  }
+
+  /** 更新默认实例的身份设定；空字符串表示清除该字段。 */
+  async updateIdentity(
+    packageId: string,
+    patch: CharacterIdentityPatch,
+  ): Promise<CharacterIdentity> {
+    return this.mutate(() => {
+      const character = this.characters.get(this.defaults.get(packageId) ?? "");
+      if (!character) throw new Error("角色实例不存在");
+      return { result: cloneCharacter(this.applyIdentityPatch(character, patch)), changed: true };
+    });
+  }
+
+  /** 更新指定实例的身份设定；与默认实例互不影响。 */
+  async updateIdentityForRole(
+    roleId: string,
+    patch: CharacterIdentityPatch,
+  ): Promise<CharacterIdentity> {
+    return this.mutate(() => {
+      const character = this.characters.get(roleId);
+      if (!character) throw new Error("角色实例不存在");
+      return { result: cloneCharacter(this.applyIdentityPatch(character, patch)), changed: true };
+    });
+  }
+
+  private applyIdentityPatch(
+    character: CharacterIdentity,
+    patch: CharacterIdentityPatch,
+  ): CharacterIdentity {
+    const apply = (key: keyof CharacterIdentityPatch, field: keyof CharacterIdentity, max: number) => {
+      if (!(key in patch)) return;
+      const text = cleanLongText(patch[key], max);
+      if (text) (character as unknown as Record<string, unknown>)[field] = text;
+      else delete (character as unknown as Record<string, unknown>)[field];
+    };
+    apply("name", "identityName", 40);
+    apply("title", "identityTitle", 80);
+    apply("description", "identityDescription", 800);
+    apply("style", "identityStyle", 240);
+    character.identityUpdatedAt = Date.now();
+    return character;
   }
 
   /** 把性格绑到指定实例；用于将来从角色详情切换单个实例。 */

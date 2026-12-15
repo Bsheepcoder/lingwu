@@ -26,8 +26,10 @@ import path from "node:path";
 import {
   PERSONA_DIMENSIONS,
   PERSONA_PRESETS,
+  BUILTIN_ACTIONS,
   UNIFIED_STATES,
   isPersonaType,
+  type Decision,
   type OneTimeAuthorization,
   parsePersonaTraitsPatch,
   personaType,
@@ -76,6 +78,7 @@ import { StateHost } from "./state-host";
 import { InitiativeService } from "./initiative-service";
 import { SystemFacts } from "./system-facts";
 import { modelProposalSource } from "./model-proposal-source";
+import { ChatService, type ChatActor } from "./chat-service";
 import { createDesktopWindowCatalog, createDesktopWindowProvider } from "./desktop-window-capture";
 import { AuthorizationStore } from "./authorization-store";
 import { AuthorizedWindowObserver } from "./window-observer";
@@ -111,6 +114,15 @@ import {
 import type {
   ApplyResult,
   AuthorizationView,
+  CapabilityOverview,
+  CaptureObservationResult,
+  ChatSendResult,
+  ChatView,
+  IdentityPatch,
+  IdentityView,
+  ObservationView,
+  ProactiveStatus,
+  RoleInstanceView,
   CharacterSummary,
   DebugStatus,
   DiagnosticsExportResult,
@@ -226,7 +238,9 @@ function boot(): void {
     provider: createDesktopWindowProvider(desktopCapturer),
     targetResolver: { isValid: (target) => windowCatalog.isValid(target) },
   });
-  void windowObserver;
+  let latestObservation:
+    | { target: string; summary: string; observedAt: number; expiresAt: number; image?: Uint8Array }
+    | undefined;
   setCharacterStoreDiagnosticsReporter((level, event, data, error) => {
     diagnostics.record(level, event, { data, error });
   });
@@ -446,10 +460,19 @@ function boot(): void {
       );
     }
   };
+  const currentRole = () => {
+    const view = host.getView();
+    if (!view) return undefined;
+    const activeId = settings.all().activeRoleId;
+    if (activeId) {
+      const active = characterProfiles.getCharacterById(activeId);
+      if (active && active.packageId === view.id) return active;
+    }
+    return characterProfiles.get(view.id);
+  };
   const currentRoleId = async (): Promise<string> => {
     await ensureCurrentRole();
-    const view = host.getView();
-    const role = view ? characterProfiles.get(view.id) : undefined;
+    const role = currentRole();
     if (!role) throw new Error("没有当前角色实例");
     return role.id;
   };
@@ -461,6 +484,25 @@ function boot(): void {
       return new Map();
     }
   };
+  const observationView = (
+    observation: { target: string; summary: string; observedAt: number; expiresAt: number; image?: Uint8Array },
+    names: Map<string, string>,
+  ): ObservationView => {
+    const name = names.get(observation.target);
+    const bytes = observation.image?.byteLength ?? 0;
+    return {
+      target: observation.target,
+      ...(name ? { targetName: name } : {}),
+      summary: observation.summary,
+      observedAt: observation.observedAt,
+      expiresAt: observation.expiresAt,
+      bytes,
+      ...(observation.image && bytes > 0
+        ? { imageDataUrl: `data:image/png;base64,${Buffer.from(observation.image).toString("base64")}` }
+        : {}),
+    };
+  };
+
   const authorizationView = (
     authorization: OneTimeAuthorization,
     names: Map<string, string>,
@@ -475,6 +517,31 @@ function boot(): void {
       issuedAt: authorization.issuedAt,
       expiresAt: authorization.expiresAt,
       ...(authorization.consumedAt !== undefined ? { consumedAt: authorization.consumedAt } : {}),
+    };
+  };
+
+  const currentActor = (): ChatActor | undefined => {
+    const view = host.getView();
+    if (!view) return undefined;
+    const role = currentRole();
+    if (!role?.personaId) return undefined;
+    const persona = characterProfiles.getPersona(role.personaId);
+    if (!persona) return undefined;
+    return {
+      characterId: role.id,
+      personaId: persona.id,
+      persona: persona.profile,
+      name: view.name,
+      packageName: view.name,
+      personaName: persona.name,
+      personaType: personaType(persona.profile),
+      facts: systemFacts.snapshot().map((fact) => fact.summary),
+      identity: {
+        ...(role.identityName ? { name: role.identityName } : {}),
+        ...(role.identityTitle ? { title: role.identityTitle } : {}),
+        ...(role.identityDescription ? { description: role.identityDescription } : {}),
+        ...(role.identityStyle ? { style: role.identityStyle } : {}),
+      },
     };
   };
 
@@ -515,15 +582,23 @@ function boot(): void {
     idleSeconds: () => powerMonitor.getSystemIdleTime(),
   });
 
+  let proactiveTrigger: (() => void) | undefined;
   powerMonitor.on("lock-screen", () => host.setAutoEnv({ locked: true }));
   powerMonitor.on("suspend", () => host.setAutoEnv({ locked: true }));
   powerMonitor.on("unlock-screen", () => {
     host.setAutoEnv({ locked: false });
     systemFacts.markReturned();
+    proactiveTrigger?.();
   });
   powerMonitor.on("resume", () => {
     host.setAutoEnv({ locked: false });
     systemFacts.markReturned();
+    proactiveTrigger?.();
+  });
+  // macOS 的“用户重新活跃”也当作刚回来；与锁屏解除重复触发时事实幂等。
+  powerMonitor.on("user-did-become-active", () => {
+    systemFacts.markReturned();
+    proactiveTrigger?.();
   });
 
   // macOS：Finder 双击角色包在这里进（可能早于 app.ready）；
@@ -633,19 +708,165 @@ function boot(): void {
     getFacts: () => systemFacts.refs(),
     getModelFacts: () => systemFacts.snapshot(),
     proposalSource: modelProposalSource(model),
-    getActor: () => {
-      const view = host.getView();
-      if (!view) return undefined;
-      const role = characterProfiles.get(view.id);
-      if (!role?.personaId) return undefined;
-      const persona = characterProfiles.getPersona(role.personaId);
-      if (!persona) return undefined;
-      return { characterId: role.id, personaId: persona.id, persona: persona.profile };
+    getActor: currentActor,
+    getAvailableAuthorization: () => {
+      const actor = currentActor();
+      if (!actor) return undefined;
+      return authorizations
+        .list(actor.characterId)
+        .find((item) => item.status === "available" && item.actionId === "window.observe");
+    },
+    getAuthorization: (id) => (id ? authorizations.get(id) : undefined),
+    observer: windowObserver,
+    summarizer: { summarizeImage: (image, signal) => model.summarizeImage(image, signal) },
+    canObserve: () => model.isVisionVerified(),
+    onObservation: (observation) => {
+      latestObservation = {
+        target: observation.target,
+        summary: observation.summary,
+        observedAt: observation.observedAt,
+        expiresAt: observation.expiresAt,
+        ...(observation.image ? { image: observation.image } : {}),
+      };
     },
     onFakeAction: (actionId) => {
       diagnostics.info("initiative-fake-action", { actionId });
     },
   });
+
+  let lastProactive: ProactiveStatus["last"];
+  let proactiveBusy = false;
+  const maybeProactive = async (): Promise<void> => {
+    if (!settings.all().proactive || proactiveBusy) return;
+    proactiveBusy = true;
+    try {
+      await ensureCurrentRole();
+      const result = await initiatives.runReturn();
+      lastProactive = {
+        at: Date.now(),
+        ok: result.ok,
+        ...(result.actionId ? { actionId: result.actionId } : {}),
+        ...(result.summary ? { summary: result.summary } : {}),
+        reason: result.reason ?? "accepted",
+      };
+    } catch (error) {
+      lastProactive = {
+        at: Date.now(),
+        ok: false,
+        reason: redactText(error instanceof Error ? error.message : String(error)),
+      };
+    } finally {
+      proactiveBusy = false;
+      void panel?.pushStatus();
+    }
+  };
+  proactiveTrigger = () => {
+    void maybeProactive();
+  };
+  const proactiveStatus = (): ProactiveStatus => ({
+    enabled: settings.all().proactive === true,
+    paused: initiatives.isPaused(),
+    ...(lastProactive ? { last: { ...lastProactive } } : {}),
+  });
+
+  const chat = new ChatService({
+    model,
+    onReply: (reply) => {
+      host.presentInitiative({
+        id: `chat:${reply.id}`,
+        title: reply.text.length > 120 ? `${reply.text.slice(0, 119)}…` : reply.text,
+        tone: "accent",
+        durationMs: 6_000,
+      });
+    },
+  });
+  const chatView = async (): Promise<ChatView> => {
+    const actor = currentActor();
+    const status = await model.getStatus();
+    const base = chat.snapshot(actor, status.capabilities.text.status === "verified");
+    if (!actor) return base;
+    return {
+      ...base,
+      context: {
+        characterName: actor.name ?? "—",
+        packageName: actor.packageName ?? "—",
+        personaName: actor.personaName ?? "—",
+        personaType: actor.personaType ?? "—",
+        ...(actor.identity?.name ? { identityName: actor.identity.name } : {}),
+        ...(actor.identity?.title ? { identityTitle: actor.identity.title } : {}),
+        info: systemFacts.snapshot().map((fact) => fact.summary),
+      },
+    };
+  };
+
+  const roleInstanceList = (characters: CharacterSummary[]): RoleInstanceView[] => {
+    const names = new Map(characters.map((item) => [item.id, item.name]));
+    const activeId = currentRole()?.id;
+    return characterProfiles
+      .listCharacters()
+      .map((role) => {
+        const persona = role.personaId ? characterProfiles.getPersona(role.personaId) : undefined;
+        return {
+          roleId: role.id,
+          packageId: role.packageId,
+          packageName: names.get(role.packageId) ?? role.packageId,
+          ...(persona ? { personaId: persona.id, personaName: persona.name, personaType: personaType(persona.profile) } : {}),
+          ...(role.identityName ? { identityName: role.identityName } : {}),
+          active: role.id === activeId,
+          createdAt: role.createdAt,
+        };
+      })
+      .sort((a, b) => Number(b.active) - Number(a.active) || a.createdAt - b.createdAt);
+  };
+
+  const identityView = (): IdentityView | undefined => {
+    const view = host.getView();
+    if (!view) return undefined;
+    const role = currentRole();
+    if (!role) return undefined;
+    const persona = role.personaId ? characterProfiles.getPersona(role.personaId) : undefined;
+    return {
+      roleId: role.id,
+      packageId: role.packageId,
+      characterName: view.name,
+      ...(persona ? { personaName: persona.name, personaType: personaType(persona.profile) } : {}),
+      ...(role.identityName ? { name: role.identityName } : {}),
+      ...(role.identityTitle ? { title: role.identityTitle } : {}),
+      ...(role.identityDescription ? { description: role.identityDescription } : {}),
+      ...(role.identityStyle ? { style: role.identityStyle } : {}),
+      ...(role.identityUpdatedAt ? { updatedAt: role.identityUpdatedAt } : {}),
+    };
+  };
+
+  const capabilityOverview = (): CapabilityOverview => {
+    const role = currentRole();
+    const authorizationsForRole = role ? authorizations.list(role.id) : [];
+    return {
+      facts: systemFacts.snapshot().map((fact) => ({
+        id: fact.id,
+        kind: fact.kind,
+        summary: fact.summary,
+        observedAt: fact.observedAt,
+        expiresAt: fact.expiresAt,
+      })),
+      actions: BUILTIN_ACTIONS.map((action) => ({
+        id: action.id,
+        label: action.label,
+        kind: action.kind,
+        requiresAuthorization: action.requiresAuthorization,
+        available: true,
+      })),
+      window: {
+        available: authorizationsForRole.filter((item) => item.status === "available").length,
+        consumed: authorizationsForRole.filter((item) => item.status === "consumed").length,
+        captureReady: true,
+      },
+      mcp: {
+        official: { name: "本机窗口观察网关", status: "ready" },
+        thirdParty: false,
+      },
+    };
+  };
 
   /** 安装成功后，如果换的正是当前角色，直接把内存里的资源换掉，避免画面停在旧包。 */
   const refreshInstalledCharacter = (installed: ImportedCharacter): void => {
@@ -949,6 +1170,10 @@ function boot(): void {
       personaStudio: personaStudioStatus(),
       sync: sync.getStatus(),
       model: await model.getStatus(),
+      capabilities: capabilityOverview(),
+      identity: identityView(),
+      proactive: proactiveStatus(),
+      roleInstances: roleInstanceList(base.characters),
       perception: perception?.snapshot(),
       agents: agentState,
       appUpdate: appUpdate.status(),
@@ -1171,6 +1396,11 @@ function boot(): void {
           appUpdate: appUpdate.status(),
           personaStudio: personaStudioStatus(),
           settingsSaveError: settingsWriteError(),
+          model: await model.getStatus(),
+          capabilities: capabilityOverview(),
+          identity: identityView(),
+          proactive: proactiveStatus(),
+          roleInstances: roleInstanceList(await listCharacters()),
         };
       },
     });
@@ -1351,6 +1581,72 @@ function boot(): void {
 
   ipcMain.handle("debug:windows", () => windowCatalog.list());
 
+  ipcMain.handle("observation:latest", async (): Promise<ObservationView | undefined> => {
+    if (!latestObservation) return undefined;
+    if (latestObservation.expiresAt <= Date.now()) {
+      latestObservation = undefined;
+      return undefined;
+    }
+    return observationView(latestObservation, await windowNames());
+  });
+
+  ipcMain.handle("observation:capture", async (): Promise<CaptureObservationResult> => {
+    await ensureCurrentRole();
+    const actor = currentActor();
+    if (!actor) return { ok: false, code: "no_character", message: "还没有角色" };
+    const authorization = authorizations
+      .list(actor.characterId)
+      .find((item) => item.status === "available" && item.actionId === "window.observe");
+    if (!authorization) {
+      return {
+        ok: false,
+        code: "no_authorization",
+        message: "没有可用授权，先在设置 → 模型里授予一次",
+      };
+    }
+    const now = Date.now();
+    const decision: Decision = {
+      schema: 1,
+      id: `manual-observe:${now}`,
+      opportunityId: "manual-observe",
+      opportunityKey: "manual-observe",
+      decision: "act",
+      reason: "accepted",
+      policyVersion: 1,
+      score: 1,
+      threshold: 0,
+      actionId: "window.observe",
+      identity: {
+        characterId: actor.characterId,
+        personaId: actor.personaId,
+        personaSignature: "",
+        facts: [],
+        authorization: { id: authorization.id, revision: authorization.revision },
+        sessionEpoch: 0,
+        actionCatalogVersion: 1,
+      },
+      createdAt: now,
+      expiresAt: authorization.expiresAt,
+    };
+    const result = await windowObserver.observe(decision);
+    if (!result.ok) {
+      return {
+        ok: false,
+        code: result.reason,
+        ...(result.message ? { message: result.message } : {}),
+      };
+    }
+    latestObservation = {
+      target: result.observation.target,
+      summary: result.observation.summary,
+      observedAt: result.observation.observedAt,
+      expiresAt: result.observation.expiresAt,
+      ...(result.observation.image ? { image: result.observation.image } : {}),
+    };
+    void panel?.pushStatus();
+    return { ok: true, observation: observationView(latestObservation, await windowNames()) };
+  });
+
   ipcMain.handle("authorization:list", async (): Promise<AuthorizationView[]> => {
     const roleId = await currentRoleId();
     const names = await windowNames();
@@ -1490,6 +1786,41 @@ function boot(): void {
 
   ipcMain.handle("settings:auto-play", async (_e, on: unknown) => {
     if (typeof on === "boolean") settings.setAutoPlay(on);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:proactive", async (_e, on: unknown): Promise<DebugStatus> => {
+    if (typeof on === "boolean") settings.setProactive(on);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("proactive:pause", async (_e, paused: unknown): Promise<DebugStatus> => {
+    if (typeof paused === "boolean") initiatives.setPaused(paused);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("proactive:ignore", async (): Promise<DebugStatus> => {
+    initiatives.ignoreReturn();
+    lastProactive = {
+      at: Date.now(),
+      ok: false,
+      reason: "ignored_by_user",
+    };
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("proactive:stop-observe", async (): Promise<DebugStatus> => {
+    const actor = currentActor();
+    if (actor) {
+      const available = authorizations
+        .list(actor.characterId)
+        .filter((item) => item.status === "available" && item.actionId === "window.observe");
+      for (const item of available) await authorizations.revoke(item.id);
+    }
     await panel?.pushStatus();
     return status();
   });
@@ -1827,6 +2158,51 @@ function boot(): void {
     return status();
   });
 
+  ipcMain.handle("roles:create", async (_e, raw: unknown): Promise<DebugStatus> => {
+    const packageId = typeof raw === "string" ? raw.trim() : "";
+    if (!packageId) throw new Error("缺少角色包");
+    const loaded = await loadById(packageId);
+    if (!loaded) throw new Error("角色包不存在或无法读取");
+    await ensureCurrentRole();
+    const personaPreset = loaded.view.defaultPersona;
+    await characterProfiles.createCharacter(
+      packageId,
+      personaPreset ? { preset: personaPreset } : {},
+    );
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("roles:use", async (_e, raw: unknown): Promise<DebugStatus> => {
+    const roleId = typeof raw === "string" ? raw.trim() : "";
+    const role = roleId ? characterProfiles.getCharacterById(roleId) : undefined;
+    if (!role) throw new Error("角色实例不存在");
+    const loaded = await loadById(role.packageId);
+    if (!loaded) throw new Error("角色包不存在或无法读取");
+    host.setCharacter(loaded);
+    settings.setCharacterId(loaded.view.id);
+    settings.setActiveRoleId(role.id);
+    await ensureCurrentRole();
+    pet?.send({ type: "set-playback", playing: true });
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("roles:delete", async (_e, raw: unknown): Promise<DebugStatus> => {
+    const roleId = typeof raw === "string" ? raw.trim() : "";
+    const role = roleId ? characterProfiles.getCharacterById(roleId) : undefined;
+    if (!role) throw new Error("角色实例不存在");
+    const siblings = characterProfiles.listCharacters(role.packageId);
+    if (siblings.length <= 1) throw new Error("至少保留一个角色实例");
+    await characterProfiles.deleteCharacter(role.id);
+    if (settings.all().activeRoleId === role.id) {
+      settings.setActiveRoleId(undefined);
+      await ensureCurrentRole();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
   ipcMain.handle("persona:create", async (_e, input: unknown) => {
     if (input !== undefined && input !== null && typeof input !== "object") {
       throw new Error("性格创建参数不合法");
@@ -2002,6 +2378,35 @@ function boot(): void {
     return status();
   });
 
+  ipcMain.handle("chat:get", async (): Promise<ChatView> => chatView());
+
+  ipcMain.handle("chat:send", async (_e, raw: unknown): Promise<ChatSendResult> => {
+    const actor = currentActor();
+    if (!actor) return { ok: false, code: "no_character", message: "还没有角色，先导入或选择一个角色" };
+    const outcome = await chat.send(typeof raw === "string" ? raw : "", actor);
+    return { ...outcome, chat: await chatView() };
+  });
+
+  ipcMain.handle("chat:clear", async (): Promise<ChatView> => {
+    chat.clear(currentActor());
+    return chatView();
+  });
+
+  ipcMain.handle("identity:save", async (_e, raw: unknown): Promise<DebugStatus> => {
+    await ensureCurrentRole();
+    const role = currentRole();
+    if (!role) throw new Error("还没有角色");
+    const input = raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+    const patch: IdentityPatch = {};
+    for (const key of ["name", "title", "description", "style"] as const) {
+      if (typeof input[key] === "string") patch[key] = input[key];
+    }
+    await characterProfiles.updateIdentityForRole(role.id, patch);
+    return status();
+  });
+
   ipcMain.handle("model:check", async (_e, capability: unknown, image: unknown) => {
     await model.checkCapability(capability, image);
     void panel?.pushStatus();
@@ -2146,9 +2551,42 @@ function boot(): void {
 
   ipcMain.on("pet:open-menu", () => {
     if (!pet) return;
+    const actor = currentActor();
+    const hasAvailAuth = actor
+      ? authorizations
+          .list(actor.characterId)
+          .some((item) => item.status === "available" && item.actionId === "window.observe")
+      : false;
     pet.popupMenu([
       { label: "打开面板…", click: () => panel?.open("panel") },
       { label: "角色…", click: () => panel?.open("library") },
+      {
+        label: initiatives.isPaused() ? "恢复主动" : "暂停主动",
+        click: () => {
+          initiatives.setPaused(!initiatives.isPaused());
+          void panel?.pushStatus();
+        },
+      },
+      { label: "忽略这次", click: () => { initiatives.ignoreReturn(); void panel?.pushStatus(); } },
+      ...(hasAvailAuth
+        ? [
+            {
+              label: "停止观察",
+              click: () => {
+                void (async () => {
+                  const current = currentActor();
+                  if (current) {
+                    const list = authorizations
+                      .list(current.characterId)
+                      .filter((item) => item.status === "available" && item.actionId === "window.observe");
+                    for (const item of list) await authorizations.revoke(item.id);
+                  }
+                  await panel?.pushStatus();
+                })();
+              },
+            },
+          ]
+        : []),
       {
         label: "隐藏桌宠",
         click: () => hidePet(true),
@@ -2249,10 +2687,13 @@ function placementOf(snapshot: PerceptionSnapshot): PlacementCommand {
 function isPanelView(v: unknown): v is PanelView {
   return (
     v === "panel" ||
+    v === "chat" ||
     v === "library" ||
     v === "tree" ||
     v === "plugins" ||
     v === "scenes" ||
+    v === "identity" ||
+    v === "capabilities" ||
     v === "settings"
   );
 }
@@ -2307,7 +2748,7 @@ async function runUiAudit(opts: { outDir: string; panel: DevPanel | undefined })
   }
 
   const probe = await readFile(path.join(appRoot, "scripts", "ui-probe.js"), "utf8");
-  const views: PanelView[] = ["panel", "library", "tree", "plugins", "scenes", "settings"];
+  const views: PanelView[] = ["panel", "chat", "library", "tree", "identity", "plugins", "scenes", "capabilities", "settings"];
   const report: Record<string, unknown>[] = [];
 
   panel.open("panel");

@@ -154,10 +154,10 @@ html[data-preview="1"] .app-shell {
 	min-height: 0;
 }
 
-/* 主导航：五个一级入口常驻工作区顶部，切到深层页也不消失。 */
+/* 主导航：七个一级入口常驻工作区顶部，切到深层页也不消失。 */
 .primary-nav {
 	display: grid;
-	grid-template-columns: repeat(5, minmax(0, 1fr));
+	grid-template-columns: repeat(7, minmax(0, 1fr));
 	flex: none;
 	gap: var(--space-1);
 	margin-bottom: var(--space-2);

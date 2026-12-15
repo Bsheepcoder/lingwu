@@ -367,3 +367,77 @@ test("损坏配置不会被默认值覆盖，损坏凭据文件先保留再允�
     assert.match(corrupt.credentialError, /无法解密/);
   });
 });
+
+test("对话只在文本能力通过后请求，且不带工具与凭据", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      const system = String(body.messages[0]?.content ?? "");
+      if (!body.response_format) {
+        return response(completion(system.includes("connectivity probe") ? "LINGWU_OK" : "我在呢。"));
+      }
+      return response(completion("{}"));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+
+    const blocked = await service.chat([
+      { role: "system", content: "你是灵坞里的角色" },
+      { role: "user", content: "在吗" },
+    ]);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, "unavailable");
+    assert.equal(requests.length, 0);
+
+    await service.checkCapability("text");
+    const replied = await service.chat([
+      { role: "system", content: "你是灵坞里的角色" },
+      { role: "user", content: "在吗" },
+    ]);
+    assert.deepEqual(replied, { ok: true, text: "我在呢。" });
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].max_tokens, 600);
+    assert.equal("tools" in requests[1], false);
+    assert.equal(JSON.stringify(requests[1]).includes(SECRET), false);
+  });
+});
+
+test("观察摘要只在视觉能力通过后请求，并把图片作为 data URL 发送", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      const content = body.messages[1]?.content;
+      const hasImage = Array.isArray(content) && content.some((part) => part.type === "image_url");
+      if (hasImage) {
+        const text = content.find((part) => part.type === "text")?.text ?? "";
+        if (text.includes("capability probe")) {
+          return response(completion(JSON.stringify({ schema: "lingwu.model-probe/1", ok: true, kind: "vision" })));
+        }
+        return response(completion("画面里是一份正在编辑的文档。"));
+      }
+      return response(completion("LINGWU_OK"));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+    const image = { mimeType: "image/png", dataBase64: "AAAA" };
+
+    const blocked = await service.summarizeImage(image);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, "unavailable");
+    assert.equal(requests.length, 0);
+
+    await service.checkCapability("vision", image);
+    const summarized = await service.summarizeImage(image);
+    assert.deepEqual(summarized, { ok: true, text: "画面里是一份正在编辑的文档。" });
+    const last = requests[requests.length - 1];
+    const parts = last.messages[1].content;
+    assert.ok(parts.some((part) => part.type === "image_url" && part.image_url.url === "data:image/png;base64,AAAA"));
+    assert.equal(JSON.stringify(last).includes(SECRET), false);
+  });
+});

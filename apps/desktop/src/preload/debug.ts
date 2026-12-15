@@ -28,6 +28,11 @@ import type {
   InitiativeProposalResult,
   WindowSourceView,
   AuthorizationView,
+  ChatSendResult,
+  ChatView,
+  IdentityPatch,
+  CaptureObservationResult,
+  ObservationView,
   ModelCapabilityKey,
   ModelConfigInput,
   ModelImageInput,
@@ -57,6 +62,27 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("authorization:grant", target) as Promise<AuthorizationView>,
   revokeAuthorization: (id: string) =>
     ipcRenderer.invoke("authorization:revoke", id) as Promise<AuthorizationView | undefined>,
+  getChat: () => ipcRenderer.invoke("chat:get") as Promise<ChatView>,
+  sendChat: (text: string) => ipcRenderer.invoke("chat:send", text) as Promise<ChatSendResult>,
+  clearChat: () => ipcRenderer.invoke("chat:clear") as Promise<ChatView>,
+  saveIdentity: (patch: IdentityPatch) =>
+    ipcRenderer.invoke("identity:save", patch) as Promise<DebugStatus>,
+  setProactive: (on: boolean) => ipcRenderer.invoke("settings:proactive", on) as Promise<DebugStatus>,
+  setProactivePaused: (paused: boolean) =>
+    ipcRenderer.invoke("proactive:pause", paused) as Promise<DebugStatus>,
+  ignoreProactive: () => ipcRenderer.invoke("proactive:ignore") as Promise<DebugStatus>,
+  stopWindowObservation: () =>
+    ipcRenderer.invoke("proactive:stop-observe") as Promise<DebugStatus>,
+  createRoleInstance: (packageId: string) =>
+    ipcRenderer.invoke("roles:create", packageId) as Promise<DebugStatus>,
+  useRoleInstance: (roleId: string) =>
+    ipcRenderer.invoke("roles:use", roleId) as Promise<DebugStatus>,
+  deleteRoleInstance: (roleId: string) =>
+    ipcRenderer.invoke("roles:delete", roleId) as Promise<DebugStatus>,
+  getLatestObservation: () =>
+    ipcRenderer.invoke("observation:latest") as Promise<ObservationView | undefined>,
+  captureWindowObservation: () =>
+    ipcRenderer.invoke("observation:capture") as Promise<CaptureObservationResult>,
   getStatus: () => ipcRenderer.invoke("debug:status") as Promise<DebugStatus>,
   onStatus: (cb) => {
     ipcRenderer.on("debug:status", (_e, s: DebugStatus) => cb(s));

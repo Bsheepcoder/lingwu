@@ -32,6 +32,12 @@ export interface InitiativeActor {
   characterId: string;
   personaId: string;
   persona: PersonaProfile;
+  identity?: {
+    name?: string;
+    title?: string;
+    description?: string;
+    style?: string;
+  };
 }
 
 export interface InitiativeRuntimeDeps {
@@ -133,6 +139,11 @@ export class InitiativeRuntime {
         : {}),
       ...(extraBlockers.length ? { extraBlockers } : {}),
     });
+  }
+
+  /** 不行动/失败后也进入本次会话冷却，避免同一机会被反复请求。 */
+  noteNoAction(key: string): void {
+    this.deps.session.markCooldown(key, this.cooldownMs, this.now());
   }
 
   /**

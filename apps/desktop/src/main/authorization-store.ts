@@ -129,6 +129,19 @@ export class AuthorizationStore {
 
     return this.mutate(async () => {
       const now = this.now();
+      // 同一角色、同一动作、同一目标只保留一份可用机会：
+      // 重复点“授予一次”是替换，不是叠加，避免和一次性文案产生歧义。
+      for (const [id, item] of this.items) {
+        if (
+          item.status === "available" &&
+          item.characterId === characterId &&
+          item.actionId === actionId &&
+          item.target === target &&
+          item.expiresAt > now
+        ) {
+          this.items.set(id, { ...item, status: "expired", revision: item.revision + 1 });
+        }
+      }
       const ttl = Math.max(1, Math.min(MAX_TTL_MS, input.ttlMs ?? DEFAULT_TTL_MS));
       const authorization: OneTimeAuthorization = {
         id: `auth-${randomUUID()}`,

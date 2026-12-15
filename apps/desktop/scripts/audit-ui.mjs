@@ -188,6 +188,7 @@ for (const { view, data, activeView } of report) {
   }
   if (
     data.primaryNav &&
+    data.primaryNav.expected !== null &&
     (data.primaryNav.count !== 1 || data.primaryNav.active !== data.primaryNav.expected)
   ) {
     findings.push({

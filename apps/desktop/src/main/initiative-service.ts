@@ -12,18 +12,28 @@ import {
   BUILTIN_ACTIONS,
   InitiativeSession,
   buildModelPromptContext,
+  personaSignature,
   type Decision,
   type FactRef,
   type ModelFact,
   type ModelPromptContext,
   type OneTimeAuthorization,
   type Opportunity,
+  type RegisteredAction,
 } from "@desktop-pet/core";
 
 import { InitiativeRuntime, type InitiativeActor } from "./initiative-runtime";
 import type { PresenceCoordinator } from "./presence-coordinator";
+import type { AuthorizedWindowObserver, WindowObservation } from "./window-observer";
 import type { InitiativeFakeResult, InitiativeProposalResult } from "../shared/ipc";
 import { INITIATIVE_CONSTRAINTS, type ProposalSource } from "./proposal-source";
+
+export interface ObservationSummarizer {
+  summarizeImage(
+    image: { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string },
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; text: string } | { ok: false; code: string; message: string }>;
+}
 
 export interface InitiativeServiceDeps {
   presence: Pick<PresenceCoordinator, "presentInitiative">;
@@ -39,11 +49,25 @@ export interface InitiativeServiceDeps {
   now?: () => number;
   /** 非气泡动作在接入能力层之前只记一笔，不产生外部副作用。 */
   onFakeAction?: (actionId: string, params: Readonly<Record<string, string>>, decision: Decision) => void;
+  /** 当前角色可用的一次性观察授权；没有时模型仍会拿到 no_action 的硬条件拦截。 */
+  getAvailableAuthorization?: () => OneTimeAuthorization | undefined;
+  observer?: Pick<AuthorizedWindowObserver, "observe">;
+  summarizer?: ObservationSummarizer;
+  /** 视觉能力门控：未通过时不消耗授权、不自动观察。 */
+  canObserve?: () => boolean;
+  onObservation?: (observation: WindowObservation) => void;
 }
 
 const DEFAULT_TEXT = "回来啦，先歇一会儿";
 const MAX_TEXT_CHARS = 60; // 与 BUILTIN_ACTIONS 的 bubble.say maxLength 一致
 const FAKE_KEY = "fake:return";
+const RETURN_KEY = "return:desk";
+const RETURN_ACTIONS: readonly RegisteredAction[] = BUILTIN_ACTIONS.filter(
+  (action) => action.id === "window.observe" || action.id === "bubble.say",
+);
+const SECOND_ROUND_ACTIONS: readonly RegisteredAction[] = BUILTIN_ACTIONS.filter(
+  (action) => action.id === "bubble.say",
+);
 
 /**
  * 只用于开发/自动化验证的固定假入口。
@@ -79,6 +103,7 @@ export class InitiativeService {
     opportunity: Opportunity,
     source: ProposalSource | undefined = this.deps.proposalSource,
     signal?: AbortSignal,
+    options: { actions?: readonly RegisteredAction[]; situation?: string } = {},
   ): Promise<
     | { ok: true; decision: Decision; context: ModelPromptContext }
     | { ok: false; code: string; message: string; context?: ModelPromptContext }
@@ -89,10 +114,11 @@ export class InitiativeService {
 
     const context = buildModelPromptContext({
       persona: actor.persona,
+      ...(actor.identity ? { identity: actor.identity } : {}),
       now: this.now(),
-      situation: opportunity.key,
+      situation: options.situation ?? opportunity.key,
       facts: this.deps.getModelFacts?.() ?? [],
-      actions: BUILTIN_ACTIONS,
+      actions: options.actions ?? BUILTIN_ACTIONS,
       constraints: this.deps.getConstraints?.() ?? INITIATIVE_CONSTRAINTS,
     });
     const proposed = await source.propose(context, signal);
@@ -140,6 +166,129 @@ export class InitiativeService {
     };
   }
 
+  private bindActor(now: number): InitiativeActor | undefined {
+    const actor = this.deps.getActor();
+    if (!actor) return undefined;
+    this.session.bind(
+      {
+        characterId: actor.characterId,
+        personaId: actor.personaId,
+        personaSignature: personaSignature(actor.persona),
+      },
+      now,
+    );
+    return actor;
+  }
+
+  /** 暂停/恢复本次会话的主动性；不改写设置开关。 */
+  setPaused(paused: boolean): void {
+    const now = this.now();
+    this.bindActor(now);
+    this.session.setPaused(paused);
+  }
+
+  /** 忽略本次机会：只影响本次会话的忽略窗口，不形成记忆。 */
+  ignoreReturn(): void {
+    const now = this.now();
+    this.bindActor(now);
+    this.session.markIgnored(RETURN_KEY, now);
+  }
+
+  isPaused(): boolean {
+    return this.session.snapshot(this.now()).paused;
+  }
+
+  /**
+   * 确定性触发器入口：用“刚回来”机会向默认方案来源要方案并执行。
+   * 观察分支走“校验 → 消耗 → 捕获 → 视觉摘要 → 第二轮方案”，失败不重试。
+   */
+  async runReturn(): Promise<{
+    ok: boolean;
+    reason?: string;
+    actionId?: string;
+    summary?: string;
+  }> {
+    const now = this.now();
+    // 先绑定当前角色与性格：切换角色会开启新会话，旧角色的冷却与暂停不串过来。
+    const actor = this.bindActor(now);
+    if (!actor) return { ok: false, reason: "stale" };
+    const blocked = this.session.blockersFor(RETURN_KEY, now);
+    if (blocked.length > 0) {
+      return { ok: false, reason: blocked[0] };
+    }
+
+    const authorization = this.deps.getAvailableAuthorization?.();
+    const opportunity = this.fixedOpportunity(actor, RETURN_KEY, now, authorization?.id);
+    const outcome = await this.propose(opportunity, undefined, undefined, {
+      actions: RETURN_ACTIONS,
+    });
+    if (!outcome.ok) return { ok: false, reason: outcome.code };
+    if (outcome.decision.decision !== "act" || !outcome.decision.actionId) {
+      this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: outcome.decision.reason };
+    }
+
+    if (outcome.decision.actionId !== "window.observe") {
+      const applied = this.runtime.apply(outcome.decision);
+      return {
+        ok: applied.ok,
+        ...(applied.reason ? { reason: applied.reason } : {}),
+        actionId: outcome.decision.actionId,
+      };
+    }
+
+    if (!this.deps.observer || !this.deps.summarizer) {
+      this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: "observe_not_connected" };
+    }
+    if (this.deps.canObserve && !this.deps.canObserve()) {
+      this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: "vision_unavailable" };
+    }
+
+    const observed = await this.deps.observer.observe(outcome.decision);
+    if (!observed.ok) {
+      this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: observed.reason };
+    }
+    this.deps.onObservation?.(observed.observation);
+    const image = observed.observation.image;
+    if (!image || image.byteLength === 0) {
+      this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: "observe_empty" };
+    }
+
+    const described = await this.deps.summarizer.summarizeImage({
+      mimeType: "image/png",
+      dataBase64: Buffer.from(image).toString("base64"),
+    });
+    if (!described.ok) {
+      this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: described.code };
+    }
+
+    const secondOpportunity = this.fixedOpportunity(actor, RETURN_KEY, now);
+    const second = await this.propose(secondOpportunity, undefined, undefined, {
+      actions: SECOND_ROUND_ACTIONS,
+      situation: `刚回到桌面，并观察了已授权的窗口。画面摘要：${described.text}`,
+    });
+    if (!second.ok) {
+      this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: second.code, summary: described.text };
+    }
+    if (second.decision.decision !== "act" || !second.decision.actionId) {
+      this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: second.decision.reason, summary: described.text };
+    }
+    const applied = this.runtime.apply(second.decision);
+    return {
+      ok: applied.ok,
+      ...(applied.reason ? { reason: applied.reason } : {}),
+      actionId: second.decision.actionId,
+      summary: described.text,
+    };
+  }
+
   /**
    * 固定情境向模型要方案；只返回摘要，不执行、不消耗授权。
    * 模型未配置时返回 unavailable，不偷偷换来源。
@@ -168,7 +317,12 @@ export class InitiativeService {
     };
   }
 
-  private fixedOpportunity(actor: InitiativeActor, key: string, now: number): Opportunity {
+  private fixedOpportunity(
+    actor: InitiativeActor,
+    key: string,
+    now: number,
+    authorizationId?: string,
+  ): Opportunity {
     return {
       id: `fake-opportunity:${now}`,
       key,
@@ -176,6 +330,7 @@ export class InitiativeService {
       personaId: actor.personaId,
       kind: "connect",
       facts: this.deps.getFacts?.() ?? [],
+      ...(authorizationId ? { authorizationId } : {}),
       situation: { relevance: 0.85, interruption: 0, resistance: 0 },
       createdAt: now,
       expiresAt: now + 30_000,

@@ -176,6 +176,7 @@ const DEFAULTS: PanelSettings = {
   updateCheck: true,
   updateBehavior: "download",
   autoPlay: true,
+  proactive: false,
   agents: { enabled: true, linkedAdapterId: null, adapters: {} },
   appAutoUpdate: true,
 };
@@ -262,12 +263,14 @@ export class SettingsStore {
       previewCollapsed: raw.previewCollapsed === true,
       position: isPoint(raw.position) ? raw.position : undefined,
       characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
+      activeRoleId: typeof raw.activeRoleId === "string" ? raw.activeRoleId : undefined,
       updateCheck: typeof raw.updateCheck === "boolean" ? raw.updateCheck : DEFAULTS.updateCheck,
       updateBehavior: isUpdateBehavior(raw.updateBehavior)
         ? raw.updateBehavior
         : DEFAULTS.updateBehavior,
       characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
       autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
+      proactive: typeof raw.proactive === "boolean" ? raw.proactive : DEFAULTS.proactive,
       sync: normalizeSyncConfig(raw.sync),
       agents: normalizeAgents(raw.agents),
       appAutoUpdate:
@@ -346,6 +349,11 @@ export class SettingsStore {
     this.schedule();
   }
 
+  setActiveRoleId(id: string | undefined): void {
+    this.data.activeRoleId = id && id.trim() ? id.trim() : undefined;
+    this.schedule();
+  }
+
   setCharacterId(id: string): void {
     this.data.characterId = id;
     this.schedule();
@@ -363,6 +371,12 @@ export class SettingsStore {
   }
 
   /** 启动后自动检查应用本体更新。 */
+  setProactive(on: boolean): PanelSettings {
+    this.data.proactive = on;
+    this.schedule();
+    return this.all();
+  }
+
   setAppAutoUpdate(on: boolean): PanelSettings {
     this.data.appAutoUpdate = on;
     this.schedule();

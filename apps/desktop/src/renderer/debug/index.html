@@ -84,6 +84,18 @@
 						<path d="M8 8v12" />
 						<path d="M4 4v16" />
 					</g>
+					<g id="i-chat">
+						<path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.9 8.9 0 0 1-3.1-.6L4 21l1.7-5a8.3 8.3 0 0 1-.7-3.5A8.4 8.4 0 0 1 13.5 3 8.4 8.4 0 0 1 21 11.5Z" />
+						<path d="M8.5 11.5h.01M12.5 11.5h.01M16.5 11.5h.01" />
+					</g>
+					<g id="i-user">
+						<circle cx="12" cy="8" r="4" />
+						<path d="M4 21a8 8 0 0 1 16 0" />
+					</g>
+					<g id="i-capability">
+						<circle cx="12" cy="12" r="2.5" />
+						<path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" />
+					</g>
 					<g id="i-puzzle">
 						<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z" />
 					</g>
@@ -198,6 +210,17 @@
 					<button
 						class="primary-nav-item"
 						type="button"
+						data-go="chat"
+						data-primary-nav="chat"
+					>
+						<svg class="i i-14 primary-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-chat" />
+						</svg>
+						<span class="primary-nav-label">对话</span>
+					</button>
+					<button
+						class="primary-nav-item"
+						type="button"
 						data-go="library"
 						data-primary-nav="library"
 					>
@@ -210,13 +233,24 @@
 					<button
 						class="primary-nav-item"
 						type="button"
-						data-go="scenes"
-						data-primary-nav="scenes"
+						data-go="identity"
+						data-primary-nav="identity"
 					>
 						<svg class="i i-14 primary-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
-							<use href="#i-scene" />
+							<use href="#i-user" />
 						</svg>
-						<span class="primary-nav-label">场景</span>
+						<span class="primary-nav-label">身份</span>
+					</button>
+					<button
+						class="primary-nav-item"
+						type="button"
+						data-go="capabilities"
+						data-primary-nav="capabilities"
+					>
+						<svg class="i i-14 primary-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-capability" />
+						</svg>
+						<span class="primary-nav-label">能力</span>
 					</button>
 					<button
 						class="primary-nav-item"

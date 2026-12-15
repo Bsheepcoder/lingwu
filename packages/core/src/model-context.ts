@@ -21,6 +21,13 @@ export interface ModelFact {
 
 export interface ModelContextInput {
   persona: PersonaProfile;
+  /** 这个角色自己的身份设定；只影响表达，不改变规则。 */
+  identity?: {
+    name?: string;
+    title?: string;
+    description?: string;
+    style?: string;
+  };
   now: number;
   situation?: string;
   facts: readonly ModelFact[];
@@ -120,7 +127,10 @@ function validAction(value: RegisteredAction): Record<string, unknown> | undefin
   };
 }
 
-function systemPrompt(persona: PersonaProfile): string {
+function systemPrompt(
+  persona: PersonaProfile,
+  identity?: ModelContextInput["identity"],
+): string {
   return [
     "你是灵坞角色的主动决策模块，只负责在给定情境中提出一个受限方案，不执行动作，也不与用户自由聊天。",
     "严格遵守以下规则：",
@@ -135,6 +145,19 @@ function systemPrompt(persona: PersonaProfile): string {
     "9. expiresAt 使用 Unix 毫秒时间戳；reason 用一句简短中文说明方案，不要复述敏感内容。",
     "",
     buildPersonaSystemPrompt(persona),
+    ...(identity
+      ? [
+          [
+            "你的身份设定（只影响表达，不改变上面的规则）：",
+            identity.name ? `名字：${identity.name}` : "",
+            identity.title ? `定位：${identity.title}` : "",
+            identity.description ? `背景：${identity.description}` : "",
+            identity.style ? `说话方式：${identity.style}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -195,7 +218,7 @@ export function buildModelPromptContext(input: ModelContextInput): ModelPromptCo
 
   return {
     version: MODEL_CONTEXT_VERSION,
-    system: systemPrompt(input.persona),
+    system: systemPrompt(input.persona, input.identity),
     user: JSON.stringify(payload),
     factIds,
     actionIds,

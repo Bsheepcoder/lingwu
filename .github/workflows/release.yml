@@ -162,6 +162,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
+          name: 灵坞 Lumi ${{ github.ref_name }}
           files: artifacts/*
           draft: false
           prerelease: false

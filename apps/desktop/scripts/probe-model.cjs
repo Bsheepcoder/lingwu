@@ -91,6 +91,13 @@ app.whenReady().then(async () => {
     const result = await service.fakePropose();
     console.log(JSON.stringify({ proposal: result }));
     if (!result.ok) throw new Error(`方案请求失败：${result.code ?? "unknown"} ${result.message ?? ""}`);
+
+    const chat = await model.chat([
+      { role: "system", content: "你是灵坞里的桌面角色，用一句自然中文回答，不要写 Markdown。" },
+      { role: "user", content: "在吗" },
+    ]);
+    console.log(JSON.stringify({ chat: chat.ok ? { ok: true, text: chat.text } : chat }));
+    if (!chat.ok) throw new Error(`对话请求失败：${chat.code} ${chat.message}`);
   } catch (error) {
     console.error(error && error.stack ? error.stack : String(error));
     process.exitCode = 1;

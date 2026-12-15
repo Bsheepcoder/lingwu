@@ -21,6 +21,8 @@ import {
 import { writeFileAtomic } from "./atomic-file";
 import {
   OpenAiCompatibleModelAdapter,
+  type ChatTurn,
+  type ModelChatResult,
   type ModelFailure,
   type ModelFetch,
   type ModelProposalResult,
@@ -148,6 +150,19 @@ export class ModelService {
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
+  }
+
+  /** 供主动链路做同步门控：只有通过检查的能力才会被使用。 */
+  isTextVerified(): boolean {
+    return this.checks.text?.status === "verified";
+  }
+
+  isStructuredVerified(): boolean {
+    return this.checks.structured?.status === "verified";
+  }
+
+  isVisionVerified(): boolean {
+    return this.checks.vision?.status === "verified";
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -460,6 +475,66 @@ export class ModelService {
       await this.persist();
       return this.status();
     });
+  }
+
+  /**
+   * 角色对话：只有文本能力通过检查才发起请求；不带工具、不读取文件。
+   * 调用方负责限定消息长度与历史条数。
+   */
+  async chat(messages: readonly ChatTurn[], signal?: AbortSignal): Promise<ModelChatResult> {
+    if (!Array.isArray(messages) || messages.length === 0) {
+      throw new ModelInputError("对话消息不能为空");
+    }
+    if (this.checks.text?.status !== "verified") {
+      return {
+        ok: false,
+        code: "unavailable",
+        message: "文本能力尚未通过检查，请先在设置 → 模型里验证",
+      };
+    }
+    const prepared = await this.snapshotTarget(false);
+    if (!prepared.ok) {
+      return { ok: false, code: "unavailable", message: prepared.message };
+    }
+    const result = await this.adapter.complete(
+      messages,
+      { config: prepared.config, credential: prepared.credential },
+      signal,
+    );
+    if (this.generation !== prepared.generation) {
+      return { ok: false, code: "cancelled", message: "模型配置已变更，本次回复已丢弃" };
+    }
+    return result;
+  }
+
+  /**
+   * 观察摘要：只有视觉能力通过检查才请求模型。
+   * 调用方负责只在内存传递图片，不把原始图片写入日志或磁盘。
+   */
+  async summarizeImage(
+    image: { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string },
+    signal?: AbortSignal,
+  ): Promise<ModelChatResult> {
+    if (this.checks.vision?.status !== "verified") {
+      return {
+        ok: false,
+        code: "unavailable",
+        message: "视觉能力尚未通过检查，本次不自动观察窗口",
+      };
+    }
+    const prepared = await this.snapshotTarget(false);
+    if (!prepared.ok) {
+      return { ok: false, code: "unavailable", message: prepared.message };
+    }
+    const result = await this.adapter.describeImage(
+      image,
+      { config: prepared.config, credential: prepared.credential },
+      signal,
+    );
+    if (this.generation !== prepared.generation) {
+      return { ok: false, code: "cancelled", message: "模型配置已变更，本次摘要已丢弃" };
+    }
+    return result;
   }
 
   /**

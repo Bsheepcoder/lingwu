@@ -456,6 +456,44 @@ const initialStatus = {
       },
     ],
   },
+  roleInstances: [
+    {
+      roleId: "role-dafiyu",
+      packageId: "dafiyu",
+      packageName: "大肥鱼",
+      personaId: "persona-1",
+      personaName: "好奇联结",
+      personaType: "ENFP",
+      identityName: "小助手",
+      active: true,
+      createdAt: NOW - 10_000,
+    },
+  ],
+  identity: {
+    roleId: "role-dafiyu",
+    packageId: "dafiyu",
+    characterName: "大肥鱼",
+    personaName: "ENFP",
+    personaType: "ENFP",
+    name: "小助手",
+    title: "桌面搭子",
+    description: "住在桌面右下角的鱼。",
+    style: "简短、放松。",
+    updatedAt: NOW - 1000,
+  },
+  capabilities: {
+    facts: [
+      { id: "system.time", kind: "time", summary: "现在是上午", observedAt: NOW - 60_000, expiresAt: NOW + 240_000 },
+      { id: "system.returned", kind: "returned", summary: "你刚回到桌面", observedAt: NOW - 5_000, expiresAt: NOW + 115_000 },
+    ],
+    actions: [
+      { id: "bubble.say", label: "说一句话", kind: "connect", requiresAuthorization: false, available: true },
+      { id: "pet.approach", label: "靠近一点", kind: "connect", requiresAuthorization: false, available: true },
+      { id: "window.observe", label: "看看已授权的窗口", kind: "observe", requiresAuthorization: true, available: true },
+    ],
+    window: { available: 1, consumed: 0, captureReady: true },
+    mcp: { official: { name: "本机窗口观察网关", status: "ready" }, thirdParty: false },
+  },
   appUpdate: {
     enabled: true,
     currentVersion: "0.3.6",
@@ -513,6 +551,9 @@ const mockWindows = [
   { id: "window:2", name: "邮件" },
 ];
 let mockAuthorizations = [];
+let mockChatMessages = [];
+let mockObservation;
+const MOCK_PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 const bridge = new Proxy({
   setState(state) {
@@ -554,6 +595,43 @@ const bridge = new Proxy({
     record("loadCharacterDetail", [id]);
     return characterViews[id] ? clone(characterViews[id]) : undefined;
   },
+  async createRoleInstance(packageId) {
+    record("createRoleInstance", [packageId]);
+    const id = "role-mock-" + (status.roleInstances?.length ?? 0) + 1;
+    const item = {
+      roleId: id,
+      packageId,
+      packageName: status.character?.name ?? packageId,
+      personaName: "好奇联结",
+      personaType: "ENFP",
+      active: false,
+      createdAt: Date.now(),
+    };
+    status = { ...status, roleInstances: [...(status.roleInstances ?? []), item] };
+    emit();
+    return snapshot();
+  },
+  async useRoleInstance(roleId) {
+    record("useRoleInstance", [roleId]);
+    status = {
+      ...status,
+      roleInstances: (status.roleInstances ?? []).map((item) => ({
+        ...item,
+        active: item.roleId === roleId,
+      })),
+    };
+    emit();
+    return snapshot();
+  },
+  async deleteRoleInstance(roleId) {
+    record("deleteRoleInstance", [roleId]);
+    status = {
+      ...status,
+      roleInstances: (status.roleInstances ?? []).filter((item) => item.roleId !== roleId),
+    };
+    emit();
+    return snapshot();
+  },
   async listWindows() {
     record("listWindows", []);
     return mockWindows.map((item) => ({ ...item }));
@@ -584,6 +662,88 @@ const bridge = new Proxy({
     if (!found) return undefined;
     found.status = "revoked";
     return { ...found };
+  },
+  async getChat() {
+    return {
+      messages: mockChatMessages.map((item) => ({ ...item })),
+      modelReady: true,
+      personaName: "大肥鱼",
+      context: {
+        characterName: "大肥鱼",
+        packageName: "dafiyu",
+        personaName: "ENFP",
+        personaType: "ENFP",
+        identityName: status.identity?.name,
+        identityTitle: status.identity?.title,
+        info: ["现在是上午", "你刚回到桌面"],
+      },
+    };
+  },
+  async sendChat(text) {
+    record("sendChat", [text]);
+    const at = Date.now();
+    mockChatMessages = [
+      ...mockChatMessages,
+      { id: "chat-user-" + at, role: "user", text, at },
+      { id: "chat-reply-" + at, role: "assistant", text: "我在呢。", at: at + 1 },
+    ];
+    return {
+      ok: true,
+      chat: {
+        messages: mockChatMessages.map((item) => ({ ...item })),
+        modelReady: true,
+        personaName: "大肥鱼",
+        context: {
+          characterName: "大肥鱼",
+          packageName: "dafiyu",
+          personaName: "ENFP",
+          personaType: "ENFP",
+          identityName: status.identity?.name,
+          identityTitle: status.identity?.title,
+          info: ["现在是上午", "你刚回到桌面"],
+        },
+      },
+      reply: mockChatMessages[mockChatMessages.length - 1],
+    };
+  },
+  async clearChat() {
+    record("clearChat", []);
+    mockChatMessages = [];
+    return { messages: [], modelReady: true, personaName: "大肥鱼" };
+  },
+  async saveIdentity(patch) {
+    record("saveIdentity", [patch]);
+    status = {
+      ...status,
+      identity: { ...status.identity, ...patch, updatedAt: Date.now() },
+    };
+    emit();
+    return snapshot();
+  },
+  async getLatestObservation() {
+    return mockObservation;
+  },
+  async captureWindowObservation() {
+    record("captureWindowObservation", []);
+    const at = Date.now();
+    mockObservation = {
+      target: "window:1",
+      targetName: "编辑器",
+      summary: "已捕获窗口画面",
+      observedAt: at,
+      expiresAt: at + 60_000,
+      bytes: 68,
+      imageDataUrl: MOCK_PIXEL,
+    };
+    status = {
+      ...status,
+      capabilities: {
+        ...status.capabilities,
+        window: { ...status.capabilities.window, available: 0, consumed: 1 },
+      },
+    };
+    emit();
+    return { ok: true, observation: mockObservation };
   },
   async openCharacterTree(id) {
     record("openCharacterTree", [id]);
@@ -1418,7 +1578,7 @@ try {
     assert.match(view.where, /x 1590/);
     assert.equal(view.now, "放大镜");
     assert.equal(view.bubble, "1");
-    assert.equal(view.navItems, 5);
+    assert.equal(view.navItems, 7);
     assert.equal(view.activeNav, "panel");
     assert.equal(view.legacyNav, 0, "首页不应继续保留重复的四宫格入口");
     assert.match(view.nextTitle, /角色正在响应/);
@@ -1533,25 +1693,71 @@ try {
     await waitFor(`document.getElementById("stage-meta").textContent.includes("桌面已隐藏")`);
   });
 
-  await step("设置模型：窗口列表、授予一次与撤销", async () => {
-    await evalJs(`document.getElementById("settings-tab-model").click()`);
-    await waitFor(`document.getElementById("settings-panel-model").hidden === false`);
+  await step("能力授权：窗口列表、授予一次与撤销（从模型页迁入）", async () => {
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+    await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .segmented-option")).find((el) => el.textContent.includes("授权")).click()`);
+    await waitFor(`document.getElementById("cap-window-refresh") !== null`);
 
-    await evalJs(`document.getElementById("s-window-refresh").click()`);
+    await evalJs(`document.getElementById("cap-window-refresh").click()`);
     await waitCall("listWindows");
-    await waitFor(`document.querySelectorAll("#s-window-target option").length === 2`);
-    assert.equal(await evalJs(`document.getElementById("s-window-target").value`), "window:1");
+    await waitFor(`document.querySelectorAll("#cap-window-target option").length === 2`);
+    assert.equal(await evalJs(`document.getElementById("cap-window-target").value`), "window:1");
 
-    await evalJs(`document.getElementById("s-window-grant").click()`);
+    await evalJs(`document.getElementById("cap-window-grant").click()`);
     await waitCall("grantWindowAuthorization");
     assert.deepEqual((await callsOf("grantWindowAuthorization")).slice(-1)[0].args, ["window:1"]);
-    await waitFor(`document.getElementById("s-authorization-list").textContent.includes("已配置")`);
-    assert.match(await evalJs(`document.getElementById("s-authorization-list").textContent`), /编辑器/);
+    await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("已配置")`);
+    assert.match(await evalJs(`document.getElementById("cap-authorization-list").textContent`), /编辑器/);
 
-    await evalJs(`document.querySelector("#s-authorization-list .authorization-row button").click()`);
+    await evalJs(`document.querySelector("#cap-authorization-list .authorization-row button").click()`);
     await waitCall("revokeAuthorization");
-    await waitFor(`document.getElementById("s-authorization-list").textContent.includes("已撤销")`);
-    assert.match(await evalJs(`document.getElementById("s-authorization-feedback").textContent`), /已撤销/);
+    await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("已撤销")`);
+    assert.match(await evalJs(`document.getElementById("cap-authorization-feedback").textContent`), /已撤销/);
+  });
+
+  await step("对话与能力：发一句、收到回复、查看信息源与能力清单", async () => {
+    await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
+    await waitFor(`document.querySelector(".view-chat:not([hidden])")`);
+    await waitFor(`document.getElementById("chat-hint").textContent.includes("大肥鱼")`);
+    await evalJs(`(() => {
+      const input = document.getElementById("chat-input");
+      input.value = "在吗";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("chat-send").click()`);
+    await waitCall("sendChat");
+    await waitFor(`document.getElementById("chat-log").textContent.includes("我在呢")`);
+    assert.deepEqual((await callsOf("sendChat")).slice(-1)[0].args, ["在吗"]);
+
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+    await waitFor(`document.getElementById("cap-facts").textContent.includes("现在是上午")`);
+    assert.match(await evalJs(`document.getElementById("cap-actions").textContent`), /window\.observe/);
+    assert.match(await evalJs(`document.body.textContent`), /本机窗口观察网关/);
+
+    await evalJs(`document.getElementById("cap-observation-capture").click()`);
+    await waitCall("captureWindowObservation");
+    await waitFor(`document.getElementById("cap-observation-image").hidden === false`);
+    assert.match(await evalJs(`document.getElementById("cap-observation-summary").textContent`), /编辑器/);
+
+    await evalJs(`document.querySelector('[data-primary-nav="identity"]').click()`);
+    await waitFor(`document.querySelector(".view-identity:not([hidden])")`);
+    await evalJs(`(() => {
+      const input = document.getElementById("identity-name");
+      input.value = "小助手";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("identity-save").click()`);
+    await waitCall("saveIdentity");
+    await waitFor(`document.getElementById("identity-feedback").textContent.includes("已保存")`);
+
+    await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
+    await waitFor(`document.querySelector(".view-chat:not([hidden])")`);
+    await waitFor(`document.getElementById("chat-context").textContent.includes("小助手")`);
+
+    await evalJs(`document.querySelector('[data-primary-nav="settings"]').click()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
   });
 
   await step("多设备同步：独立勾选、异常弹出、连接测试、刷新与断开", async () => {
@@ -1994,6 +2200,21 @@ try {
     await waitFor(`document.getElementById("toast").textContent.includes("已回到上一版角色")`);
   });
 
+  await step("角色实例：在角色页新建、切换与删除", async () => {
+    await evalJs(`document.querySelector('[data-primary-nav="library"]').click()`);
+    await waitFor(`document.querySelector(".view-library:not([hidden])")`);
+    await waitFor(`document.querySelectorAll("#l-instances .instance-row").length === 1`);
+    await evalJs(`document.getElementById("l-instance-new").click()`);
+    await waitCall("createRoleInstance");
+    await waitFor(`document.querySelectorAll("#l-instances .instance-row").length === 2`);
+    await evalJs(`document.querySelector('#l-instances .instance-row:not([data-active="true"]) button').click()`);
+    await waitCall("useRoleInstance");
+    await waitFor(`document.querySelector("#l-instances .instance-row[data-active='true']").textContent.includes("角色") || document.querySelectorAll("#l-instances .instance-row[data-active='true']").length === 1`);
+    await evalJs(`Array.from(document.querySelectorAll("#l-instances .instance-row")).at(-1).querySelector("button:last-child").click()`);
+    await waitCall("deleteRoleInstance");
+    await waitFor(`document.querySelectorAll("#l-instances .instance-row").length === 1`);
+  });
+
   await step("状态树：当前状态、拥有状态、展开回落链与试播", async () => {
     await evalJs(`[...document.querySelectorAll(".character-card")].find((card) =>
       card.textContent.includes("大肥鱼")).querySelector(".character-main").click()`);
@@ -2032,13 +2253,15 @@ try {
     assert.equal((await callsOf("playAction")).slice(-1)[0].args[0], "dafiyu-work-1");
   });
 
-  await step("场景动作：展示四基础场景并试播", async () => {
-    await evalJs(`document.querySelector('.primary-nav [data-go="scenes"]').click()`);
-    await waitFor(`document.querySelector(".view-scenes:not([hidden])")`);
+  await step("场景动作：从概览进入并试播（不再占主导航）", async () => {
     assert.equal(
-      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
-      "scenes",
+      await evalJs(`document.querySelectorAll('.primary-nav [data-go="scenes"]').length`),
+      0,
     );
+    await evalJs(`document.querySelector('.primary-nav [data-go="panel"]').click()`);
+    await waitFor(`document.querySelector(".view-panel:not([hidden])")`);
+    await evalJs(`document.getElementById("p-next-action").click()`);
+    await waitFor(`document.querySelector(".view-scenes:not([hidden])")`);
     const scenes = await evalJs(`({
       required: document.querySelectorAll(".scene-card:not(.custom)").length,
       custom: document.querySelectorAll(".scene-card.custom").length,

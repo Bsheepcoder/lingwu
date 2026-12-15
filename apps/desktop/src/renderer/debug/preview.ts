@@ -525,6 +525,8 @@ export function createPreviewBridge(): PreviewBridge {
     emit();
   };
 
+  let previewChatMessages: { id: string; role: "user" | "assistant"; text: string; at: number }[] = [];
+
   let previewAuthorizations: {
     id: string;
     status: "available" | "consumed" | "revoked" | "expired";
@@ -595,6 +597,62 @@ export function createPreviewBridge(): PreviewBridge {
       if (!found) return undefined;
       found.status = "revoked";
       return { ...found };
+    },
+    async getChat() {
+      return { messages: [...previewChatMessages], modelReady: false, personaName: "大肥鱼" };
+    },
+    async sendChat() {
+      return {
+        ok: false,
+        code: "preview",
+        message: "预览模式不调用模型",
+        chat: { messages: [...previewChatMessages], modelReady: false, personaName: "大肥鱼" },
+      };
+    },
+    async clearChat() {
+      previewChatMessages = [];
+      return { messages: [], modelReady: false, personaName: "大肥鱼" };
+    },
+    async saveIdentity() {
+      return snapshot();
+    },
+    async setProactive(on: boolean) {
+      status = {
+        ...status,
+        settings: { ...status.settings, proactive: on },
+        proactive: { enabled: on, paused: false },
+      };
+      emit();
+      return snapshot();
+    },
+    async setProactivePaused(paused: boolean) {
+      status = {
+        ...status,
+        proactive: { enabled: status.proactive?.enabled ?? true, paused },
+      };
+      emit();
+      return snapshot();
+    },
+    async ignoreProactive() {
+      return snapshot();
+    },
+    async stopWindowObservation() {
+      return snapshot();
+    },
+    async createRoleInstance() {
+      return snapshot();
+    },
+    async useRoleInstance() {
+      return snapshot();
+    },
+    async deleteRoleInstance() {
+      return snapshot();
+    },
+    async getLatestObservation() {
+      return undefined;
+    },
+    async captureWindowObservation() {
+      return { ok: false, code: "preview", message: "预览模式不观察窗口" };
     },
     async getStatus(): Promise<DebugStatus> {
       return snapshot();

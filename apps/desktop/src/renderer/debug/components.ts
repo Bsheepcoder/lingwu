@@ -66,6 +66,8 @@ export type IconName =
   | "moon"
   | "repeat"
   | "scene"
+  | "chat"
+  | "capability"
   | "plus"
   | "x"
   | "download"

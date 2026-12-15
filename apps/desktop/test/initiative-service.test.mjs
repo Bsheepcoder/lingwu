@@ -236,3 +236,142 @@ test("没有配置任何方案来源时明确返回 unavailable", async () => {
   assert.equal(result.ok, false);
   assert.equal(result.code, "unavailable");
 });
+
+function sequenceSource(proposals) {
+  let index = 0;
+  return {
+    calls: [],
+    async propose(context, signal) {
+      this.calls.push({ context, signal });
+      const next = proposals[Math.min(index, proposals.length - 1)];
+      index += 1;
+      return { ok: true, proposal: next };
+    },
+  };
+}
+
+function auth(over = {}) {
+  return {
+    id: "auth-1",
+    revision: 1,
+    characterId: "role-1",
+    actionId: "window.observe",
+    target: "win-42",
+    issuedAt: 0,
+    expiresAt: 100_000,
+    status: "available",
+    ...over,
+  };
+}
+
+function loopSetup(over = {}) {
+  const emitted = [];
+  const presence = new PresenceCoordinator({ now: () => over.now ?? 1_000, onBubble: (bubble) => emitted.push(bubble) });
+  const authorization = over.authorization ?? auth();
+  const observations = [];
+  const source = over.source ?? sequenceSource([
+    { schema: 1, action: "window.observe" },
+    { schema: 1, action: "bubble.say", params: { text: "看起来你在写代码" } },
+  ]);
+  const service = new InitiativeService({
+    presence,
+    now: () => over.now ?? 1_000,
+    getActor: () => ({
+      characterId: "role-1",
+      personaId: "persona-1",
+      persona: createPersonaProfile("ENFP"),
+      identity: { name: "小助手" },
+    }),
+    getFacts: () => [],
+    getModelFacts: () => [],
+    proposalSource: source,
+    getAvailableAuthorization: () => (authorization.status === "available" ? authorization : undefined),
+    getAuthorization: (id) => (id === authorization.id ? authorization : undefined),
+    observer: {
+      async observe(decision) {
+        observations.push(decision);
+        if (over.observeError) return { ok: false, reason: over.observeError };
+        return {
+          ok: true,
+          observation: {
+            target: "win-42",
+            summary: "已捕获窗口画面",
+            observedAt: 1_000,
+            expiresAt: 61_000,
+            image: Uint8Array.from([1, 2, 3]),
+          },
+        };
+      },
+    },
+    summarizer: {
+      async summarizeImage() {
+        if (over.summaryError) return { ok: false, code: over.summaryError, message: "摘要失败" };
+        return { ok: true, text: "屏幕上是代码编辑器" };
+      },
+    },
+    canObserve: over.canObserve ?? (() => true),
+  });
+  return { service, presence, emitted, source, observations };
+}
+
+test("回来触发：观察授权窗口 → 视觉摘要 → 第二轮只能说一句", async () => {
+  const env = loopSetup();
+  const result = await env.service.runReturn();
+  assert.equal(result.ok, true);
+  assert.equal(result.actionId, "bubble.say");
+  assert.equal(result.summary, "屏幕上是代码编辑器");
+  assert.equal(env.observations.length, 1);
+  assert.equal(env.source.calls.length, 2);
+  assert.equal(env.source.calls[1].context.actionIds.includes("window.observe"), false);
+  assert.match(env.source.calls[1].context.user, /屏幕上是代码编辑器/);
+  assert.equal(env.emitted.length, 1);
+  assert.equal(env.emitted[0].title, "看起来你在写代码");
+
+  const again = await env.service.runReturn();
+  assert.equal(again.ok, false);
+  assert.equal(again.reason, "cooldown");
+  assert.equal(env.observations.length, 1, "冷却期内不会再次观察");
+});
+
+test("视觉能力未通过时不消耗授权，也不触发观察", async () => {
+  const env = loopSetup({ canObserve: () => false });
+  const result = await env.service.runReturn();
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "vision_unavailable");
+  assert.equal(env.observations.length, 0);
+  assert.equal(env.emitted.length, 0);
+});
+
+test("观察失败或视觉摘要失败后不重试，直接进入冷却", async () => {
+  const failed = loopSetup({ observeError: "target_invalid" });
+  const first = await failed.service.runReturn();
+  assert.equal(first.reason, "target_invalid");
+  const second = await failed.service.runReturn();
+  assert.equal(second.reason, "cooldown");
+  assert.equal(failed.observations.length, 1);
+
+  const noSummary = loopSetup({ summaryError: "timeout" });
+  const result = await noSummary.service.runReturn();
+  assert.equal(result.reason, "timeout");
+  assert.equal(noSummary.emitted.length, 0);
+});
+
+test("暂停与忽略只影响本次会话，可恢复", async () => {
+  const env = loopSetup();
+  env.service.setPaused(true);
+  assert.equal((await env.service.runReturn()).reason, "paused");
+  assert.equal(env.source.calls.length, 0);
+  env.service.setPaused(false);
+  env.service.ignoreReturn();
+  assert.equal((await env.service.runReturn()).reason, "ignored");
+  assert.equal(env.source.calls.length, 0);
+});
+
+test("模型第一次就选择不行动时不观察、不消耗授权", async () => {
+  const env = loopSetup({ source: sequenceSource([{ schema: 1, action: "no_action" }]) });
+  const result = await env.service.runReturn();
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "proposal_declined");
+  assert.equal(env.observations.length, 0);
+  assert.equal(env.emitted.length, 0);
+});

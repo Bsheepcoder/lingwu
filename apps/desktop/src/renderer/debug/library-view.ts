@@ -375,6 +375,32 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     "已安装角色包",
     "角色包提供身体、动作与素材；升级只替换这些内容，不会覆盖性格与关联。",
   );
+  const instanceList = h("div", { id: "l-instances", class: "instance-list" });
+  const instanceNewBtn = button({
+    id: "l-instance-new",
+    label: "新建角色",
+    variant: "field",
+    icon: "plus",
+    onClick: () => {
+      const packageId = lastStatus?.character?.id;
+      if (!packageId || instanceNewBtn.disabled) return;
+      instanceNewBtn.disabled = true;
+      void ctx.bridge
+        .createRoleInstance(packageId)
+        .then((status) => applyStatus(status))
+        .then(() => ctx.toast("已创建新角色，可在「角色实例」里切换", "ok"))
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "新建角色失败", "error"))
+        .finally(() => {
+          instanceNewBtn.disabled = false;
+        });
+    },
+  });
+  const instanceHead = sectionHead(
+    "角色实例",
+    "同一个角色包可以拥有多个角色；每个角色有自己的性格与身份，包升级不会覆盖。",
+  );
+  instanceHead.append(instanceNewBtn);
+  const instanceSection = h("section", { class: "instance-section" }, instanceHead, instanceList);
   const list = h("div", { id: "l-list", class: "library-list" });
 
   const charCheck = toggle({
@@ -549,12 +575,13 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
   );
   importRow.append(importCopy, h("span", { class: "entry-tail", text: "zip / petpkg" }));
 
-  packsPanel.append(packsHead, list, tools);
+  packsPanel.append(instanceSection, packsHead, list, tools);
   const rows = new Map<
     string,
     ReturnType<LibraryViewDeps["createCharacterCard"]>
   >();
   let orderKey = "";
+  let instanceOrderKey = "";
 
   // ── 性格：多份档案与四轴编辑 ────────────────────────────
 
@@ -780,7 +807,14 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
   const body = h("div", { class: "view-scroll library-body" });
   body.append(packsPanel, personasPanel, bindingsPanel);
   const foot = h("p", { class: "view-foot", text: FOOT_COPY.packs });
-  el.append(header.el, tabBar, body, foot);
+  const scenesLink = button({
+    label: "场景动作",
+    variant: "link",
+    icon: "scene",
+    onClick: () => ctx.go("scenes"),
+  });
+  const footRow = h("div", { class: "library-foot" }, foot, scenesLink);
+  el.append(header.el, tabBar, body, footRow);
 
   let nameSaveTimer: ReturnType<typeof setTimeout> | undefined;
   let nameSaving = false;
@@ -1031,6 +1065,74 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     for (const summary of summaries) {
       rows.get(summary.id)?.update(summary, updateById.get(summary.id));
     }
+
+    // ── 角色实例 ──────────────────────────────────────────
+    const instances = status.roleInstances ?? [];
+    const instanceKey = instances
+      .map(
+        (item) =>
+          `${item.roleId}|${item.active ? 1 : 0}|${item.personaName ?? ""}|${item.identityName ?? ""}`,
+      )
+      .join("~");
+    if (instanceKey !== instanceOrderKey) {
+      instanceOrderKey = instanceKey;
+      instanceList.replaceChildren();
+      if (instances.length === 0) {
+        instanceList.append(h("p", { class: "model-help", text: "还没有角色实例。" }));
+      }
+      for (const item of instances) {
+        const copy = h("div", { class: "instance-copy" });
+        copy.append(
+          h("p", {
+            class: "setting-title",
+            text: `${item.packageName}${item.identityName ? ` · ${item.identityName}` : ""}`,
+          }),
+          h("p", {
+            class: "setting-sub",
+            text: `角色包 ${item.packageId}${item.personaName ? ` · ${item.personaName}${item.personaType ? ` (${item.personaType})` : ""}` : " · 未关联性格"}`,
+          }),
+        );
+        const actions = h("div", { class: "instance-actions" });
+        if (item.active) {
+          actions.append(badge("使用中", "accent"));
+        } else {
+          const use = button({
+            label: "使用",
+            variant: "field",
+            onClick: () => {
+              use.disabled = true;
+              void ctx.bridge
+                .useRoleInstance(item.roleId)
+                .then((next) => applyStatus(next))
+                .catch((e) => ctx.toast(e instanceof Error ? e.message : "切换失败", "error"))
+                .finally(() => {
+                  use.disabled = false;
+                });
+            },
+          });
+          actions.append(use);
+        }
+        const del = button({
+          label: "删除",
+          variant: "link",
+          onClick: () => {
+            del.disabled = true;
+            void ctx.bridge
+              .deleteRoleInstance(item.roleId)
+              .then((next) => applyStatus(next))
+              .catch((e) => ctx.toast(e instanceof Error ? e.message : "删除失败", "error"))
+              .finally(() => {
+                del.disabled = false;
+              });
+          },
+        });
+        actions.append(del);
+        const row = h("div", { class: "instance-row", dataset: { active: String(item.active) } });
+        row.append(copy, actions);
+        instanceList.append(row);
+      }
+    }
+    instanceNewBtn.disabled = !status.character;
 
     // ── 性格 ─────────────────────────────────────────────
     if (!selectedPersonaId || !personas.some((persona) => persona.id === selectedPersonaId)) {

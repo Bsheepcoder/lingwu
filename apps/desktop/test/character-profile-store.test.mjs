@@ -288,3 +288,35 @@ test("v3 文件保留同一角色包的多个实例，默认取最早创建的�
     assert.equal(store.get("pack-b").id, "role-other");
   });
 });
+
+test("身份设定按角色实例保存，清空字段不会影响其他实例", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "character-profiles.json");
+    const store = new CharacterProfileStore(file);
+    const first = await store.ensure("pack-a");
+    const second = await store.createCharacter("pack-a");
+
+    await store.updateIdentity("pack-a", {
+      name: "小助手",
+      title: "桌面搭子",
+      description: "住在右下角的鱼。",
+      style: "简短、放松。",
+    });
+    const updated = store.get("pack-a");
+    assert.equal(updated.identityName, "小助手");
+    assert.equal(updated.identityTitle, "桌面搭子");
+    assert.equal(updated.identityDescription, "住在右下角的鱼。");
+    assert.equal(updated.identityStyle, "简短、放松。");
+    assert.equal(store.getCharacterById(second.id).identityName, undefined, "新实例不继承身份");
+
+    const reopened = new CharacterProfileStore(file);
+    await reopened.load();
+    assert.equal(reopened.get("pack-a").identityName, "小助手");
+
+    await reopened.updateIdentity("pack-a", { name: "", title: "" });
+    assert.equal(reopened.get("pack-a").identityName, undefined);
+    assert.equal(reopened.get("pack-a").identityTitle, undefined);
+    assert.equal(reopened.get("pack-a").identityDescription, "住在右下角的鱼。");
+    assert.equal(reopened.get("pack-a").id, first.id);
+  });
+});

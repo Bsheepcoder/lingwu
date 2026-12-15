@@ -249,7 +249,16 @@ export interface GitHubSyncStatus {
 }
 
 /** 面板的视图。左栏的角色不随它变。 */
-export type PanelView = "panel" | "library" | "tree" | "plugins" | "scenes" | "settings";
+export type PanelView =
+  | "panel"
+  | "chat"
+  | "library"
+  | "tree"
+  | "plugins"
+  | "scenes"
+  | "identity"
+  | "capabilities"
+  | "settings";
 
 /** 外观偏好。`auto` 跟随系统深浅。 */
 export type ThemePref = "auto" | "light" | "dark";
@@ -287,6 +296,8 @@ export interface PanelSettings {
   position?: { x: number; y: number };
   /** 上次在用哪个角色；没有就按"导入的优先、内置兜底"的顺序找。 */
   characterId?: string;
+  /** 当前角色实例 id；缺省时使用角色包的默认实例。 */
+  activeRoleId?: string;
   /** 启动/定时检查角色更新。 */
   updateCheck: boolean;
   /** 发现更新后的默认行为。 */
@@ -304,6 +315,8 @@ export interface PanelSettings {
   agents?: AgentSettings;
   /** 无 Agent 时自动轮换基础场景动作。默认开。 */
   autoPlay?: boolean;
+  /** 是否允许角色在“刚回来”等确定性机会里主动行动。默认关。 */
+  proactive?: boolean;
   /** 启动后自动检查应用本体更新（electron-updater）。 */
   appAutoUpdate?: boolean;
 }
@@ -805,6 +818,133 @@ export interface AutoStatus {
   since?: number;
 }
 
+export interface RoleInstanceView {
+  roleId: string;
+  packageId: string;
+  packageName: string;
+  personaId?: string;
+  personaName?: string;
+  personaType?: string;
+  identityName?: string;
+  active: boolean;
+  createdAt: number;
+}
+
+export interface CapabilityFactView {
+  id: string;
+  kind: "time" | "idle" | "returned";
+  summary: string;
+  observedAt: number;
+  expiresAt: number;
+}
+
+export interface CapabilityActionView {
+  id: string;
+  label: string;
+  kind: "observe" | "connect" | "play";
+  requiresAuthorization: boolean;
+  available: boolean;
+}
+
+export interface ObservationView {
+  target: string;
+  targetName?: string;
+  summary: string;
+  observedAt: number;
+  expiresAt: number;
+  bytes: number;
+  /** 内存里的 PNG data URL；只在面板进程内传递，不落盘。 */
+  imageDataUrl?: string;
+}
+
+export interface CaptureObservationResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  observation?: ObservationView;
+}
+
+export interface CapabilityOverview {
+  facts: CapabilityFactView[];
+  actions: CapabilityActionView[];
+  window: {
+    available: number;
+    consumed: number;
+    captureReady: boolean;
+  };
+  mcp: {
+    official: { name: string; status: "ready" | "unavailable" };
+    thirdParty: boolean;
+  };
+}
+
+export interface IdentityView {
+  roleId: string;
+  packageId: string;
+  characterName: string;
+  personaName?: string;
+  personaType?: string;
+  name?: string;
+  title?: string;
+  description?: string;
+  style?: string;
+  updatedAt?: number;
+}
+
+export interface IdentityPatch {
+  name?: string;
+  title?: string;
+  description?: string;
+  style?: string;
+}
+
+export interface ChatContextView {
+  characterName: string;
+  packageName: string;
+  personaName: string;
+  personaType: string;
+  identityName?: string;
+  identityTitle?: string;
+  info: string[];
+}
+
+export type ChatRole = "user" | "assistant";
+
+export interface ChatMessageView {
+  id: string;
+  role: ChatRole;
+  text: string;
+  at: number;
+}
+
+export interface ChatView {
+  messages: ChatMessageView[];
+  modelReady: boolean;
+  personaName?: string;
+  context?: ChatContextView;
+}
+
+export interface ChatSendResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  chat?: ChatView;
+  reply?: ChatMessageView;
+}
+
+export interface ProactiveStatus {
+  enabled: boolean;
+  /** 本次会话是否被用户暂停（不落盘）。 */
+  paused: boolean;
+  last?: {
+    at: number;
+    ok: boolean;
+    actionId?: string;
+    reason: string;
+    summary?: string;
+  };
+}
+
 export interface DebugStatus extends HostStatus {
   view: PanelView;
   characters: CharacterSummary[];
@@ -830,6 +970,14 @@ export interface DebugStatus extends HostStatus {
   appUpdate?: AppUpdateStatus;
   /** 用户模型的非敏感配置与能力检查结果。 */
   model?: ModelStatus;
+  /** 信息源 / 能力清单 / MCP 状态。 */
+  capabilities?: CapabilityOverview;
+  /** 当前角色的身份设定。 */
+  identity?: IdentityView;
+  /** 主动性的开关与最近一次结果。 */
+  proactive?: ProactiveStatus;
+  /** 角色实例列表（同包多实例）。 */
+  roleInstances?: RoleInstanceView[];
 }
 
 export interface DiagnosticsExportResult {
@@ -902,6 +1050,31 @@ export interface DebugBridge {
   listWindows(): Promise<WindowSourceView[]>;
   /** 当前角色的一次性窗口授权列表。 */
   listAuthorizations(): Promise<AuthorizationView[]>;
+  /** 当前角色的对话记录与模型可用状态。 */
+  getChat(): Promise<ChatView>;
+  /** 保存当前角色的身份设定；空字符串清除对应字段。 */
+  saveIdentity(patch: IdentityPatch): Promise<DebugStatus>;
+  /** 开关“允许角色主动行动”。 */
+  setProactive(on: boolean): Promise<DebugStatus>;
+  /** 暂停/恢复本次会话的主动性。 */
+  setProactivePaused(paused: boolean): Promise<DebugStatus>;
+  /** 忽略这次机会。 */
+  ignoreProactive(): Promise<DebugStatus>;
+  /** 撤销当前角色所有可用窗口授权。 */
+  stopWindowObservation(): Promise<DebugStatus>;
+  /** 从角色包新建一个角色实例（复制包默认性格预设）。 */
+  createRoleInstance(packageId: string): Promise<DebugStatus>;
+  /** 切换到指定角色实例。 */
+  useRoleInstance(roleId: string): Promise<DebugStatus>;
+  /** 删除一个角色实例（至少保留同包一个实例）。 */
+  deleteRoleInstance(roleId: string): Promise<DebugStatus>;
+  /** 最近一次授权窗口观察；只在本次运行内存里。 */
+  getLatestObservation(): Promise<ObservationView | undefined>;
+  /** 用一份可用授权手动观察一次；没有授权不会请求。 */
+  captureWindowObservation(): Promise<CaptureObservationResult>;
+  /** 发送一句对话；只返回文本，不执行任何动作。 */
+  sendChat(text: string): Promise<ChatSendResult>;
+  clearChat(): Promise<ChatView>;
   /** 为一个可见窗口授予一次观察机会。 */
   grantWindowAuthorization(target: string): Promise<AuthorizationView>;
   /** 撤销一次尚未使用的授权。 */
