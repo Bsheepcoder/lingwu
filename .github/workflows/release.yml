@@ -63,8 +63,8 @@ jobs:
             exit 1
           fi
 
-      - name: 单测（打包前最后一道闸）
-        run: npm test
+      - name: 类型检查与单测（打包前最后一道闸）
+        run: npm run typecheck && npm test
 
       - name: 应用更新标题栏交互冒烟（Windows）
         if: matrix.name == 'windows-x64'
@@ -103,6 +103,8 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -115,40 +117,49 @@ jobs:
           # blockmap 是增量更新用的，体积小，一起发
           echo "文件数：$(ls artifacts | wc -l)"
 
+      - name: 生成 Release 正文
+        shell: bash
+        run: |
+          {
+            cat apps/desktop/build/release-notes.md
+            cat <<'EOF'
+
+          ## 下载
+
+          | 平台 | 文件 |
+          |---|---|
+          | Windows 64 位 | `Lingwu-*-win-x64.exe` |
+          | macOS Apple Silicon | `Lingwu-*-mac-arm64.dmg` |
+          | macOS Intel | `Lingwu-*-mac-x64.dmg` |
+
+          ## 关于 macOS 签名
+
+          当前版本**未签名、未公证**（没有 Apple Developer ID）。首次打开会被 Gatekeeper 拦下，
+          提示"无法验证开发者"或"已损坏"。这不是文件坏了，是签名缺失。
+
+          放行方式（任意一种）：
+
+          ```bash
+          # 1) 移除隔离属性（推荐，一次就好）
+          xattr -dr com.apple.quarantine /Applications/Lingwu.app
+
+          # 2) 右键点图标 → 打开 → 再点"打开"
+          ```
+
+          ## 更新方式
+
+          Windows 版会在标题栏检查更新。点击后会先展示更新内容并请求确认，确认后才开始下载；
+          下载完成后再次确认，才会退出并静默安装、自动启动新版本。
+
+          v0.3.5 及以后版本支持自动重启；若从更早版本升级后没有自动启动，请手动运行本次下载的安装包一次。
+          macOS 未签名，暂不支持应用内自动安装；确认后会打开安装包，按 DMG 提示拖入“应用程序”。
+          EOF
+          } > release-body.md
+
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
-          body: |
-            ## 下载
-
-            | 平台 | 文件 |
-            |---|---|
-            | Windows 64 位 | `Lingwu-*-win-x64.exe` |
-            | macOS Apple Silicon | `Lingwu-*-mac-arm64.dmg` |
-            | macOS Intel | `Lingwu-*-mac-x64.dmg` |
-
-            ## 关于 macOS 签名
-
-            当前版本**未签名、未公证**（没有 Apple Developer ID）。首次打开会被 Gatekeeper 拦下，
-            提示"无法验证开发者"或"已损坏"。这不是文件坏了，是签名缺失。
-
-            放行方式（任意一种）：
-
-            ```bash
-            # 1) 移除隔离属性（推荐，一次就好）
-            xattr -dr com.apple.quarantine /Applications/Lingwu.app
-
-            # 2) 右键点图标 → 打开 → 再点"打开"
-            ```
-
-            ## 更新方式
-
-            Windows 版会在标题栏自动检查更新，确认下载后点击“重启安装”即可静默升级并自动启动新版本。
-
-            本次修复从 v0.3.5 开始生效。若你此前在 0.3.3 / 0.3.4 点击“重启安装”后没有自动重启，
-            请手动运行本次下载的安装包一次；安装 v0.3.5 后，后续更新会自动重启。
-
-            macOS 未签名，暂不支持应用内自动安装；点击“打开安装包”后按 DMG 提示拖入“应用程序”。
+          body_path: release-body.md

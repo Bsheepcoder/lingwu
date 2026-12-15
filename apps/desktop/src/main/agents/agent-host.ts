@@ -83,6 +83,8 @@ export class AgentHost {
     const id = s.linkedAdapterId ?? undefined;
     if (typeof id !== "string" || !id.trim()) return undefined;
     const clean = id.trim();
+    const installMode = this.runtimes.get(clean)?.adapter.pluginConnection?.descriptor.installMode;
+    if (installMode === "prompt") return clean;
     return (this.opts.isPluginInstalled?.(clean) ?? true) ? clean : undefined;
   }
 

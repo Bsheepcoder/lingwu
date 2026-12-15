@@ -95,7 +95,13 @@ export class AppUpdateService {
     this.updater.on("update-available", (info: unknown) => {
       if (this.state.phase !== "checking") return;
       const version = versionOf(info);
-      this.set({ phase: "available", latestVersion: version, error: undefined, downloadedPath: undefined });
+      this.set({
+        phase: "available",
+        latestVersion: version,
+        error: undefined,
+        downloadedPath: undefined,
+        ...releaseInfoOf(info),
+      });
       this.notify("发现新版本", version ? `v${version} 可用` : "有新版本可用");
     });
     this.updater.on("update-not-available", () => {
@@ -115,6 +121,7 @@ export class AppUpdateService {
         latestVersion: version,
         progress: 100,
         error: undefined,
+        ...releaseInfoOf(info),
       });
       if (this.opts.canInstall) {
         this.notify(
@@ -173,7 +180,16 @@ export class AppUpdateService {
   async check(): Promise<AppUpdateStatus> {
     if (!this.opts.canRun) return this.status();
     if (isCheckBlocked(this.state.phase)) return this.status();
-    this.set({ phase: "checking", error: undefined });
+    this.set({
+      phase: "checking",
+      error: undefined,
+      latestVersion: undefined,
+      progress: undefined,
+      downloadedPath: undefined,
+      releaseName: undefined,
+      releaseNotes: undefined,
+      releaseDate: undefined,
+    });
     try {
       await this.updater.checkForUpdates();
     } catch (e) {
@@ -207,8 +223,13 @@ export class AppUpdateService {
         const file = await this.opts.directDownloader(this.state.latestVersion, (percent) => {
           this.advanceProgress(percent);
         });
+        if (!file) throw new Error("下载完成但未返回安装包路径");
         this.set({ phase: "ready", progress: 100, downloadedPath: file, error: undefined });
-        this.opts.onDirectDownloaded?.(file);
+        try {
+          this.opts.onDirectDownloaded?.(file);
+        } catch {
+          /* 成功提示失败不能把已下载好的安装包判成失败 */
+        }
       } catch (e) {
         this.set({ phase: "error", error: message(e) });
       }
@@ -237,6 +258,7 @@ export class AppUpdateService {
       if (!file || !this.opts.openDownloaded) return false;
       try {
         await this.opts.openDownloaded(file);
+        if (this.state.error) this.set({ error: undefined });
         return true;
       } catch (e) {
         this.set({ error: message(e) });
@@ -301,6 +323,45 @@ function versionOf(info: unknown): string | undefined {
     if (typeof v === "string" && v.trim()) return v.trim();
   }
   return undefined;
+}
+
+function releaseInfoOf(info: unknown): Pick<AppUpdateStatus, "releaseName" | "releaseNotes" | "releaseDate"> {
+  if (!info || typeof info !== "object") return {};
+  const o = info as { releaseName?: unknown; releaseNotes?: unknown; releaseDate?: unknown };
+  const releaseName = textOf(o.releaseName);
+  const releaseDate = textOf(o.releaseDate);
+  const releaseNotes = releaseNotesOf(o.releaseNotes);
+  return {
+    ...(releaseName ? { releaseName } : {}),
+    ...(releaseDate ? { releaseDate } : {}),
+    ...(releaseNotes ? { releaseNotes } : {}),
+  };
+}
+
+function releaseNotesOf(value: unknown): string | undefined {
+  if (typeof value === "string") return textOf(value);
+  if (!Array.isArray(value)) return undefined;
+  const notes = value.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const o = item as { version?: unknown; note?: unknown };
+    const note = textOf(o.note);
+    if (!note) return [];
+    const version = textOf(o.version);
+    return [{ note, version }];
+  });
+  if (notes.length === 0) return undefined;
+  const merged =
+    notes.length === 1
+      ? notes[0]!.note
+      : notes.map((entry) => (entry.version ? `## v${entry.version}\n${entry.note}` : entry.note)).join("\n\n");
+  return textOf(merged);
+}
+
+function textOf(value: unknown): string | undefined {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  if (typeof value !== "string") return undefined;
+  const text = value.trim();
+  return text || undefined;
 }
 
 function percentOf(progress: unknown): number | undefined {

@@ -154,9 +154,8 @@ test("DeepSeek Harness 连接插件自己执行检查、安装与打开", async 
   assert.deepEqual(calls, ["check", "install", "open"]);
 });
 
-test("open-vetta 连接插件自己执行检查、下载与打开目录", async () => {
+test("open-vetta 连接插件只检查发布信息并复制专属提示词，不下载安装包", async () => {
   const calls = [];
-  let downloadedPath;
   const service = {
     status() {
       return {
@@ -164,25 +163,19 @@ test("open-vetta 连接插件自己执行检查、下载与打开目录", async 
         connected: false,
         latestVersion: "0.1.1",
         updateAvailable: false,
-        ...(downloadedPath ? { downloadedPath } : {}),
       };
     },
     async check() {
       calls.push("check");
     },
-    async download() {
-      calls.push("download");
-      downloadedPath = "/tmp/lingwu-plugin-vetta-0.1.1.vettapkg";
-    },
-    folder() {
-      return "/tmp/plugin-downloads";
-    },
   };
+  let copied = "";
   const plugin = createOpenVettaPlugin({
     service,
     handshake: () => ({ connected: false }),
-    openFolder: async (folder) => {
-      calls.push(`open:${folder}`);
+    copyText: (text) => {
+      copied = text;
+      calls.push("copy");
     },
   });
   const defs = [definition("open-vetta", "open-vetta", plugin)];
@@ -190,20 +183,43 @@ test("open-vetta 连接插件自己执行检查、下载与打开目录", async 
     ok: true,
     message: "最新插件 v0.1.1",
   });
-  assert.deepEqual(await dispatchAgentPluginAction(defs, "open-vetta", "install"), {
-    ok: true,
-    message: "安装包已下载并校验，等待在 Vetta Desktop 安装",
+  const copiedResult = await dispatchAgentPluginAction(defs, "open-vetta", "copy-prompt");
+  assert.equal(copiedResult.ok, true);
+  assert.match(copiedResult.message, /已复制安装提示词/);
+  assert.match(copied, /lingwu-plugin-vetta/);
+  assert.match(copied, /https:\/\/github\.com\/Bsheepcoder\/lingwu-plugin-vetta/);
+  assert.match(copied, /asset\.sha256/);
+  const install = await dispatchAgentPluginAction(defs, "open-vetta", "install");
+  assert.equal(install.ok, false);
+  assert.match(install.message, /不支持动作/);
+  const folder = await dispatchAgentPluginAction(defs, "open-vetta", "open-folder");
+  assert.equal(folder.ok, false);
+  assert.match(folder.message, /不支持动作/);
+  assert.deepEqual(calls, ["check", "copy"]);
+});
+
+test("open-vetta 复制失败时返回可展示错误", async () => {
+  const plugin = createOpenVettaPlugin({
+    handshake: () => ({ connected: false }),
+    copyText: () => {
+      throw new Error("剪贴板被占用");
+    },
   });
-  assert.deepEqual(await dispatchAgentPluginAction(defs, "open-vetta", "open-folder"), {
-    ok: true,
-    message: "已打开插件安装包所在文件夹",
+  const result = await dispatchAgentPluginAction(
+    [definition("open-vetta", "open-vetta", plugin)],
+    "open-vetta",
+    "copy-prompt",
+  );
+  assert.deepEqual(result, {
+    ok: false,
+    message: "复制安装提示词失败：剪贴板被占用",
   });
-  assert.deepEqual(calls, ["check", "download", "open:/tmp/plugin-downloads"]);
 });
 
 test("链接切换不走通用插件动作，动作 id 有运行时白名单", async () => {
   assert.equal(isAgentPluginActionId("install"), true);
   assert.equal(isAgentPluginActionId("uninstall"), true);
+  assert.equal(isAgentPluginActionId("copy-prompt"), true);
   assert.equal(isAgentPluginActionId("drop-table"), false);
   const result = await dispatchAgentPluginAction(
     [definition("codex", "Codex", makePlugin())],

@@ -23,7 +23,11 @@ export interface AgentPluginDescriptor {
   summary: string;
   /** 只读观察器的落盘位置说明。 */
   observePath?: string;
-  /** Agent 侧桥接插件的安装步骤；灵坞本机观察插件为空。 */
+  /** local：灵坞本机按需安装；prompt：复制提示词，由对应 Agent 自行安装。 */
+  installMode?: "local" | "prompt";
+  /** 交给对应 Agent 的安装提示词；每个 Agent 自己维护，不做跨 Agent 统一文案。 */
+  installPrompt?: string;
+  /** Agent 侧插件的安装步骤；灵坞本机观察插件为空。 */
   installSteps?: readonly string[];
   actions: readonly AgentPluginActionId[];
   /** 各动作的展示文案；没写时由渲染层用默认文案。 */
@@ -54,8 +58,6 @@ export interface AgentPluginInspection {
   version?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
-  /** 安装包已就绪，但需要在 Agent 宿主里完成安装。 */
-  externalInstallRequired?: boolean;
   restartRequired?: boolean;
   error?: string;
   approvals?: AgentBridgeApproval[];
@@ -73,7 +75,7 @@ export interface AgentConnectionPlugin {
   inspect(runtime: AgentPluginRuntimeInfo): Promise<AgentPluginInspection> | AgentPluginInspection;
   /**
    * 首次连接、安装账本里还没有该插件时调用。
-   * 观察器只需准备本地接入；上报插件可在这里下载并校验安装包。
+   * 仅灵坞本机安装的观察器使用；prompt 模式由对应 Agent 自己安装。
    */
   prepare?(): Promise<AgentCommandResult>;
   execute(

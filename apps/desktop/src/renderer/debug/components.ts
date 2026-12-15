@@ -69,6 +69,7 @@ export type IconName =
   | "plus"
   | "x"
   | "download"
+  | "copy"
   | "chevron-down"
   | "play";
 

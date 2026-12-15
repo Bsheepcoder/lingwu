@@ -280,6 +280,11 @@ export interface AppUpdateStatus {
   canInstall: boolean;
   /** 发布页地址。 */
   releaseUrl: string;
+  /** 本次更新说明（来自更新清单里的 releaseNotes，可能是多版本合辑）。 */
+  releaseNotes?: string;
+  /** 发布标题与发布日期（若更新清单提供）。 */
+  releaseName?: string;
+  releaseDate?: string;
   /** 直接下载完成后的本地安装包路径（macOS 用）。 */
   downloadedPath?: string;
 }
@@ -339,14 +344,14 @@ export interface AgentStatus {
  * 接入插件的两类形态。
  *
  * - `observer`：连接时按需安装到灵坞本机，只读观察 Agent 的落盘产物（日志/快照）；
- * - `reporter`：由该 Agent 自己的桥接插件主动上报（如 open-vetta）。
+ * - `reporter`：由该 Agent 自己的插件主动上报（如 open-vetta）。
  */
 export type AgentPluginKind = "observer" | "reporter";
 
-/** 每个 Agent 自己维护连接方式：装入灵坞本机，或下载交给 Agent 侧安装。 */
+/** 每个 Agent 自己维护连接方式：装入灵坞本机，或复制提示词交给 Agent 自行安装。 */
 export type AgentPluginInstall =
   | { type: "local" }
-  | { type: "bridge"; steps: string[] };
+  | { type: "prompt"; steps: string[]; prompt: string };
 
 /** 详情页上可做的操作，由主进程声明、渲染层只负责画按钮。 */
 export type AgentPluginActionId =
@@ -357,7 +362,8 @@ export type AgentPluginActionId =
   | "install"
   | "open"
   | "cancel-session"
-  | "open-folder";
+  | "open-folder"
+  | "copy-prompt";
 
 export interface AgentPluginView {
   id: string;
@@ -368,7 +374,7 @@ export interface AgentPluginView {
   /** 只读观察的位置（相对用户目录），主动上报插件为空。 */
   location?: string;
   install: AgentPluginInstall;
-  /** 连接插件是否已按需安装到本机。 */
+  /** 本机观察插件是否已安装；主动上报插件仅在 Agent 侧插件握手成功后视为已安装。 */
   installed: boolean;
   /** 是否已与 Agent 建立实际数据通道（观察器运行，或上报插件握手成功）。 */
   connected: boolean;
@@ -380,8 +386,6 @@ export interface AgentPluginView {
   version?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
-  /** 上报插件已下载安装包，但仍需在 Agent 自己的宿主中完成安装。 */
-  externalInstallRequired?: boolean;
   /** 安装或更新后需要重启对应 Agent 才生效。 */
   restartRequired?: boolean;
   error?: string;
@@ -429,8 +433,6 @@ export interface OpenVettaPluginStatus {
   installedVersion?: string;
   latestVersion?: string;
   updateAvailable: boolean;
-  downloading?: boolean;
-  downloadedPath?: string;
   error?: string;
   checkedAt?: number;
   notes?: string[];
@@ -817,7 +819,7 @@ export interface DebugBridge {
   /** 兼容旧调用：等价于 setAgentLink(id) / 断开当前 id。 */
   setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
   /**
-   * 执行某个 Agent 插件声明的动作（检查更新、安装/下载、打开、打开目录、终止会话）。
+   * 执行某个 Agent 插件声明的动作（检查更新、复制提示词、安装、打开、终止会话）。
    * 主进程按 pluginId 路由到各 Agent 自己的实现，面板与 IPC 契约保持统一。
    */
   runAgentPluginAction(

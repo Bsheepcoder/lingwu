@@ -63,8 +63,9 @@ async function pluginView(
   const descriptor = def.plugin.descriptor;
   const adapter = input.agents.adapters.find((a) => a.id === def.id);
   const trackedInstall = input.isPluginInstalled?.(def.id);
+  const promptMode = descriptor.installMode === "prompt";
   const linked =
-    trackedInstall !== false &&
+    (promptMode || trackedInstall !== false) &&
     adapter?.enabled === true &&
     input.agents.linkedAdapterId === def.id;
   const runtime: AgentPluginRuntimeInfo = {
@@ -80,9 +81,12 @@ async function pluginView(
     inspected = { error: errorText(error) };
   }
 
-  const installed = trackedInstall ?? inspected.installed === true;
-  const connected =
-    installed && (inspected.connected ?? (adapter?.running ?? false));
+  const installed = promptMode
+    ? (inspected.installed ?? inspected.connected === true)
+    : (trackedInstall ?? inspected.installed === true);
+  const connected = promptMode
+    ? inspected.connected === true
+    : installed && (inspected.connected ?? (adapter?.running ?? false));
   const inspectedStatus = inspected.status?.trim();
   const uninstalledStatus =
     inspectedStatus && /^(?:连接插件)?尚未安装|^未安装连接插件/.test(inspectedStatus)
@@ -92,10 +96,16 @@ async function pluginView(
         : adapter?.available
           ? "连接插件尚未安装 · 连接时按需准备"
           : `连接插件尚未安装 · ${adapter?.detail ?? "未检测到对应 Agent"}`;
-  const status = installed
+  const status = promptMode
     ? (inspectedStatus ?? fallbackStatus(descriptor.kind, adapter))
-    : uninstalledStatus;
-  const error = installed ? (inspected.error ?? adapter?.lastError) : inspected.error;
+    : installed
+      ? (inspectedStatus ?? fallbackStatus(descriptor.kind, adapter))
+      : uninstalledStatus;
+  const error = promptMode
+    ? (inspected.error ?? adapter?.lastError)
+    : installed
+      ? (inspected.error ?? adapter?.lastError)
+      : inspected.error;
   const supportsApprovals = descriptor.capabilities?.includes("approvals") === true;
   const supportsCancel = descriptor.capabilities?.includes("cancel-session") === true;
   return {
@@ -104,9 +114,14 @@ async function pluginView(
     kind: descriptor.kind,
     summary: descriptor.summary,
     ...(descriptor.observePath ? { location: descriptor.observePath } : {}),
-    install: descriptor.installSteps?.length
-      ? { type: "bridge", steps: [...descriptor.installSteps] }
-      : { type: "local" },
+    install:
+      promptMode && descriptor.installPrompt
+        ? {
+            type: "prompt",
+            steps: [...(descriptor.installSteps ?? [])],
+            prompt: descriptor.installPrompt,
+          }
+        : { type: "local" },
     installed,
     connected,
     linked,
@@ -116,7 +131,6 @@ async function pluginView(
     ...(inspected.version ? { version: inspected.version } : {}),
     ...(inspected.latestVersion ? { latestVersion: inspected.latestVersion } : {}),
     updateAvailable: inspected.updateAvailable === true,
-    ...(inspected.externalInstallRequired ? { externalInstallRequired: true } : {}),
     ...(inspected.restartRequired ? { restartRequired: true } : {}),
     ...(error ? { error } : {}),
     sessions: sessionsOf(input.agents, def.id),

@@ -46,6 +46,22 @@ const toastEl = must("toast");
 const updateBar = must("update-bar");
 const updateText = must("update-text");
 const updateNotes = must("update-notes");
+const appUpdateLayer = must("app-update-layer");
+const appUpdateDialog = must("app-update-dialog");
+const appUpdateKicker = must("app-update-kicker");
+const appUpdateTitle = must("app-update-title");
+const appUpdateSummary = must("app-update-summary");
+const appUpdateMeta = must("app-update-meta");
+const appUpdateNotes = must("app-update-notes");
+const appUpdateRelease = must<HTMLButtonElement>("app-update-release");
+const appUpdateClose = must<HTMLButtonElement>("app-update-close");
+const appUpdateCancel = must<HTMLButtonElement>("app-update-cancel");
+const appUpdateConfirm = must<HTMLButtonElement>("app-update-confirm");
+const appUpdateBackdropTargets = [
+  document.querySelector<HTMLElement>(".titlebar"),
+  document.querySelector<HTMLElement>(".stage"),
+  document.querySelector<HTMLElement>(".workbench"),
+].filter((el): el is HTMLElement => el !== null);
 
 let latest: DebugStatus | undefined;
 let shown: PanelView | "empty" | undefined;
@@ -58,6 +74,14 @@ let reportedAppUpdateError: string | undefined;
 let lastAppUpdatePhase: AppUpdateStatus["phase"] | undefined;
 let lastAppUpdateError: string | undefined;
 let retryErrorToastPending = false;
+type AppUpdateDialogAction = "download" | "install" | "open";
+interface AppUpdateDialogState {
+  action: AppUpdateDialogAction;
+  version: string | undefined;
+  canInstall: boolean;
+  trigger: HTMLElement | null;
+}
+let updateDialogState: AppUpdateDialogState | undefined;
 /** 哪一段视频加载失败过；失败时退回静态母图，不让舞台空掉。 */
 let videoFailedFor: string | undefined;
 
@@ -374,10 +398,242 @@ function observeAppUpdateStatus(app: AppUpdateStatus | undefined): void {
   lastAppUpdateError = app.error;
 }
 
+function setUpdateDialogBackgroundInert(inert: boolean): void {
+  for (const target of appUpdateBackdropTargets) {
+    if (inert) target.setAttribute("inert", "");
+    else target.removeAttribute("inert");
+  }
+}
+
+function appendInlineReleaseText(parent: HTMLElement, text: string): void {
+  const tokenPattern = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  let cursor = 0;
+  for (const match of text.matchAll(tokenPattern)) {
+    const index = match.index ?? 0;
+    if (index > cursor) parent.append(document.createTextNode(text.slice(cursor, index)));
+    const token = match[0];
+    if (token.startsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = token.slice(1, -1);
+      parent.append(code);
+    } else {
+      const strong = document.createElement("strong");
+      appendInlineReleaseText(strong, token.slice(2, -2));
+      parent.append(strong);
+    }
+    cursor = index + token.length;
+  }
+  if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
+}
+
+function renderReleaseNotes(notes: string | undefined): void {
+  appUpdateNotes.replaceChildren();
+  const text = notes?.trim();
+  if (!text) {
+    const empty = document.createElement("p");
+    empty.className = "app-update-notes-empty";
+    empty.textContent = "该版本未附带详细更新说明，可前往发布页查看完整内容。";
+    appUpdateNotes.append(empty);
+    return;
+  }
+
+  let paragraph: string[] = [];
+  let list: HTMLElement | undefined;
+  let listTag: "ul" | "ol" | undefined;
+  const flushParagraph = (): void => {
+    if (paragraph.length === 0) return;
+    const p = document.createElement("p");
+    appendInlineReleaseText(p, paragraph.join(" "));
+    appUpdateNotes.append(p);
+    paragraph = [];
+  };
+  const flushList = (): void => {
+    list = undefined;
+    listTag = undefined;
+  };
+
+  for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = rawLine.trimEnd();
+    if (/^\s*```/.test(line)) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const heading = line.match(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const el = document.createElement(
+        heading[0].trimStart().startsWith("# ") || heading[0].trimStart().startsWith("## ")
+          ? "h4"
+          : "h5",
+      );
+      appendInlineReleaseText(el, heading[1] ?? "");
+      appUpdateNotes.append(el);
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const bullet = line.match(/^\s{0,3}[-*+]\s+(.+)$/);
+    const ordered = line.match(/^\s{0,3}\d+[.)]\s+(.+)$/);
+    if (bullet || ordered) {
+      flushParagraph();
+      const tag = bullet ? "ul" : "ol";
+      if (!list || listTag !== tag) {
+        list = document.createElement(tag);
+        listTag = tag;
+        appUpdateNotes.append(list);
+      }
+      const li = document.createElement("li");
+      appendInlineReleaseText(li, (bullet?.[1] ?? ordered?.[1]) ?? "");
+      list.append(li);
+      continue;
+    }
+    flushList();
+    paragraph.push(line.trim());
+  }
+  flushParagraph();
+  flushList();
+}
+
+function formatReleaseDate(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  }).format(date);
+}
+
+function dialogActionFor(app: AppUpdateStatus): AppUpdateDialogAction | undefined {
+  if (app.phase === "available") return "download";
+  if (app.phase === "ready") return app.canInstall ? "install" : "open";
+  return undefined;
+}
+
+function dialogActionIsCurrent(app: AppUpdateStatus, state: AppUpdateDialogState): boolean {
+  if (dialogActionFor(app) !== state.action) return false;
+  if (app.canInstall !== state.canInstall) return false;
+  return (app.latestVersion ?? undefined) === (state.version ?? undefined);
+}
+
+function openAppUpdateDialog(app: AppUpdateStatus): void {
+  const action = dialogActionFor(app);
+  if (!action || updateDialogState) return;
+  updateDialogState = {
+    action,
+    version: app.latestVersion,
+    canInstall: app.canInstall,
+    trigger: titleUpdate,
+  };
+  const version = app.latestVersion ? `v${app.latestVersion}` : "更新";
+  appUpdateKicker.textContent = action === "download" ? "应用更新" : "更新已下载";
+  appUpdateTitle.textContent =
+    action === "download"
+      ? `发现新版本 ${version}`
+      : action === "install"
+        ? `重启并安装 ${version}`
+        : `打开 ${version} 安装包`;
+  appUpdateSummary.textContent =
+    action === "download"
+      ? `当前版本 v${app.currentVersion}。确认后会开始下载更新，完成后还会再次确认是否重启安装。`
+      : action === "install"
+        ? `${version} 已下载完成。确认后灵坞将退出并自动完成安装，随后启动新版本。`
+        : `${version} 已下载完成。确认后会打开安装包，请按安装向导完成更新。`;
+  const meta: string[] = [];
+  if (app.latestVersion) meta.push(`目标版本 v${app.latestVersion}`);
+  meta.push(`当前版本 v${app.currentVersion}`);
+  if (app.releaseName) meta.push(app.releaseName);
+  const releaseDate = formatReleaseDate(app.releaseDate);
+  if (releaseDate) meta.push(`发布于 ${releaseDate}`);
+  appUpdateMeta.textContent = meta.join(" · ");
+  appUpdateMeta.hidden = meta.length === 0;
+  appUpdateConfirm.textContent =
+    action === "download" ? "下载更新" : action === "install" ? "重启并安装" : "打开安装包";
+  appUpdateConfirm.disabled = false;
+  renderReleaseNotes(app.releaseNotes);
+
+  appUpdateLayer.hidden = false;
+  setUpdateDialogBackgroundInert(true);
+  titleUpdate.setAttribute("aria-expanded", "true");
+  appUpdateCancel.focus();
+}
+
+function closeAppUpdateDialog(restoreFocus: boolean): void {
+  if (!updateDialogState) return;
+  const { trigger } = updateDialogState;
+  updateDialogState = undefined;
+  appUpdateLayer.hidden = true;
+  appUpdateConfirm.disabled = false;
+  setUpdateDialogBackgroundInert(false);
+  titleUpdate.setAttribute("aria-expanded", "false");
+  if (restoreFocus && trigger?.isConnected) trigger.focus();
+}
+
+function syncAppUpdateDialog(app: AppUpdateStatus | undefined): void {
+  const state = updateDialogState;
+  if (!state) return;
+  if (app && dialogActionIsCurrent(app, state)) return;
+  const restoreFocus = appUpdateDialog.contains(document.activeElement);
+  closeAppUpdateDialog(restoreFocus);
+}
+
+function focusableDialogControls(): HTMLButtonElement[] {
+  return [...appUpdateDialog.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
+}
+
+function handleUpdateDialogKeydown(event: KeyboardEvent): void {
+  if (!updateDialogState) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeAppUpdateDialog(true);
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const controls = focusableDialogControls();
+  if (controls.length === 0) {
+    event.preventDefault();
+    appUpdateDialog.focus();
+    return;
+  }
+  const first = controls[0]!;
+  const last = controls[controls.length - 1]!;
+  if (document.activeElement === appUpdateDialog) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  } else if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function confirmAppUpdateDialog(): void {
+  const state = updateDialogState;
+  if (!state || appUpdatePending) return;
+  const app = latest?.appUpdate;
+  if (!app || !dialogActionIsCurrent(app, state)) {
+    closeAppUpdateDialog(true);
+    if (app) applyAppUpdate(app);
+    return;
+  }
+  appUpdateConfirm.disabled = true;
+  closeAppUpdateDialog(false);
+  void runTitlebarUpdate(state.action === "download" ? "download" : "install");
+}
+
 function applyAppUpdate(next: AppUpdateStatus | undefined): void {
   if (!next || !latest) return;
   latest = { ...latest, appUpdate: next };
   observeAppUpdateStatus(next);
+  syncAppUpdateDialog(next);
   renderTitlebar(latest);
 }
 
@@ -389,6 +645,7 @@ function render(status: DebugStatus): void {
   applyPreviewCollapsed(status.settings.previewCollapsed === true);
   renderUpdate(status);
   observeAppUpdateStatus(status.appUpdate);
+  syncAppUpdateDialog(status.appUpdate);
   renderTitlebar(status);
   // 更新中要让“已用时”每秒跳动，否则秒数停在阶段切换那一刻，看着像卡死
   syncApplyingTicker(status.update.phase === "applying");
@@ -432,7 +689,7 @@ function renderTitlebar(status: DebugStatus): void {
       break;
     case "available":
       label = `更新 v${app.latestVersion ?? ""}`.trim();
-      hint = app.canInstall ? "发现新版本，点击下载" : "发现新版本，点击直接下载安装包";
+      hint = "发现新版本，点击查看更新内容并确认下载";
       break;
     case "downloading":
       label = `下载中 ${app.progress ?? 0}%`;
@@ -441,7 +698,9 @@ function renderTitlebar(status: DebugStatus): void {
       break;
     case "ready":
       label = app.canInstall ? "重启安装" : "打开安装包";
-      hint = app.canInstall ? "更新已下载，点击重启安装" : "更新已下载到“下载”，点击打开安装包";
+      hint = app.canInstall
+        ? "更新已下载，点击查看更新内容并确认重启安装"
+        : "更新已下载到“下载”，点击查看更新内容并确认打开安装包";
       break;
     case "installing":
       label = "安装中";
@@ -471,6 +730,11 @@ function renderTitlebar(status: DebugStatus): void {
   titleUpdateLabel.textContent = label;
   titleUpdate.title = hint;
   titleUpdate.dataset.phase = app.phase;
+  titleUpdate.setAttribute(
+    "aria-haspopup",
+    app.phase === "available" || app.phase === "ready" ? "dialog" : "false",
+  );
+  titleUpdate.setAttribute("aria-expanded", String(updateDialogState !== undefined));
   titleUpdate.disabled = disabled;
 }
 
@@ -490,7 +754,15 @@ function applyPreviewCollapsed(collapsed: boolean): void {
 }
 
 function wire(): void {
-  titleUpdate.addEventListener("click", () => void runTitlebarUpdate());
+  titleUpdate.addEventListener("click", handleTitlebarUpdateClick);
+  appUpdateClose.addEventListener("click", () => closeAppUpdateDialog(true));
+  appUpdateCancel.addEventListener("click", () => closeAppUpdateDialog(true));
+  appUpdateConfirm.addEventListener("click", confirmAppUpdateDialog);
+  appUpdateRelease.addEventListener("click", () => bridge.openAppRelease());
+  appUpdateLayer.addEventListener("click", (event) => {
+    if (event.target === appUpdateLayer) closeAppUpdateDialog(true);
+  });
+  appUpdateLayer.addEventListener("keydown", handleUpdateDialogKeydown);
   must<HTMLButtonElement>("win-minimize").addEventListener("click", () => bridge.minimizePanel());
   must<HTMLButtonElement>("win-close").addEventListener("click", () => bridge.closePanel());
   previewToggle.addEventListener("click", () => {
@@ -518,13 +790,25 @@ function wire(): void {
   });
 }
 
-async function runTitlebarUpdate(): Promise<void> {
+function handleTitlebarUpdateClick(): void {
+  const app = latest?.appUpdate;
+  if (!app || titleUpdate.disabled || appUpdatePending !== undefined || updateDialogState) return;
+  if (app.phase === "checking" || app.phase === "downloading" || app.phase === "installing") return;
+  if (app.phase === "available" || app.phase === "ready") {
+    openAppUpdateDialog(app);
+    return;
+  }
+  void runTitlebarUpdate();
+}
+
+async function runTitlebarUpdate(requestedAction?: AppUpdatePending): Promise<void> {
   const app = latest?.appUpdate;
   if (!app || titleUpdate.disabled || appUpdatePending !== undefined) return;
   if (app.phase === "checking" || app.phase === "downloading" || app.phase === "installing") return;
 
   const action: AppUpdatePending =
-    app.phase === "available" ? "download" : app.phase === "ready" ? "install" : "check";
+    requestedAction ??
+    (app.phase === "available" ? "download" : app.phase === "ready" ? "install" : "check");
   appUpdatePending = action;
   if (app.phase === "error") retryErrorToastPending = true;
   reportedAppUpdateError = undefined;

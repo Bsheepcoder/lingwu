@@ -20,7 +20,6 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import { UNIFIED_STATES, type UnifiedState } from "@desktop-pet/core";
@@ -63,7 +62,7 @@ import {
 } from "./agents/plugin-actions";
 import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
-import { PluginVettaService } from "./agents/plugin-vetta";
+import { PluginVettaService, removeLegacyPluginDownloads } from "./agents/plugin-vetta";
 import { loadSkillResource, skillWithCharacterContext } from "./character-skill";
 import { buildAgentBubble } from "../shared/bubble";
 import { createCharacterScaffold, createRepoFromCharacter, validateScaffoldInput } from "./character-scaffold";
@@ -342,10 +341,8 @@ function boot(): void {
     path.join(userData, "agent-plugins", "installed.json"),
   );
   const dshPluginService = new DshPluginService({ fetchImpl: netFetch });
-  const openVettaPluginService = new PluginVettaService({
-    fetchImpl: netFetch,
-    downloadDir: path.join(userData, "plugin-downloads", "open-vetta"),
-  });
+  const openVettaPluginService = new PluginVettaService({ fetchImpl: netFetch });
+  void removeLegacyPluginDownloads(userData).catch(() => {});
   const agents = createAgentHost({
     host,
     settings: () => settings.all(),
@@ -361,11 +358,7 @@ function boot(): void {
     openVetta: {
       appVersion: APP_VERSION,
       pluginService: openVettaPluginService,
-      openFolder: async (folder) => {
-        await mkdir(folder, { recursive: true }).catch(() => {});
-        const error = await shell.openPath(folder);
-        if (error) throw new Error(error);
-      },
+      copyText: (text) => clipboard.writeText(text),
     },
   });
   const syncDshBridge = (): void => {

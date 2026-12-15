@@ -114,6 +114,82 @@ test("检查 → available；下载 → ready；安装走静默强制重启", as
   assert.equal(m.flushed, 1);
 });
 
+test("更新说明随 available 进入状态，并在下载完成事件缺少说明时继续保留", async () => {
+  const m = makeService();
+  const notes = "## v0.2.0\n\n- 新增更新确认弹窗\n- 修复主动上报插件安装方式";
+  m.updater.checkForUpdates = async function checkWithNotes() {
+    this.checks += 1;
+    this.emit("checking-for-update");
+    this.emit("update-available", {
+      version: "0.2.0",
+      releaseName: "灵坞 v0.2.0",
+      releaseNotes: notes,
+      releaseDate: new Date("2026-12-15T00:00:00.000Z"),
+    });
+  };
+  await m.svc.check();
+  let status = m.svc.status();
+  assert.equal(status.releaseName, "灵坞 v0.2.0");
+  assert.equal(status.releaseNotes, notes);
+  assert.equal(status.releaseDate, "2026-12-15T00:00:00.000Z");
+
+  await m.svc.download();
+  status = m.svc.status();
+  assert.equal(status.phase, "ready");
+  assert.equal(status.releaseName, "灵坞 v0.2.0");
+  assert.equal(status.releaseNotes, notes);
+  assert.equal(status.releaseDate, "2026-12-15T00:00:00.000Z");
+});
+
+test("多版本 releaseNotes 数组合并为可读更新说明", async () => {
+  const m = makeService();
+  m.updater.checkForUpdates = async function checkWithArrayNotes() {
+    this.checks += 1;
+    this.emit("checking-for-update");
+    this.emit("update-available", {
+      version: "0.2.0",
+      releaseNotes: [
+        { version: "0.2.0", note: "- 新增更新详情" },
+        { version: "0.1.9", note: "- 修复同步状态" },
+      ],
+    });
+  };
+  await m.svc.check();
+  const notes = m.svc.status().releaseNotes ?? "";
+  assert.match(notes, /## v0\.2\.0\n- 新增更新详情/);
+  assert.match(notes, /## v0\.1\.9\n- 修复同步状态/);
+});
+
+test("重新检查时清空上一次版本的更新说明，避免错误或最新状态展示旧内容", async () => {
+  const m = makeService();
+  m.updater.checkForUpdates = async function checkWithNotes() {
+    this.checks += 1;
+    this.emit("checking-for-update");
+    this.emit("update-available", {
+      version: "0.2.0",
+      releaseName: "旧版本标题",
+      releaseNotes: "旧版本说明",
+      releaseDate: "2026-12-14T00:00:00.000Z",
+    });
+  };
+  await m.svc.check();
+  m.updater.downloadImpl = async function emitError() {
+    this.emit("error", new Error("download failed"));
+  };
+  await m.svc.download();
+  m.updater.checkForUpdates = async function checkLatest() {
+    this.checks += 1;
+    this.emit("checking-for-update");
+    this.emit("update-not-available");
+  };
+  await m.svc.check();
+  const status = m.svc.status();
+  assert.equal(status.phase, "not-available");
+  assert.equal(status.releaseName, undefined);
+  assert.equal(status.releaseNotes, undefined);
+  assert.equal(status.releaseDate, undefined);
+});
+
 test("检查失败进入 error，重试时允许再次检查", async () => {
   const m = makeService();
   m.updater.mode = "error";

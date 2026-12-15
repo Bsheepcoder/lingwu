@@ -94,3 +94,22 @@ test("未安装的插件即使配置残留链接也不会启动适配器", async
     await host.stop();
   }
 });
+
+test("prompt 上报插件不依赖本机安装账本，也能启动接收端等待 Agent 连接", async () => {
+  const { createAgentHost } = await import("../dist/main/agents/index.js");
+  const host = createAgentHost({
+    host: { apply() {}, setAgentActive() {} },
+    settings: () => ({ agents: { enabled: true, linkedAdapterId: "open-vetta", adapters: {} } }),
+    isPluginInstalled: () => false,
+  });
+  await host.start();
+  try {
+    const status = host.status();
+    assert.equal(status.linkedAdapterId, "open-vetta");
+    const adapter = status.adapters.find((a) => a.id === "open-vetta");
+    assert.equal(adapter?.enabled, true);
+    assert.equal(adapter?.running, true);
+  } finally {
+    await host.stop();
+  }
+});

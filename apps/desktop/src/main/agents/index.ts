@@ -37,7 +37,7 @@ export interface CreateAgentHostOptions {
   dshPluginService?: DshPluginService;
   /** 由宿主注入的「打开 DeepSeek Harness」动作。 */
   openDsh?: () => Promise<void>;
-  /** open-vetta 适配器选项；main 注入它自己的插件服务与打开目录能力。 */
+  /** open-vetta 适配器选项；main 注入它自己的插件服务与剪贴板能力。 */
   openVetta?: Omit<OpenVettaAdapterOptions, "plugin">;
   /**
    * 按 Agent id 替换连接插件；适配器、编排层、IPC 与面板保持不变。

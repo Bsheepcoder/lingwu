@@ -134,6 +134,10 @@
 						<polyline points="7 10 12 15 17 10" />
 						<line x1="12" y1="15" x2="12" y2="3" />
 					</g>
+					<g id="i-copy">
+						<rect x="8" y="8" width="13" height="13" rx="2" />
+						<path d="M5 16H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v1" />
+					</g>
 					<g id="i-chevron-down"><path d="m6 9 6 6 6-6" /></g>
 					<g id="i-play"><path d="M8 5v14l11-7Z" /></g>
 					<g id="i-panel-left">
@@ -189,6 +193,53 @@
 				</div>
 				<div class="view-root" id="view-root"></div>
 			</main>
+
+			<div id="app-update-layer" class="app-update-layer" hidden>
+				<section
+					id="app-update-dialog"
+					class="app-update-dialog"
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby="app-update-title"
+					aria-describedby="app-update-summary"
+					tabindex="-1"
+				>
+					<header class="app-update-head">
+						<div class="app-update-heading">
+							<p id="app-update-kicker" class="app-update-kicker">应用更新</p>
+							<h2 id="app-update-title" class="app-update-title">发现新版本</h2>
+						</div>
+						<button
+							id="app-update-close"
+							class="icon-button"
+							type="button"
+							aria-label="关闭更新说明"
+							title="关闭"
+						>
+							<svg class="i i-14" viewBox="0 0 24 24" aria-hidden="true">
+								<use href="#i-x" />
+							</svg>
+						</button>
+					</header>
+					<div class="app-update-body">
+						<p id="app-update-summary" class="app-update-summary"></p>
+						<p id="app-update-meta" class="app-update-meta"></p>
+						<section class="app-update-notes-section" aria-labelledby="app-update-notes-title">
+							<div class="app-update-notes-head">
+								<h3 id="app-update-notes-title" class="app-update-section-title">更新内容</h3>
+								<button id="app-update-release" class="button link app-update-release" type="button">
+									查看发布页
+								</button>
+							</div>
+							<div id="app-update-notes" class="app-update-notes"></div>
+						</section>
+					</div>
+					<footer class="app-update-actions">
+						<button id="app-update-cancel" class="button" type="button">稍后</button>
+						<button id="app-update-confirm" class="button primary" type="button">下载更新</button>
+					</footer>
+				</section>
+			</div>
 
 			<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 		</div>

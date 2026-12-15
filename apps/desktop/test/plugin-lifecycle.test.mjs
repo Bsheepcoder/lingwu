@@ -38,6 +38,13 @@ function setup(overrides = {}) {
       kind: "observer",
       summary: "测试插件",
       actions: ["link", "unlink", "uninstall"],
+      ...(overrides.prompt
+        ? {
+            installMode: "prompt",
+            installPrompt: "请安装测试插件",
+            installSteps: ["复制提示词", "交给 Agent 安装"],
+          }
+        : {}),
     },
     inspect: async () => ({}),
     prepare: overrides.noPrepare
@@ -187,4 +194,55 @@ test("启动时清掉没有安装记录的悬空链接", async () => {
   const removed = setup({ linked: "removed-plugin", store: makeStore(["removed-plugin"]) });
   await removed.lifecycle.init();
   assert.equal(removed.linked(), null);
+});
+
+test("prompt 插件连接不 prepare、不写本机账本，直接启动接收端", async () => {
+  const ctx = setup({ prompt: true });
+  const result = await ctx.lifecycle.connect("codex");
+  assert.deepEqual(result, { ok: true, message: "已启用 Codex 接入，等待 Agent 侧插件连接" });
+  assert.deepEqual(ctx.events, ["link:codex", "apply"]);
+  assert.deepEqual(ctx.store.calls, []);
+  assert.equal(ctx.store.isInstalled("codex"), false);
+  assert.equal(ctx.lifecycle.isInstalled("codex"), false);
+  assert.deepEqual(ctx.lifecycle.installedIds(), []);
+  assert.equal(ctx.linked(), "codex");
+});
+
+test("prompt 插件启动失败时恢复旧链接，但不回滚本机安装", async () => {
+  const ctx = setup({ prompt: true });
+  ctx.setApplyError(new Error("端口占用"));
+  const result = await ctx.lifecycle.connect("codex");
+  assert.equal(result.ok, false);
+  assert.match(result.message, /端口占用/);
+  assert.equal(ctx.linked(), null);
+  assert.deepEqual(ctx.events, ["link:codex", "apply", "link:null", "apply"]);
+  assert.deepEqual(ctx.store.calls, []);
+});
+
+test("prompt 插件启动保留链接并清理旧版本误写的本机安装记录", async () => {
+  const ctx = setup({
+    prompt: true,
+    linked: "codex",
+    store: makeStore(["codex"]),
+  });
+  await ctx.lifecycle.init();
+  assert.equal(ctx.linked(), "codex");
+  assert.deepEqual(ctx.events, []);
+  assert.deepEqual(ctx.store.calls, ["load", "store-uninstall:codex"]);
+});
+
+test("prompt 插件断开后可提示到对应 Agent 卸载，不调用本机插件清理", async () => {
+  const ctx = setup({ prompt: true, linked: "codex" });
+  const result = await ctx.lifecycle.uninstall("codex");
+  assert.deepEqual(result, {
+    ok: true,
+    message: "已断开 Codex；Agent 侧插件请在对应 Agent 中卸载",
+  });
+  assert.deepEqual(ctx.events, ["link:null", "apply"]);
+  assert.deepEqual(ctx.store.calls, []);
+
+  const unlinked = setup({ prompt: true });
+  const denied = await unlinked.lifecycle.uninstall("codex");
+  assert.equal(denied.ok, false);
+  assert.match(denied.message, /由对应 Agent 维护/);
 });

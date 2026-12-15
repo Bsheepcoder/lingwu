@@ -25,6 +25,7 @@ const ACTIONS: readonly AgentPluginActionId[] = [
   "open",
   "cancel-session",
   "open-folder",
+  "copy-prompt",
 ];
 
 export function isAgentPluginActionId(value: unknown): value is AgentPluginActionId {

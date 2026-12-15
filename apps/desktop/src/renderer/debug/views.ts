@@ -1411,17 +1411,73 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   const clip = (text: string, max: number): string =>
     text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
+  const runPluginAction = (
+    p: AgentPluginView,
+    action: AgentPluginActionId,
+    label: string,
+    trigger: HTMLButtonElement,
+  ): void => {
+    trigger.disabled = true;
+    void ctx.bridge
+      .runAgentPluginAction(p.id, action)
+      .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
+      .catch((error) => ctx.toast(pluginErrorText(error, `执行「${label}」失败`), "error"))
+      .finally(() => {
+        trigger.disabled = false;
+      });
+  };
+
+  const copyPromptButton = (
+    p: AgentPluginView,
+    variant: "primary" | "field" | "ghost",
+  ): HTMLButtonElement => {
+    const label = pluginActionLabel(p, "copy-prompt");
+    let copy: HTMLButtonElement;
+    copy = button({
+      label,
+      variant,
+      icon: "copy",
+      onClick: () => runPluginAction(p, "copy-prompt", label, copy),
+    });
+    return copy;
+  };
+
   const startConnect = (p: AgentPluginView, trigger: HTMLButtonElement): void => {
     trigger.disabled = true;
+    if (p.install.type === "prompt") {
+      void ctx.bridge
+        .setAgentLink(p.id)
+        .then(async () => {
+          if (!p.actions.includes("copy-prompt")) {
+            ctx.toast(`已启用 ${p.name} 接入`, "ok");
+            return;
+          }
+          try {
+            const copied = await ctx.bridge.runAgentPluginAction(p.id, "copy-prompt");
+            ctx.toast(
+              copied.ok
+                ? `已启用 ${p.name} 接入，${copied.message}`
+                : `已启用 ${p.name} 接入，但${copied.message}`,
+              copied.ok ? "ok" : "error",
+            );
+          } catch (error) {
+            ctx.toast(
+              `已启用 ${p.name} 接入，但${pluginErrorText(error, "复制安装提示词失败")}`,
+              "error",
+            );
+          }
+        })
+        .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 连接失败`), "error"))
+        .finally(() => {
+          trigger.disabled = false;
+        });
+      return;
+    }
     void ctx.bridge
       .setAgentLink(p.id)
       .then(() =>
         ctx.toast(
-          p.installed
-            ? `已启用 ${p.name} 接入`
-            : p.install.type === "bridge"
-              ? `安装包已就绪并已启用 ${p.name} 接入`
-              : `已安装并启用 ${p.name} 接入`,
+          p.installed ? `已启用 ${p.name} 接入` : `已安装并启用 ${p.name} 接入`,
           "ok",
         ),
       )
@@ -1511,14 +1567,16 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       },
     });
     master.set(agents.enabled);
-    const installedCount = agents.plugins.filter((p) => p.installed).length;
+    const installedCount = agents.plugins.filter(
+      (p) => p.install.type === "local" && p.installed,
+    ).length;
     const linkedSummary = !agents.enabled
       ? "总闸已关闭，不会启动任何接入插件"
       : linkedId
         ? `当前链接：${agents.adapters.find((a) => a.id === linkedId)?.displayName ?? linkedId}`
         : installedCount > 0
           ? `已安装 ${installedCount} 个插件，当前未连接 Agent`
-          : "尚未安装插件；连接 Agent 时会按需安装";
+          : "尚未启用接入插件；连接时按各插件自己的方式准备";
     body.append(
       card("agent-hero", settingRow({ title: "Agent 接入", sub: linkedSummary, control: master.el })),
     );
@@ -1532,7 +1590,7 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       {
         kind: "reporter",
         label: "主动上报插件",
-        note: "由 Agent 自己的插件主动上报",
+        note: "由对应 Agent 自己的插件主动上报，连接方式由该插件声明",
       },
     ];
     for (const group of groups) {
@@ -1576,6 +1634,9 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
 
     const tail = h("div", { class: "agent-row-actions" });
     if (p.linked && p.actions.includes("unlink")) {
+      if (p.install.type === "prompt" && p.actions.includes("copy-prompt")) {
+        tail.append(copyPromptButton(p, "primary"));
+      }
       let disconnect: HTMLButtonElement;
       disconnect = button({
         label: "断开",
@@ -1632,8 +1693,11 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     const head = h("div", { class: "agent-detail-head" });
     const titleRow = h("div", { class: "agent-link-title-row" });
     const installState = p.installed
-      ? { text: "已安装", tone: "muted" as const }
-      : { text: "未安装", tone: "muted" as const };
+      ? { text: p.install.type === "prompt" ? "Agent 已安装" : "已安装", tone: "muted" as const }
+      : {
+          text: p.install.type === "prompt" ? "待 Agent 安装" : "未安装",
+          tone: p.install.type === "prompt" ? ("default" as const) : ("muted" as const),
+        };
     const connectionState = pluginConnectionState(p, agents.enabled);
     titleRow.append(
       h("span", { class: "agent-detail-name", text: p.name }),
@@ -1664,12 +1728,14 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
               settingRow({ title: "可更新", sub: `最新 v${p.latestVersion}`, control: h("span") }),
             ]
           : []),
-        ...(p.externalInstallRequired
+        ...(p.install.type === "prompt" && !p.connected
           ? [
               divider(),
               settingRow({
                 title: "下一步",
-                sub: "安装包已就绪，请在对应 Agent 的插件设置中完成安装并授权。",
+                sub: p.linked
+                  ? "复制安装提示词交给对应 Agent，安装并授权插件后会自动连接。"
+                  : "先启用接入，再复制安装提示词交给对应 Agent。",
                 control: h("span"),
               }),
             ]
@@ -1687,17 +1753,18 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       ),
     );
 
-    if (p.install.type === "bridge") {
-      body.append(sectionLabel("安装方式 · Agent 侧桥接插件"));
+    if (p.install.type === "prompt") {
+      body.append(sectionLabel("安装方式 · 复制提示词交给 Agent"));
       const steps = h("ol", { class: "agent-steps" });
       for (const step of p.install.steps) steps.append(h("li", { text: step }));
       body.append(steps);
+      const prompt = h("pre", { class: "plugin-prompt" });
+      prompt.textContent = p.install.prompt;
+      body.append(prompt);
       body.append(
         h("p", {
           class: "setting-sub plugin-hint",
-          text: p.installed
-            ? "安装包已由灵坞准备；在该 Agent 宿主中完成安装授权后，灵坞会通过统一接口自动连接。卸载只清理灵坞侧连接与本机安装包，宿主内插件请在对应 Agent 中管理。"
-            : "首次连接时会先下载并校验安装包；随后按上面步骤在该 Agent 宿主中安装授权。",
+          text: "灵坞不会下载或写入插件包。请把提示词粘贴给对应 Agent，由它完成下载、安装与授权；插件握手成功后会自动连接，卸载与更新请在对应 Agent 中管理。",
         }),
       );
     } else {
@@ -1757,13 +1824,13 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         emptyState({
           icon: "puzzle",
           title: "还没有会话",
-          note: !p.installed
-            ? "先连接并安装插件，建立连接后再让 Agent 运行任务，会话会出现在这里。"
-            : p.externalInstallRequired
-              ? "在对应 Agent 宿主中完成安装授权并连接后，上报的会话会出现在这里。"
-              : p.kind === "observer"
-                ? "让 Agent 跑一次任务，这里就会出现它的会话。"
-                : "连接 Agent 侧的主动上报插件后，上报的会话会出现在这里。",
+          note: p.install.type === "prompt"
+            ? p.linked
+              ? "复制安装提示词交给对应 Agent；插件安装并握手后，上报的会话会出现在这里。"
+              : "先启用接入并复制安装提示词，Agent 侧插件连接后会话会出现在这里。"
+            : !p.installed
+              ? "先连接并安装插件，建立连接后再让 Agent 运行任务，会话会出现在这里。"
+              : "让 Agent 跑一次任务，这里就会出现它的会话。",
         }),
       );
     } else {
@@ -1813,23 +1880,27 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       host.append(uninstall);
     }
 
-    for (const action of ["check", "install", "open", "open-folder"] as const) {
+    for (const action of ["check", "install", "copy-prompt", "open", "open-folder"] as const) {
       if (!p.actions.includes(action)) continue;
       const label = pluginActionLabel(p, action);
       const install = action === "install";
-      const btn = button({
+      const copy = action === "copy-prompt";
+      let btn: HTMLButtonElement;
+      btn = button({
         label,
-        variant: action === "check" ? "field" : install ? "field" : "ghost",
-        icon: action === "check" ? "repeat" : action === "install" ? "download" : undefined,
+        variant: copy
+          ? p.linked && !p.connected
+            ? "primary"
+            : "field"
+          : action === "check"
+            ? "field"
+            : install
+              ? "field"
+              : "ghost",
+        icon:
+          action === "check" ? "repeat" : install ? "download" : copy ? "copy" : undefined,
         onClick: () => {
-          btn.disabled = true;
-          void ctx.bridge
-            .runAgentPluginAction(p.id, action)
-            .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
-            .catch((error) => ctx.toast(pluginErrorText(error, `执行「${label}」失败`), "error"))
-            .finally(() => {
-              btn.disabled = false;
-            });
+          runPluginAction(p, action, label, btn);
         },
       });
       host.append(btn);
@@ -1850,14 +1921,17 @@ function pluginStatusState(
   enabled: boolean,
 ): { text: string; tone: PluginBadgeTone } {
   if (!enabled) return { text: "已暂停", tone: "muted" };
+  if (p.install.type === "prompt") {
+    if (p.connected) return { text: "已连接", tone: "accent" };
+    if (p.linked) return { text: "等待连接", tone: "default" };
+    return { text: "待启用", tone: "muted" };
+  }
   if (!p.installed) return { text: "未安装", tone: "muted" };
   if (!p.available && !p.connected) return { text: "不可用", tone: "warning" };
-  if (p.linked && p.externalInstallRequired) return { text: "待外部安装", tone: "warning" };
   if (p.linked && p.connected) return { text: "已连接", tone: "accent" };
   if (p.linked && p.restartRequired) return { text: "待重启", tone: "warning" };
   if (p.linked) return { text: "等待连接", tone: "default" };
   if (p.restartRequired) return { text: "待重启", tone: "warning" };
-  if (p.externalInstallRequired) return { text: "待外部安装", tone: "warning" };
   return { text: "已安装", tone: "muted" };
 }
 
@@ -1866,19 +1940,23 @@ function pluginConnectionState(
   enabled: boolean,
 ): { text: string; tone: PluginBadgeTone } {
   if (!enabled) return { text: "已暂停", tone: "muted" };
+  if (p.install.type === "prompt") {
+    if (p.connected) return { text: "已连接", tone: "accent" };
+    if (p.linked) return { text: "等待连接", tone: "default" };
+    return { text: "未连接", tone: "muted" };
+  }
   if (p.linked && !p.available && !p.connected) return { text: "不可用", tone: "warning" };
-  if (p.linked && p.externalInstallRequired) return { text: "待外部安装", tone: "warning" };
   if (p.linked && p.connected) return { text: "已连接", tone: "accent" };
   if (p.linked && p.restartRequired) return { text: "待重启", tone: "warning" };
   if (p.linked) return { text: "等待连接", tone: "default" };
-  if (p.externalInstallRequired) return { text: "待外部安装", tone: "warning" };
   if (p.restartRequired) return { text: "待重启", tone: "warning" };
   return { text: "未连接", tone: "muted" };
 }
 
 function pluginConnectLabel(p: AgentPluginView): string {
+  if (p.install.type === "prompt") return "启用并复制提示词";
   if (p.installed) return "连接";
-  return p.install.type === "bridge" || p.kind === "reporter" ? "下载并连接" : "连接并安装";
+  return "连接并安装";
 }
 
 function pluginErrorText(error: unknown, fallback: string): string {
@@ -1893,9 +1971,13 @@ function pluginErrorText(error: unknown, fallback: string): string {
 
 function pluginActionLabel(p: AgentPluginView, action: AgentPluginActionId): string {
   const custom = p.actionLabels?.[action];
+  if (action === "copy-prompt") {
+    if (p.updateAvailable && p.latestVersion) return "复制更新提示词";
+    return custom ?? "复制安装提示词";
+  }
   if (action === "install") {
     if (p.updateAvailable && p.latestVersion) {
-      return p.kind === "reporter" ? `下载 v${p.latestVersion}` : `更新到 v${p.latestVersion}`;
+      return `更新到 v${p.latestVersion}`;
     }
     if (p.version && custom) return custom.replace(/^安装/, "重新安装");
     return custom ?? "安装插件";

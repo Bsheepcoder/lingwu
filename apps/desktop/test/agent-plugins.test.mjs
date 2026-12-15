@@ -47,7 +47,6 @@ function makeDshService(overrides = {}) {
 }
 
 function makeVettaService() {
-  let downloadedPath;
   return {
     status(handshake) {
       const installedVersion = handshake.connected ? handshake.installedVersion : undefined;
@@ -58,16 +57,9 @@ function makeVettaService() {
         ...(installedVersion ? { installedVersion } : {}),
         latestVersion: "0.1.1",
         updateAvailable: Boolean(installedVersion && installedVersion !== "0.1.1"),
-        ...(downloadedPath ? { downloadedPath } : {}),
       };
     },
     async check() {},
-    async download() {
-      downloadedPath = "/tmp/lingwu-plugin-vetta-0.1.1.vettapkg";
-    },
-    folder() {
-      return "/tmp/plugin-downloads";
-    },
   };
 }
 
@@ -112,7 +104,7 @@ function makeDefinitions({ bridgeConnected = true, vettaConnected = true } = {})
             hostVersion: "0.3.1",
           }
         : { connected: false },
-    openFolder: async () => {},
+    copyText: () => {},
   });
   host.register(new OpenVettaAdapter({ plugin: vettaPlugin }));
   return host.pluginDefinitions();
@@ -183,15 +175,20 @@ test("每个 Agent 自己声明唯一的连接插件与动作", () => {
   const codex = new CodexAdapter().pluginConnection.descriptor;
   const vetta = new OpenVettaAdapter({
     pluginService: makeVettaService(),
-    openFolder: async () => {},
+    copyText: () => {},
   }).pluginConnection.descriptor;
   assert.equal(dsh.kind, "observer");
   assert.equal(codex.kind, "observer");
   assert.equal(vetta.kind, "reporter");
   assert.match(dsh.observePath, /session_projcache/);
   assert.match(codex.observePath, /\.codex\/sessions/);
+  assert.equal(vetta.installMode, "prompt");
   assert.ok(vetta.installSteps.length >= 2);
-  assert.equal(vetta.actions.includes("open-folder"), true);
+  assert.match(vetta.installPrompt ?? "", /lingwu-plugin-vetta/);
+  assert.match(vetta.installPrompt ?? "", /Bsheepcoder\/lingwu-plugin-vetta/);
+  assert.equal(vetta.actions.includes("copy-prompt"), true);
+  assert.equal(vetta.actions.includes("install"), false);
+  assert.equal(vetta.actions.includes("open-folder"), false);
   assert.equal(dsh.capabilities.includes("approvals"), true);
   assert.deepEqual(codex.actions, ["link", "unlink", "uninstall"]);
 });
@@ -234,7 +231,7 @@ test("观察者插件详情携带自己的会话、位置与桥接能力", async
   assert.equal(codex.version, undefined);
 });
 
-test("open-vetta 使用自己的桥接插件、版本与会话", async () => {
+test("open-vetta 无本机安装记录也能链接，握手后才视为已安装并显示版本", async () => {
   const list = await buildAgentPlugins({
     agents: agents({
       linkedAdapterId: "open-vetta",
@@ -245,13 +242,16 @@ test("open-vetta 使用自己的桥接插件、版本与会话", async () => {
       })),
     }),
     definitions: makeDefinitions(),
-    isPluginInstalled: () => true,
+    isPluginInstalled: () => false,
   });
   const vetta = list.find((p) => p.id === "open-vetta");
   assert.equal(vetta.kind, "reporter");
   assert.equal(vetta.linked, true);
+  assert.equal(vetta.installed, true);
+  assert.equal(vetta.connected, true);
   assert.equal(vetta.running, true);
-  assert.equal(vetta.install.type, "bridge");
+  assert.equal(vetta.install.type, "prompt");
+  assert.match(vetta.install.prompt, /lingwu-plugin-vetta/);
   assert.ok(vetta.install.steps.length >= 2);
   assert.equal(vetta.version, "0.1.0");
   assert.equal(vetta.latestVersion, "0.1.1");
@@ -260,12 +260,10 @@ test("open-vetta 使用自己的桥接插件、版本与会话", async () => {
   assert.deepEqual(vetta.actions, [
     "link",
     "unlink",
-    "uninstall",
+    "copy-prompt",
     "check",
-    "install",
-    "open-folder",
   ]);
-  assert.equal(vetta.actionLabels.install, "下载安装包");
+  assert.equal(vetta.actionLabels["copy-prompt"], "复制安装提示词");
 });
 
 test("总闸关闭时不下发链接/断开动作", async () => {
@@ -329,6 +327,37 @@ test("替换连接插件只改实现：视图与动作自动跟随，无需改�
   assert.deepEqual(result, { ok: true, message: "custom:check" });
 });
 
+test("prompt 插件握手成功但未显式返回 installed 时仍视为已安装", async () => {
+  const plugin = {
+    descriptor: {
+      kind: "reporter",
+      summary: "自定义提示词插件",
+      installMode: "prompt",
+      installPrompt: "请安装",
+      installSteps: ["复制"],
+      actions: ["link", "unlink", "copy-prompt"],
+    },
+    inspect: async () => ({ status: "已连接", connected: true }),
+    execute: async () => ({ ok: true, message: "ok" }),
+  };
+  const adapter = new OpenVettaAdapter({ plugin });
+  const list = await buildAgentPlugins({
+    agents: agents({
+      linkedAdapterId: "open-vetta",
+      adapters: agents().adapters.map((a) => ({
+        ...a,
+        enabled: a.id === "open-vetta",
+        running: a.id === "open-vetta",
+      })),
+    }),
+    definitions: [{ id: adapter.id, name: adapter.displayName, plugin }],
+    isPluginInstalled: () => false,
+  });
+  assert.equal(list[0].installed, true);
+  assert.equal(list[0].connected, true);
+  assert.equal(list[0].install.type, "prompt");
+});
+
 test("默认未安装：视图如实标记并阻止把运行态当成已连接", async () => {
   const list = await buildAgentPlugins({
     agents: agents({
@@ -340,15 +369,51 @@ test("默认未安装：视图如实标记并阻止把运行态当成已连接",
       })),
       sessions: [],
     }),
-    definitions: makeDefinitions(),
+    definitions: makeDefinitions({ vettaConnected: false }),
     isPluginInstalled: () => false,
   });
   for (const plugin of list) {
     assert.equal(plugin.installed, false);
     assert.equal(plugin.connected, false);
     assert.equal(plugin.linked, false);
-    assert.match(plugin.status, /尚未安装/);
+    if (plugin.kind === "reporter") assert.match(plugin.status, /提示词/);
+    else assert.match(plugin.status, /尚未安装/);
   }
+});
+
+test("open-vetta 未握手时保留发布检查错误，不伪报已安装或已连接", async () => {
+  const plugin = createOpenVettaPlugin({
+    service: {
+      status: () => ({
+        repo: "Bsheepcoder/lingwu-plugin-vetta",
+        connected: false,
+        updateAvailable: false,
+        error: "检查插件更新失败：HTTP 503",
+      }),
+      check: async () => {},
+    },
+    handshake: () => ({ connected: false }),
+    copyText: () => {},
+  });
+  const adapter = new OpenVettaAdapter({ plugin });
+  const list = await buildAgentPlugins({
+    agents: agents({
+      linkedAdapterId: "open-vetta",
+      adapters: agents().adapters.map((a) => ({
+        ...a,
+        enabled: a.id === "open-vetta",
+        running: a.id === "open-vetta",
+      })),
+      sessions: [],
+    }),
+    definitions: [{ id: adapter.id, name: adapter.displayName, plugin }],
+    isPluginInstalled: () => false,
+  });
+  assert.equal(list[0].linked, true);
+  assert.equal(list[0].installed, false);
+  assert.equal(list[0].connected, false);
+  assert.match(list[0].status, /等待 Agent 安装/);
+  assert.match(list[0].error ?? "", /HTTP 503/);
 });
 
 test("装配层按 Agent id 替换连接插件，统一目录与动作分发自动跟随", async () => {

@@ -17,3 +17,20 @@ test("发布版本号在 package.json、APP_VERSION 与 lockfile 中一致", asy
   assert.equal(match[1], pkg.version, "APP_VERSION 必须与 apps/desktop/package.json 一致");
   assert.equal(lock.packages["apps/desktop"]?.version, pkg.version, "lockfile 版本必须同步");
 });
+
+test("更新说明已配置且标题版本与当前版本一致", async () => {
+  const pkg = JSON.parse(await readFile(path.join(appRoot, "package.json"), "utf8"));
+  assert.equal(
+    pkg.build.releaseInfo.releaseNotesFile,
+    "release-notes.md",
+    "打包必须显式读取更新说明，避免生成不带说明的更新清单",
+  );
+  const notes = await readFile(path.join(appRoot, "build", "release-notes.md"), "utf8");
+  const heading = notes.split(/\r?\n/).find((line) => line.trim());
+  assert.ok(heading, "release-notes.md 不能为空");
+  assert.match(
+    heading,
+    new RegExp(`v${pkg.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\D|$)`),
+    "发布前必须把 release-notes.md 更新到当前版本",
+  );
+});

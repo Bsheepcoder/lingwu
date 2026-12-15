@@ -186,27 +186,27 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
     id: "open-vetta",
     name: "open-vetta",
     kind: "reporter",
-    summary: "由 Vetta 侧安装 lingwu-plugin-vetta，通过它自己的桥接协议主动上报会话与状态。",
+    summary: "由 open-vetta Agent 安装 lingwu-plugin-vetta 并主动上报；灵坞只提供可复制的安装提示词。",
     install: {
-      type: "bridge",
+      type: "prompt",
       steps: [
-        "下载 lingwu-plugin-vetta 安装包",
-        "在 Vetta Desktop → 设置 → 插件 → 选择本地 .vettapkg 安装并授权",
-        "回到灵坞链接本插件；插件会自动发现本机端口，无需配对码或令牌",
+        "点击「复制安装提示词」，把提示词粘贴给 open-vetta Agent",
+        "由 Agent 按仓库说明下载并校验插件包，在 open-vetta 中安装并授权",
+        "插件握手成功后自动连接，无需配对码或令牌",
       ],
+      prompt:
+        "请为本机的灵坞安装 open-vetta 主动上报插件 lingwu-plugin-vetta：\n1. 打开插件仓库并阅读安装说明。\n2. 下载并校验最新安装包，在 open-vetta 中安装并授权。\n3. 完成后回复插件版本与连接结果。",
     },
-    installed: true,
+    installed: false,
     connected: false,
-    linked: true,
+    linked: false,
     available: true,
-    running: true,
-    externalInstallRequired: true,
-    status: "安装包已下载并校验 · 等待在 Vetta Desktop 安装并链接",
-    actions: ["link", "unlink", "uninstall", "check", "install", "open-folder"],
+    running: false,
+    status: "尚未启用 · 复制安装提示词交给 open-vetta Agent 安装插件",
+    actions: ["link", "unlink", "check", "copy-prompt"],
     actionLabels: {
       check: "检查插件更新",
-      install: "下载安装包",
-      "open-folder": "打开所在文件夹",
+      "copy-prompt": "复制安装提示词",
     },
     sessions: [],
   },
@@ -523,13 +523,11 @@ export function createPreviewBridge(): PreviewBridge {
               linked: adapterId === p.id,
               running: adapterId === p.id,
               status:
-                adapterId === p.id
-                  ? p.kind === "reporter"
-                    ? "已连接 · 端口 18731 · 插件 v0.1.0"
-                    : p.status
-                  : p.kind === "reporter"
-                    ? "未连接桥接插件"
-                    : p.status,
+                p.kind === "reporter"
+                  ? adapterId === p.id
+                    ? "等待 open-vetta Agent 安装并连接 lingwu-plugin-vetta 插件"
+                    : "尚未启用 · 复制安装提示词交给 open-vetta Agent 安装插件"
+                  : p.status,
             })),
           },
         };
@@ -564,24 +562,10 @@ export function createPreviewBridge(): PreviewBridge {
       if (action === "check") {
         return { ok: true, message: `预览模式：${plugin.name} 插件已是最新版本` };
       }
+      if (action === "copy-prompt") {
+        return { ok: true, message: "预览模式：已模拟复制安装提示词，请交给对应 Agent 安装" };
+      }
       if (action === "install") {
-        if (plugin.kind === "reporter") {
-          status = {
-            ...status,
-            agents: status.agents
-              ? {
-                  ...status.agents,
-                  plugins: status.agents.plugins.map((p) =>
-                    p.id === pluginId
-                      ? { ...p, status: "安装包已下载 · 等待在 Vetta Desktop 安装并链接" }
-                      : p,
-                  ),
-                }
-              : status.agents,
-          };
-          emit();
-          return { ok: true, message: "预览模式：已模拟下载安装包" };
-        }
         return { ok: false, message: "预览模式：不会写入 dsh profile" };
       }
       if (action === "open") {

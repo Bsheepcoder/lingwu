@@ -16,6 +16,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
 const releaseDir = path.join(root, "release");
 const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+const expectedNotes = (await readFile(path.join(root, "build", "release-notes.md"), "utf8"))
+  .replace(/\r\n?/g, "\n")
+  .trim();
 
 function parseManifest(source, file) {
   const version = source.match(/^version:\s*(.+)$/m)?.[1]?.trim();
@@ -42,6 +45,27 @@ function parseManifest(source, file) {
   return { version, files };
 }
 
+function parseReleaseNotes(source, file) {
+  const lines = source.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^releaseNotes:\s*\|[+-]?\s*$/.test(line));
+  assert.ok(start >= 0, `${file} 缺少 releaseNotes 更新说明`);
+  let indent;
+  const block = [];
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) {
+      block.push("");
+      continue;
+    }
+    const spaces = line.match(/^\s*/)?.[0].length ?? 0;
+    if (spaces === 0 || (indent !== undefined && spaces < indent)) break;
+    if (indent === undefined) indent = spaces;
+    block.push(line.slice(indent));
+  }
+  while (block.length > 0 && block.at(-1) === "") block.pop();
+  return block.join("\n").trim();
+}
+
 async function sha512(file) {
   const hash = createHash("sha512");
   await new Promise((resolve, reject) => {
@@ -58,8 +82,14 @@ assert.ok(manifests.length > 0, "release/ 下没有 latest*.yml，先执行打�
 
 for (const name of manifests) {
   const manifestPath = path.join(releaseDir, name);
-  const manifest = parseManifest(await readFile(manifestPath, "utf8"), name);
+  const manifestSource = await readFile(manifestPath, "utf8");
+  const manifest = parseManifest(manifestSource, name);
   assert.equal(manifest.version, pkg.version, `${name} 版本与 package.json 不一致`);
+  assert.equal(
+    parseReleaseNotes(manifestSource, name),
+    expectedNotes,
+    `${name} 的 releaseNotes 与 build/release-notes.md 不一致`,
+  );
   for (const item of manifest.files) {
     const artifact = path.join(releaseDir, item.url);
     const info = await stat(artifact).catch(() => undefined);

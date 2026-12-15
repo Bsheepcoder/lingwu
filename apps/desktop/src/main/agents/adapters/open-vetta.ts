@@ -55,10 +55,10 @@ export interface OpenVettaAdapterOptions {
   appVersion?: string;
   now?: () => number;
   onChange?: () => void;
-  /** open-vetta 自己的插件 Release 服务；不传时不提供检查/下载动作。 */
+  /** open-vetta 自己的插件 Release 服务；不传时不提供检查动作。 */
   pluginService?: PluginVettaService;
-  /** 由宿主提供的打开安装包目录动作。 */
-  openFolder?: (folder: string) => Promise<void>;
+  /** 由宿主提供的剪贴板写入能力，用来复制安装提示词。 */
+  copyText?: (text: string) => void | Promise<void>;
   /** 显式替换连接插件实现。 */
   plugin?: AgentConnectionPlugin;
 }
@@ -101,7 +101,7 @@ export class OpenVettaAdapter implements AgentAdapter {
             ...(hostVersion ? { hostVersion } : {}),
           };
         },
-        openFolder: opts.openFolder,
+        copyText: opts.copyText,
       });
   }
 
