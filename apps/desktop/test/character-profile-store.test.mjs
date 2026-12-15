@@ -162,3 +162,129 @@ test("文件损坏先备份，不静默覆盖原内容", async () => {
     assert.equal(issues[0]?.event, "character-profile-corrupt");
   });
 });
+
+test("同一个角色包可以创建多个实例，性格从预设复制且互不影响", async () => {
+  await withTmp(async (dir) => {
+    const store = new CharacterProfileStore(path.join(dir, "character-profiles.json"));
+    const first = await store.ensure("pack-a");
+    const second = await store.createCharacter("pack-a", { preset: "ISTJ", personaName: "计划通" });
+    const third = await store.createCharacter("pack-a", { preset: "ESFP" });
+
+    assert.notEqual(second.id, first.id);
+    assert.notEqual(third.id, first.id);
+    assert.notEqual(second.personaId, first.personaId);
+    assert.equal(store.listCharacters("pack-a").length, 3);
+    // 旧 API 仍然取最早创建的默认实例。
+    assert.equal(store.get("pack-a").id, first.id);
+    assert.equal(store.getPersona(second.personaId).name, "计划通");
+    assert.equal(store.getPersona(second.personaId).profile.presetId, "ISTJ");
+
+    await store.updatePersonaTraits(second.personaId, { approach: 0.05 });
+    assert.equal(store.getPersona(first.personaId).profile.traits.approach, 0.8);
+    assert.equal(store.getPersona(second.personaId).profile.traits.approach, 0.05);
+    assert.equal(store.getPersona(second.personaId).profile.presetId, "custom");
+  });
+});
+
+test("删除实例只影响自己：默认实例由同包下一个接手，其他包不受影响", async () => {
+  await withTmp(async (dir) => {
+    const store = new CharacterProfileStore(path.join(dir, "character-profiles.json"));
+    const first = await store.ensure("pack-a");
+    const second = await store.createCharacter("pack-a", { preset: "ISTJ" });
+    const other = await store.ensure("pack-b");
+
+    await store.deleteCharacter(first.id);
+    assert.equal(store.getCharacterById(first.id), undefined);
+    assert.equal(store.get("pack-a").id, second.id, "默认实例应由同包剩余实例接替");
+    assert.equal(store.get("pack-b").id, other.id);
+
+    await store.deleteCharacter(second.id);
+    assert.equal(store.get("pack-a"), undefined);
+    assert.equal(store.listCharacters("pack-a").length, 0);
+    assert.equal(store.listCharacters("pack-b").length, 1);
+  });
+});
+
+test("v2 单实例文件载入后升级为 v3，id 与性格保持不变", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "character-profiles.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        format: "lingwu-character-state",
+        version: 2,
+        characters: [{ id: "role-old", packageId: "pack-a", createdAt: 100, personaId: "persona-old" }],
+        personas: [
+          {
+            id: "persona-old",
+            name: "旧性格",
+            profile: {
+              presetId: "INTJ",
+              presetVersion: 1,
+              traits: { approach: 0.1, curiosity: 0.9, consideration: 0.2, spontaneity: 0.4 },
+            },
+            createdAt: 100,
+            updatedAt: 100,
+          },
+        ],
+      }),
+    );
+
+    const store = new CharacterProfileStore(file);
+    await store.load();
+    assert.equal(store.get("pack-a").id, "role-old");
+    assert.equal(store.getPersona("persona-old").profile.presetId, "INTJ");
+
+    const persisted = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(persisted.version, 3);
+    assert.equal(persisted.characters[0].id, "role-old");
+  });
+});
+
+test("v3 文件保留同一角色包的多个实例，默认取最早创建的那个", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "character-profiles.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        format: "lingwu-character-state",
+        version: 3,
+        characters: [
+          { id: "role-late", packageId: "pack-a", createdAt: 200, personaId: "persona-b" },
+          { id: "role-early", packageId: "pack-a", createdAt: 100, personaId: "persona-a" },
+          { id: "role-other", packageId: "pack-b", createdAt: 50, personaId: "persona-a" },
+        ],
+        personas: [
+          {
+            id: "persona-a",
+            name: "甲",
+            profile: {
+              presetId: "ENFP",
+              presetVersion: 1,
+              traits: { approach: 0.8, curiosity: 0.8, consideration: 0.2, spontaneity: 0.8 },
+            },
+            createdAt: 100,
+            updatedAt: 100,
+          },
+          {
+            id: "persona-b",
+            name: "乙",
+            profile: {
+              presetId: "ISTJ",
+              presetVersion: 1,
+              traits: { approach: 0.2, curiosity: 0.2, consideration: 0.8, spontaneity: 0.2 },
+            },
+            createdAt: 200,
+            updatedAt: 200,
+          },
+        ],
+      }),
+    );
+
+    const store = new CharacterProfileStore(file);
+    await store.load();
+    assert.equal(store.listCharacters("pack-a").length, 2);
+    assert.equal(store.get("pack-a").id, "role-early");
+    assert.equal(store.get("pack-b").id, "role-other");
+  });
+});

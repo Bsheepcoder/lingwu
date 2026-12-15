@@ -17,6 +17,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 
 import { MEDIA_SCHEME } from "./media-url";
+import { isPathAllowed, parseByteRange } from "./media-range";
 
 export { MEDIA_SCHEME, mediaUrl } from "./media-url";
 
@@ -60,7 +61,7 @@ export function handleMediaProtocol(): void {
     if (!raw) return new Response("missing path", { status: 400 });
 
     const target = path.resolve(raw);
-    if (!isAllowed(target)) return new Response("forbidden", { status: 403 });
+    if (!isPathAllowed(allowedRoots, target)) return new Response("forbidden", { status: 403 });
 
     let info;
     try {
@@ -86,7 +87,7 @@ export function handleMediaProtocol(): void {
       });
     }
 
-    const parsed = parseRange(range, info.size);
+    const parsed = parseByteRange(range, info.size);
     if (!parsed) {
       return new Response(null, {
         status: 416,
@@ -107,40 +108,6 @@ export function handleMediaProtocol(): void {
       },
     });
   });
-}
-
-function parseRange(header: string, size: number): { start: number; end: number } | undefined {
-  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!m) return undefined;
-  const [, rawStart, rawEnd] = m;
-
-  if (rawStart === "" && rawEnd === "") return undefined;
-
-  if (rawStart === "") {
-    // bytes=-N：最后 N 字节
-    const n = Number(rawEnd);
-    if (!Number.isFinite(n) || n <= 0) return undefined;
-    return { start: Math.max(0, size - n), end: size - 1 };
-  }
-
-  const start = Number(rawStart);
-  const end = rawEnd === "" ? size - 1 : Number(rawEnd);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) {
-    return undefined;
-  }
-  return { start, end: Math.min(end, size - 1) };
-}
-
-/**
- * 沙箱：用 `relative` + `isAbsolute` 判据，而不是 `startsWith`。
- * 后者会把 `/a/bc` 误判成在 `/a/b` 之内。
- */
-function isAllowed(target: string): boolean {
-  for (const root of allowedRoots) {
-    const rel = path.relative(root, target);
-    if (!rel.startsWith("..") && !path.isAbsolute(rel)) return true;
-  }
-  return false;
 }
 
 export function defaultCharacterRoot(): string {

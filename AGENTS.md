@@ -1,10 +1,10 @@
 # AGENTS.md
 
-灵坞 · Lingwu — 桌宠表现层（Electron + 纯 TS core 的 monorepo）。深度约定见 `CONTRIBUTING.md`，产品/架构见 `README.md` 与 `docs/`。本文件只记容易踩错、且不读多个文件就看不出来的事。
+灵坞 Lumi — 桌宠表现层（Electron + 纯 TS core 的 monorepo）。深度约定见 `CONTRIBUTING.md`，产品/架构见 `README.md` 与 `docs/`。本文件只记容易踩错、且不读多个文件就看不出来的事。
 
 ## 验证（没有 linter/formatter）
 
-- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 287 项）。
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 626 项）。
 - 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
 - 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
 
@@ -50,7 +50,7 @@
 ## Windows 真机复测的坑（2026-12-11）
 
 - **启动恢复位置有竞态**：渲染层会报两次 `content-size`（默认 320 → 目标比例），以中心为锚缩放会在两次之间把窗口挪位，重启位置不可复现。现在启动期用左上角锚点（`setContentSize(size, "topLeft")`），尺寸落定后按 `restorePos` 重新对齐；`restorePos` 在 `drag-end` 与面板调比例时清除。别把它改回"尺寸变化一律居中锚定"。
-- **Windows 原生右键菜单不是 `#32768`**：Electron 34 下是 `Chrome_WidgetWin_1` + 空标题的小窗（约 158×285）。合成鼠标做菜单检测时别按系统菜单类名找。
+- **Windows 原生右键菜单不是 `#32768`**：Electron 34 时代实测是 `Chrome_WidgetWin_1` + 空标题的小窗（约 158×285）。已升到 Electron 45，**窗口类名需在 Windows 上复测一次**；合成鼠标做菜单检测时别按系统菜单类名找。
 - **合成鼠标会被真实鼠标干扰**：`mouse_event` / `SetCursorPos` 在真实办公机上会与用户的真实鼠标操作打架，交互断言失败先重跑再判定；确定性验证优先走 CDP `Input.dispatchMouseEvent`。
 - **窗口尺寸 ≠ 内容尺寸**：窗口 = 内容 + `RING_PAD×2`（52/边），比例 0/50/100 的窗口是 264/424/584，不是 160/320/480。量窗口别量错对象。
 
@@ -60,13 +60,22 @@
 - 源图是**方底无 alpha**（四角黑），生成器按圆角几何蒙版抠透明；**不要改成亮度阈值**——角色内部有近黑会抠穿。
 - ICO 里 ≤64px 用 BMP 条目、128/256 用 PNG 条目：GDI+/旧壳对 PNG 条目解析不稳，别全换成 PNG。
 - 托盘图标：Windows 用彩色 `tray.png`（深色任务栏里深色剪影会消失），macOS 用 `trayTemplate*.png` + `setTemplateImage(true)`。
-- 托盘开关存 `settings.json` 的 `tray`，默认开；`productName` 改过一次，打包态 `userData` 跟着变（本次 `Homeport` → `Lingwu`，未做迁移）。
+- 托盘开关存 `settings.json` 的 `tray`，默认开；`productName` 改过两次（`Homeport` → `Lingwu` → `Lumi`），打包态 `userData` 跟着变。启动时由 `user-data-migration.ts` 迁移旧目录（`@desktop-pet/desktop` / `Lingwu` / `Homeport`），只搬可见数据、不搬凭据；新增改名必须先把旧名字加进 `LEGACY_PRODUCT_NAMES`。
 
 ## 架构与分层约束
 
 - `packages/core/`：纯 TS、**零运行时依赖**，状态机/映射/场景。时钟由调用方注入，故可脱离 Electron 单测。
 - `apps/desktop/src/main/`：窗口、媒体协议 `pet-media://`、状态宿主 `state-host.ts`（唯一写入点）、热更新 `update.ts`。
 - 状态权属在主进程；渲染层只画收到的指令，不持有"当前状态"。
+- 主动链路的进程内入口是 `initiative-service.ts`：只由调试通道 `debug:initiative` 显式触发，默认不自动跑；表现必须走 `StateHost.presentInitiative` → `PresenceCoordinator`，不要另开气泡通道。
+- 内置系统事实在 `system-facts.ts`（时间/空闲/刚回来）：只读、带 `expiresAt`，不采集窗口内容或截图；事实的 `revision` 变化会让晚到方案失效。
+- 一次性授权在 `authorization-store.ts`：只存不透明的窗口目标标识；`consume()` 是唯一消耗入口，成功返回前必须已落盘；撤销/目标失效只改状态，不要绕过存储直接改内存。
+- 窗口观察在 `window-observer.ts`：只接受授权里的 target，先校验目标再消耗，再调用 provider；失败不重试、不退回整屏，provider 返回别的目标要丢弃。
+- Electron 捕获适配在 `desktop-window-capture.ts`：只请求 `window`，永不请求 `screen`；空画面/权限错误直接失败，不换目标。真实捕获需在 macOS/Windows 真机确认屏幕录制权限与窗口标识。
+- 窗口授权界面在设置 → 模型页：只做“选窗口 / 授予一次 / 撤销 / 状态显示”，渲染层不直接调用 `desktopCapturer`；授予前必须校验目标仍可见。
+- 窗口目录在 `window-sources.ts`：只提供 `{id,name}` 与有效性判断；消耗授权前的有效性检查必须强制刷新，不能吃缓存。列表失败与窗口失效要区分，前者不能作废授权。
+- 主动方案来源在 `proposal-source.ts`：模型/假实现只返回 `ModelProposal`，只能选已登记动作；`InitiativeService.propose()` 只裁决、不执行、不消耗授权。
+- `ModelService` 通过 `model-proposal-source.ts` 适配成方案来源；调试入口是 `debug:initiative:propose`（只裁决、不表现），模型未配置时返回 `unavailable`，不自动换供应商。
 - Agent 接入在 `src/main/agents/`：`AgentHost`（会话仲裁/心跳）→ `StateHost.apply`。适配器只做"该 Agent → 统一 AgentEvent"，新增 Agent 只加 `adapters/<x>.ts` 并在 `agents/index.ts` 注册，别改渲染层或 AgentHost。DeepSeek Harness 适配器只读观察 `~/.dsh/storages/session_projcache/sessions/*.json`，不顺带写 Harness 文件。
 - 接入插件归每个 Agent 自己维护：适配器持有统一 `AgentConnectionPlugin`（descriptor + inspect + execute），自己负责连接方式、状态与动作；`plugin-view.ts` 只翻译成 `AgentPluginView`，`plugin-actions.ts` 只按 pluginId 通用分发。在 `createAgentHost({ plugins })` 按 Agent id 替换插件实现，不改编排层、IPC 或渲染层；不要再做跨 Agent 的统一提示词上报。
 - 位置感知在 `src/main/perception/`（纯派生在 `packages/core/src/perception.ts`）；感知只读、不改状态机，会话事实由 `AgentHost.onSessions` 投影（单一真相），别在别处另建一套 Agent 状态。
@@ -82,5 +91,6 @@
 
 ## 环境
 
-- Node ≥ 20（CI 用 22），Electron 固定 `34.5.8`。
+- Node ≥ 20（CI 用 22），Electron 固定 `45.7.0`（`devDependency` 与 `build.electronVersion` 两处都要改）。
+- Electron 42+ 不再在 `npm install` 时下载二进制，根 `postinstall` 为开发/冒烟补一次；打包时 electron-builder 会按目标架构自行下载，**不要**用单份 `electronDist` 跨架构复用（x64 产物会装进 arm64 二进制）。
 - `.npmrc` 被 gitignore（本机镜像源选择），仓库只提交 `npmrc.example`；锁文件指向官方 registry。

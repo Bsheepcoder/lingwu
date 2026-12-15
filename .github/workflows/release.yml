@@ -132,9 +132,9 @@ jobs:
 
           | 平台 | 文件 |
           |---|---|
-          | Windows 64 位 | `Lingwu-*-win-x64.exe` |
-          | macOS Apple Silicon | `Lingwu-*-mac-arm64.dmg` |
-          | macOS Intel | `Lingwu-*-mac-x64.dmg` |
+          | Windows 64 位 | `Lumi-*-win-x64.exe` |
+          | macOS Apple Silicon | `Lumi-*-mac-arm64.dmg` |
+          | macOS Intel | `Lumi-*-mac-x64.dmg` |
 
           ## 关于 macOS 签名
 
@@ -145,7 +145,7 @@ jobs:
 
           ```bash
           # 1) 移除隔离属性（推荐，一次就好）
-          xattr -dr com.apple.quarantine /Applications/Lingwu.app
+          xattr -dr com.apple.quarantine /Applications/Lumi.app
 
           # 2) 右键点图标 → 打开 → 再点"打开"
           ```

@@ -24,6 +24,10 @@ import type {
   GitHubSyncTestInput,
   GitHubSyncStatus,
   ImportResult,
+  InitiativeFakeResult,
+  InitiativeProposalResult,
+  WindowSourceView,
+  AuthorizationView,
   ModelCapabilityKey,
   ModelConfigInput,
   ModelImageInput,
@@ -42,6 +46,17 @@ const bridge: DebugBridge = {
   flood: (count: number) => {
     void ipcRenderer.invoke("debug:flood", count);
   },
+  fakeInitiative: (text?: string) =>
+    ipcRenderer.invoke("debug:initiative", text) as Promise<InitiativeFakeResult>,
+  proposeInitiative: () =>
+    ipcRenderer.invoke("debug:initiative:propose") as Promise<InitiativeProposalResult>,
+  listWindows: () => ipcRenderer.invoke("debug:windows") as Promise<WindowSourceView[]>,
+  listAuthorizations: () =>
+    ipcRenderer.invoke("authorization:list") as Promise<AuthorizationView[]>,
+  grantWindowAuthorization: (target: string) =>
+    ipcRenderer.invoke("authorization:grant", target) as Promise<AuthorizationView>,
+  revokeAuthorization: (id: string) =>
+    ipcRenderer.invoke("authorization:revoke", id) as Promise<AuthorizationView | undefined>,
   getStatus: () => ipcRenderer.invoke("debug:status") as Promise<DebugStatus>,
   onStatus: (cb) => {
     ipcRenderer.on("debug:status", (_e, s: DebugStatus) => cb(s));

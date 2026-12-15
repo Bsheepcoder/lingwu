@@ -21,7 +21,7 @@ const electron = require("electron");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
-const RELEASE_NOTES = "## v0.3.6 更新内容\n\n### 软件更新\n\n- 点击更新先查看更新内容\n- 确认后才开始下载\n\n使用 `Lingwu` 完成安装。";
+const RELEASE_NOTES = "## v0.3.6 更新内容\n\n### 软件更新\n\n- 点击更新先查看更新内容\n- 确认后才开始下载\n\n使用 `Lumi` 完成安装。";
 
 const initialStatus = {
   view: "panel",

@@ -346,7 +346,7 @@ function initialStatus(
       previous: undefined,
       appliedAt: undefined,
       error: undefined,
-      inboxDir: "~/Library/Application Support/Lingwu/updates",
+      inboxDir: "~/Library/Application Support/Lumi/updates",
       stage: undefined,
       stageStartedAt: undefined,
       stuck: false,
@@ -525,6 +525,16 @@ export function createPreviewBridge(): PreviewBridge {
     emit();
   };
 
+  let previewAuthorizations: {
+    id: string;
+    status: "available" | "consumed" | "revoked" | "expired";
+    actionId: string;
+    target: string;
+    targetName?: string;
+    issuedAt: number;
+    expiresAt: number;
+  }[] = [];
+
   const bridge: DebugBridge = {
     setState,
     async loadCharacterDetail(id: string): Promise<CharacterView | undefined> {
@@ -554,6 +564,37 @@ export function createPreviewBridge(): PreviewBridge {
       for (let i = 0; i < Math.max(1, Math.min(20, count)); i += 1) {
         setState(states[i % states.length]!);
       }
+    },
+    async fakeInitiative() {
+      return { ok: false, reason: "preview" };
+    },
+    async proposeInitiative() {
+      return { ok: false, code: "preview", message: "预览模式不调用模型" };
+    },
+    async listWindows() {
+      return [{ id: "window:preview", name: "预览窗口" }];
+    },
+    async listAuthorizations() {
+      return [...previewAuthorizations];
+    },
+    async grantWindowAuthorization(target: string) {
+      const item = {
+        id: `auth-preview-${previewAuthorizations.length + 1}`,
+        status: "available" as const,
+        actionId: "window.observe",
+        target,
+        targetName: "预览窗口",
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 10 * 60_000,
+      };
+      previewAuthorizations = [item, ...previewAuthorizations];
+      return item;
+    },
+    async revokeAuthorization(id: string) {
+      const found = previewAuthorizations.find((item) => item.id === id);
+      if (!found) return undefined;
+      found.status = "revoked";
+      return { ...found };
     },
     async getStatus(): Promise<DebugStatus> {
       return snapshot();

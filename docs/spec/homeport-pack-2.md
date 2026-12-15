@@ -50,6 +50,7 @@ v2 只是在旧结构上增加了**身份与版本**，动作/场景结构与 `p
 | `description` | 否 | 一句话介绍 |
 | `author` / `license` / `homepage` | 否 | 展示与合规用 |
 | `minApp` | 否 | 低于此版本的应用不装（远程更新时校验） |
+| `persona` | 否 | 默认性格预设，16 型之一（如 `ENFP` / `ISTJ`）。只在创建角色实例时作为初值；包升级不覆盖已有性格 |
 | `update.url` | 否 | 远程更新清单地址（HTTPS） |
 | `states` | 是 | 场景 → 动作列表，见下 |
 | `portrait` | 否 | 面板头像；也认根目录的 `portrait.png` / `master.png` |

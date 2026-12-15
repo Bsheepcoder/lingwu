@@ -385,3 +385,24 @@ test("坏的内置角色不拖垮启动", async () => {
     assert.equal(await loadBuiltinCharacter(dir), undefined);
   });
 });
+
+test("角色包可以声明默认性格预设；非法值只告警不拒绝导入", async () => {
+  await withTmp(async (dir) => {
+    const zip = makeZip({
+      "character.json": makeManifest({ persona: "ISTJ" }),
+      "actions/idle.webm": fakeVideo,
+      "actions/work.webm": fakeVideo,
+    });
+    const c = await importPack(zip, dir);
+    assert.equal(c.meta.defaultPersona, "ISTJ");
+
+    const bad = makeZip({
+      "character.json": makeManifest({ persona: "NOT-A-TYPE" }),
+      "actions/idle.webm": fakeVideo,
+      "actions/work.webm": fakeVideo,
+    });
+    const c2 = await importPack(bad, path.join(dir, "bad"));
+    assert.equal(c2.meta.defaultPersona, undefined);
+    assert.ok(c2.warnings.some((warning) => warning.includes("persona")));
+  });
+});

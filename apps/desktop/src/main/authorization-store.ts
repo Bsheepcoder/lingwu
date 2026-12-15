@@ -1,0 +1,319 @@
+/**
+ * 一次性观察授权：`userData/authorizations.json`。
+ *
+ * 这一层只管理“用户允许看一次”的凭据，不做截图、不判断窗口是否还活着
+ * （窗口能力接进来后再通过 `invalidateTarget` 作废）。
+ *
+ * 三条纪律：
+ *  - **消耗必须是原子的**：并发两次 `consume` 只能成功一次，且成功返回前
+ *    已经落盘，重启后不会复活；
+ *  - **状态只由这里改**：available → consumed / revoked / expired，revision 每次递增；
+ *  - **只存目标标识**：target 是不透明字符串（窗口 id/handle），不存标题、截图或网页内容。
+ */
+
+import { randomUUID } from "node:crypto";
+import { constants, existsSync } from "node:fs";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
+import path from "node:path";
+
+import {
+  consumeAuthorization,
+  revokeAuthorization,
+  type AuthorizationProblem,
+  type OneTimeAuthorization,
+} from "@desktop-pet/core";
+
+import { writeFileAtomic } from "./atomic-file";
+
+const FORMAT = "lingwu-authorizations";
+const VERSION = 1;
+const DEFAULT_TTL_MS = 10 * 60_000;
+const MAX_TTL_MS = 24 * 60 * 60_000;
+
+export interface AuthorizationStoreIssue {
+  event: "authorization-read-failed" | "authorization-corrupt" | "authorization-write-failed";
+  error: Error;
+  file: string;
+  backupPath?: string;
+}
+
+export interface IssueAuthorizationInput {
+  characterId: string;
+  actionId: string;
+  target: string;
+  ttlMs?: number;
+}
+
+export interface ConsumeAuthorizationInput {
+  id: string;
+  characterId: string;
+  actionId: string;
+  /** 方案里记录的 revision；不匹配说明授权已经被换过。 */
+  revision?: number;
+}
+
+export type ConsumeAuthorizationResult =
+  | { ok: true; authorization: OneTimeAuthorization }
+  | { ok: false; reason: AuthorizationProblem };
+
+interface StoreDoc {
+  format: typeof FORMAT;
+  version: typeof VERSION;
+  authorizations: OneTimeAuthorization[];
+}
+
+export class AuthorizationStore {
+  private items = new Map<string, OneTimeAuthorization>();
+  private loaded = false;
+  private blockedError: Error | undefined;
+  private writeChain: Promise<void> = Promise.resolve();
+  private readonly now: () => number;
+
+  constructor(
+    private readonly file: string,
+    private readonly onIssue?: (issue: AuthorizationStoreIssue) => void,
+    options: { now?: () => number } = {},
+  ) {
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  async load(): Promise<void> {
+    let text: string;
+    try {
+      text = await readFile(this.file, "utf8");
+    } catch (error) {
+      if (isErrno(error, "ENOENT")) {
+        this.items.clear();
+        this.loaded = true;
+        return;
+      }
+      this.blockedError = error instanceof Error ? error : new Error(String(error));
+      this.report("authorization-read-failed", this.blockedError);
+      this.loaded = true;
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      const doc = parseDoc(parsed);
+      if (!doc) throw new Error("授权文件格式或版本不受支持");
+      this.items = new Map(doc.authorizations.map((item) => [item.id, item]));
+      this.blockedError = undefined;
+    } catch (error) {
+      await this.recoverCorrupt(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.loaded = true;
+  }
+
+  /** 返回时会按当前时间把过期的 available 归一成 expired，不改磁盘。 */
+  get(id: string): OneTimeAuthorization | undefined {
+    const item = this.items.get(id);
+    return item ? this.refresh(item) : undefined;
+  }
+
+  list(characterId?: string): OneTimeAuthorization[] {
+    const all = [...this.items.values()].map((item) => this.refresh(item));
+    return (characterId ? all.filter((item) => item.characterId === characterId) : all).sort(
+      (a, b) => b.issuedAt - a.issuedAt || a.id.localeCompare(b.id),
+    );
+  }
+
+  /** 签发一次观察机会；target 由窗口能力提供，这里不解释内容。 */
+  async issue(input: IssueAuthorizationInput): Promise<OneTimeAuthorization> {
+    const characterId = input.characterId.trim();
+    const actionId = input.actionId.trim();
+    const target = input.target.trim();
+    if (!characterId) throw new Error("授权必须绑定角色实例");
+    if (!actionId) throw new Error("授权必须绑定动作");
+    if (!target) throw new Error("授权必须绑定目标窗口");
+
+    return this.mutate(async () => {
+      const now = this.now();
+      const ttl = Math.max(1, Math.min(MAX_TTL_MS, input.ttlMs ?? DEFAULT_TTL_MS));
+      const authorization: OneTimeAuthorization = {
+        id: `auth-${randomUUID()}`,
+        revision: 1,
+        characterId,
+        actionId,
+        target,
+        issuedAt: now,
+        expiresAt: now + ttl,
+        status: "available",
+      };
+      this.items.set(authorization.id, authorization);
+      return { result: { ...authorization }, changed: true };
+    });
+  }
+
+  /** 撤销；已消耗的授权保持 consumed，不倒退。 */
+  async revoke(id: string): Promise<OneTimeAuthorization | undefined> {
+    return this.mutate(async () => {
+      const current = this.items.get(id);
+      if (!current) return { result: undefined, changed: false };
+      const refreshed = this.refresh(current);
+      if (refreshed.status !== "available") {
+        return { result: { ...refreshed }, changed: false };
+      }
+      const revoked = revokeAuthorization(refreshed);
+      this.items.set(id, revoked);
+      return { result: { ...revoked }, changed: true };
+    });
+  }
+
+  /**
+   * 目标窗口失效：把该角色在该目标上的可用授权全部作废。
+   * 不处理其他角色或别的窗口，避免一次换窗把所有授权清空。
+   */
+  async invalidateTarget(characterId: string, target: string): Promise<number> {
+    return this.mutate(async () => {
+      let changed = 0;
+      for (const [id, item] of this.items) {
+        if (
+          item.characterId === characterId &&
+          item.target === target &&
+          this.refresh(item).status === "available"
+        ) {
+          this.items.set(id, { ...this.refresh(item), status: "expired", revision: item.revision + 1 });
+          changed += 1;
+        }
+      }
+      return { result: changed, changed: changed > 0 };
+    });
+  }
+
+  /**
+   * 原子消耗：校验身份/revision/有效期/状态，成功时先更新内存与磁盘，再返回。
+   * 观察动作必须在拿到成功结果之后才开始。
+   */
+  async consume(input: ConsumeAuthorizationInput): Promise<ConsumeAuthorizationResult> {
+    return this.mutate<ConsumeAuthorizationResult>(async () => {
+      const current = this.items.get(input.id);
+      const refreshed = current ? this.refresh(current) : undefined;
+      const consumed = consumeAuthorization(
+        refreshed,
+        {
+          id: input.id,
+          characterId: input.characterId,
+          actionId: input.actionId,
+          ...(input.revision !== undefined ? { revision: input.revision } : {}),
+        },
+        this.now(),
+      );
+      if (!consumed.ok) {
+        return { result: consumed, changed: false };
+      }
+      this.items.set(input.id, consumed.authorization);
+      return { result: consumed, changed: true };
+    });
+  }
+
+  private refresh(item: OneTimeAuthorization): OneTimeAuthorization {
+    if (item.status === "available" && this.now() >= item.expiresAt) {
+      return { ...item, status: "expired" };
+    }
+    return { ...item };
+  }
+
+  private async mutate<T>(fn: () => Promise<{ result: T; changed: boolean }>): Promise<T> {
+    const run = this.writeChain.catch(() => undefined).then(async () => {
+      if (!this.loaded) await this.load();
+      if (this.blockedError) throw this.blockedError;
+      const before = new Map(this.items);
+      const outcome = await fn();
+      if (!outcome.changed) return outcome.result;
+      try {
+        await this.persist();
+        return outcome.result;
+      } catch (error) {
+        this.items = before;
+        this.report("authorization-write-failed", error instanceof Error ? error : new Error(String(error)));
+        throw error;
+      }
+    });
+    this.writeChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async persist(): Promise<void> {
+    const doc: StoreDoc = {
+      format: FORMAT,
+      version: VERSION,
+      authorizations: [...this.items.values()].map((item) => ({ ...item })),
+    };
+    await writeFileAtomic(this.file, `${JSON.stringify(doc, null, 2)}\n`);
+  }
+
+  private async recoverCorrupt(error: Error): Promise<void> {
+    this.items.clear();
+    const backupPath = `${this.file}.corrupt.${Date.now()}-${randomUUID().slice(0, 8)}`;
+    try {
+      await mkdir(path.dirname(this.file), { recursive: true });
+      if (!existsSync(this.file)) throw new Error("授权文件不存在");
+      await copyFile(this.file, backupPath, constants.COPYFILE_EXCL);
+      this.report("authorization-corrupt", error, backupPath);
+      await this.persist();
+    } catch (backupError) {
+      this.blockedError = backupError instanceof Error ? backupError : new Error(String(backupError));
+      this.report("authorization-corrupt", error);
+      this.report("authorization-read-failed", this.blockedError);
+    }
+  }
+
+  private report(event: AuthorizationStoreIssue["event"], error: Error, backupPath?: string): void {
+    this.onIssue?.({
+      event,
+      error,
+      file: this.file,
+      ...(backupPath ? { backupPath } : {}),
+    });
+  }
+}
+
+function parseDoc(value: unknown): StoreDoc | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  if (raw.format !== FORMAT || raw.version !== VERSION) return undefined;
+  if (!Array.isArray(raw.authorizations)) return undefined;
+  const authorizations: OneTimeAuthorization[] = [];
+  for (const item of raw.authorizations) {
+    const parsed = parseAuthorization(item);
+    if (parsed) authorizations.push(parsed);
+  }
+  return { format: FORMAT, version: VERSION, authorizations };
+}
+
+function parseAuthorization(value: unknown): OneTimeAuthorization | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || !raw.id.trim()) return undefined;
+  if (typeof raw.characterId !== "string" || !raw.characterId.trim()) return undefined;
+  if (typeof raw.actionId !== "string" || !raw.actionId.trim()) return undefined;
+  if (typeof raw.target !== "string" || !raw.target.trim()) return undefined;
+  if (typeof raw.revision !== "number" || !Number.isFinite(raw.revision)) return undefined;
+  if (typeof raw.issuedAt !== "number" || !Number.isFinite(raw.issuedAt)) return undefined;
+  if (typeof raw.expiresAt !== "number" || !Number.isFinite(raw.expiresAt)) return undefined;
+  const status =
+    raw.status === "consumed" || raw.status === "revoked" || raw.status === "expired"
+      ? raw.status
+      : "available";
+  return {
+    id: raw.id.trim(),
+    revision: Math.max(1, Math.floor(raw.revision)),
+    characterId: raw.characterId.trim(),
+    actionId: raw.actionId.trim(),
+    target: raw.target.trim(),
+    issuedAt: raw.issuedAt,
+    expiresAt: raw.expiresAt,
+    status,
+    ...(typeof raw.consumedAt === "number" && Number.isFinite(raw.consumedAt)
+      ? { consumedAt: raw.consumedAt }
+      : {}),
+  };
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return Boolean(error && typeof error === "object" && (error as NodeJS.ErrnoException).code === code);
+}

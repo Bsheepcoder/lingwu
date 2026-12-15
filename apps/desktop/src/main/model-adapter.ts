@@ -185,7 +185,7 @@ function probeMatches(raw: string, kind: "structured" | "vision"): boolean {
 
 function probePrompt(kind: "structured" | "vision"): string {
   return [
-    "This is a capability probe for Lingwu.",
+    "This is a capability probe for Lumi.",
     'Return exactly one JSON object with keys schema, ok, kind and values "lingwu.model-probe/1", true, and',
     `"${kind}". Do not add Markdown, commentary, or extra keys.`,
   ].join(" ");

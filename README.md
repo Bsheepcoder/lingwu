@@ -1,6 +1,6 @@
-# 灵坞 · Lingwu
+# 灵坞 Lumi
 
-**桌宠的母港。** 把角色放在桌面上。
+**A little world of digital life.** 把角色放在桌面上。
 定位与人群见 [产品定位分析](docs/产品定位分析.md)。**当前只做一阶段，发未签名内测包；打包脚本已就绪，不做签名/公证。**
 
 - Windows + macOS 同一份代码；面板/桌宠/拖拽/比例恢复已在两端做真窗口验证（Windows 侧 2026-12-11 复测）
@@ -31,7 +31,7 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 558 项：core 68 + 桌面 490（角色包/性格/裁决/模型/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入）
+npm test             # 626 项：core 68 + 桌面 558（角色包/性格/裁决/模型/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入）
 npm run typecheck
 npm run verify:app-update:ui  # 真 Electron 回归：标题栏更新防双击、失败重试、返回状态合并
 npm run verify:mock          # 离线 mock 自动化：面板、桌宠与应用更新交互
@@ -48,7 +48,7 @@ npm run verify:mock          # 离线 mock 自动化：面板、桌宠与应用�
 | 状态树 | 角色的 8 个运行状态 → 场景映射，标出当前状态、命中/回落与实际拥有的状态 |
 | Agent | 按 Agent 分组展示接入插件（DSH / Codex 观察者、open-vetta 主动上报）；主动上报插件可复制专属安装提示词交给 Agent；点进详情看会话、版本与连接状态 |
 | 场景动作 | 当前角色的四个必备场景，每个挂 0..N 段动作；只读 |
-| 设置 | 左侧分类 Tab：外观（明暗模式、6 套配色皮肤、6 种背景纹理）/ 模型 / 同步 / 更新 / 关于 |
+| 设置 | 左侧分类 Tab：外观（明暗模式、6 套配色皮肤、6 种背景纹理）/ 模型（服务、能力检查与窗口授权）/ 同步 / 更新 / 关于 |
 
 **左侧角色在所有视图里都不变**——它在外壳上，不在任何一个视图里。窗口尺寸也固定，所以切页时它不会跳。顶部主导航在管理视图间直接切换；状态树保留「角色库 / 状态树」面包屑，设置保留分类侧栏，Agent 详情保留列表返回。标题栏的「收起预览」可以把它暂时收走，给角色库/设置让出整宽；状态写进设置，重启后保持。
 
@@ -109,7 +109,7 @@ npm run audit:ui -- --banner  # 额外把更新横幅撑出来，量它带来的
 
 ```bash
 npm run verify:mock
-# 面板 14 组 + 桌宠 10 组 + 应用更新确认/下载/安装回执
+# 面板 16 组 + 桌宠 10 组 + 应用更新确认/下载/安装回执
 ```
 
 覆盖面板与桌宠的主交互、角色库与独立更新通道、状态树、多设备同步、Agent 插件与会话解析、open-vetta 连接，以及异常/空态回执；CI 在 Windows 与 macOS 两端运行。
@@ -126,7 +126,7 @@ macos-latest 上分别打包并发布。**在 Apple Silicon 上交叉打 Windows
 自带的 wine 4.0.1 只有 x86 版本，`bad CPU type`。详细流程与检查清单见 [RELEASING.md](RELEASING.md)。
 
 macOS 产物当前**未签名**：首次打开会被 Gatekeeper 拦下，需要
-`xattr -dr com.apple.quarantine /Applications/Lingwu.app` 放行。
+`xattr -dr com.apple.quarantine /Applications/Lumi.app` 放行。
 
 ---
 
@@ -234,6 +234,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 
 ## 文档
 
+- [品牌规范](docs/品牌规范.md) —— 正式名称、定位语、品牌意象与兼容标识（**改名前先读**）
 - [产品定位分析](docs/产品定位分析.md) —— 人群、两阶段定位、平台策略、取舍与风险（**定方向先读这份**）
 - [MVP方案](docs/MVP方案.md) —— 范围、阶段、验收、工作量
 - [运行时更新方案](docs/design/运行时更新方案.md) —— 本地热更新的边界、磁盘格式、回滚与验收
@@ -263,6 +264,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 位置感知 | 过 | 12 项单测：贴边阈值/角落/负坐标副屏/可见比例/跨屏/节流/diff/降级；真机待双屏复测 |
 | Agent 接入 | 过 | DSH / Codex 只读观察、open-vetta 复制提示词由 Agent 侧安装上报；统一插件动作分发、详情会话与桥接审批均有单测 |
 | 皮肤与主题切换不挪布局 | 过 | 明暗、配色皮肤与背景纹理只换 CSS 变量和背景层，两屏叠图无位移 |
+| 窗口观察授权界面 | 过 | mock 16 组：窗口列表、授予一次、撤销与状态显示；真实屏幕录制权限待双端真机确认 |
 | 设置文件的容错 | 过 | 6 项单测：缺文件 / 坏 JSON / 非法值 / 落盘读回 / 三档单调 |
 | 热更新：发现 / 应用 / 版本比较 / 路径穿越 / zip 炸弹 / 角色随包 / 阶段与补查 / 产物自检 | 过 | 29 项单测（`test/update.test.mjs` + `test/update-artifact.test.mjs`） |
 | 角色包 v2：id/version、同 id 原子更新、回退、重名/大小写折叠、非媒体跳过、导出 | 过 | 9 项单测（`test/character-store-v2.test.mjs`） |
@@ -278,7 +280,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | macOS 桌宠窗口 | 部分 | 有 `.verify/running.png` 实拍；`focusable`/`acceptFirstMouse` 等细节仍需逐项复测 |
 | Windows 全部图形行为 | 过 | 2026-12-11 真机复测：透明（四角 A=0、中心 A=255）、8 态换画面、拖拽 + 位置落盘、单击不挪走、右键原生菜单、比例 0/50/100 → 窗口 264/424/584 且重启位置可复现 |
 | 应用图标（任务栏/开始菜单/托盘） | 过 | `npm run icon` 自检：16–1024 四角 A=0、ICO 7 条、ICNS 11 条；打包后看 exe 与任务栏 |
-| 更名灵坞（Lingwu）与系统托盘 | 过 | 0.1.2：托盘左键开面板、右键菜单、设置页开关；产物名 `Lingwu-*` |
+| 定名灵坞 Lumi 与系统托盘 | 过 | 0.1.2：托盘左键开面板、右键菜单、设置页开关；0.4.x 起英文名 `Lumi`、产物名 `Lumi-*` |
 
 ---
 

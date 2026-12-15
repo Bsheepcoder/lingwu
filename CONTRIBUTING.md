@@ -20,14 +20,15 @@ npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 |---|---|
 | `npm run dev` | 构建并启动（改渲染层会自动重建） |
 | `npm run typecheck` | 三份 tsconfig：core / 主进程 / 渲染层 |
-| `npm test` | 348 项单测（core 48 + 桌面 300） |
+| `npm test` | 626 项单测（core 68 + 桌面 558） |
 | `npm run smoke` | 真窗口 + 逐态截图，需要角色包参数 |
 | `npm run smoke:update` | 热更新端到端：好包热更 + 坏包回滚 |
-| `npm run verify:mock` | 离线 mock 自动化：面板 14 组 + 桌宠 10 组 + 应用更新交互回归 |
+| `npm run verify:mock` | 离线 mock 自动化：面板 16 组 + 桌宠 10 组 + 应用更新交互回归 |
 | `npm run verify:mock:ui` | 只跑面板与桌宠的离线 mock UI 回归 |
 | `npm run audit:ui` | 面板六视图的尺寸/溢出/对比度/点击目标 + 样式债扫描；加 `-- --strict` 时样式债不为零就失败 |
 | `npm run update:pack -- --version x.y.z` | 打一个本地热更新包（出包后自检：解压回读 + sha256） |
 | `npm run pack:validate -- <zip>` | 校验角色包（v2 规范/必备场景/媒体文件/哈希） |
+| `npm run probe:model` | 用真实 OpenAI-compatible 服务验收文本/结构化能力与一次主动方案；读 `LUMI_MODEL_BASE_URL` / `LUMI_MODEL_NAME` / `LUMI_MODEL_KEY`，不写用户目录 |
 | `npm run dist:win` / `dist:mac` | 出安装包（详见 [RELEASING.md](RELEASING.md)） |
 
 ## 提交前必须全绿
@@ -38,7 +39,7 @@ npm run typecheck && npm test
 
 改了 `panel.css`、`index.html` 或任何视图结构，**加跑** `npm run audit:ui -- --strict`，并把 `report.json` 里新增的问题说明清楚（是修好了，还是本来就在）。这个脚本会量出肉眼看不出的东西——上一轮它抓到过"按钮被长路径挤成两行"和"横幅按钮高 42px"。
 
-改了窗口、拖拽、穿透、焦点，说明**在哪个平台验过**。当前状态是 macOS 已实测、Windows 未实测（见 README 的平台矩阵），不要在 PR 里写"两端都没问题"。
+改了窗口、拖拽、穿透、焦点，说明**在哪个平台验过**。当前状态：macOS 图形行为已实测；Windows 在 2026-12-11 做过一轮真机复测（见 README 的平台矩阵），新改动仍要写明本次在哪个平台验过，不要在 PR 里写“两端都没问题”。
 
 ## 提交信息与 DCO
 
@@ -75,7 +76,7 @@ Signed-off-by: 你的名字 <你的邮箱>
 跟随现有代码，不要引入新范式：
 
 - 注释写**为什么**，不写**做了什么**。`// 这里必须 await，否则窗口会先画出旧的一帧` 有价值；`// 调用 load()` 没有价值。
-- 平台差异只允许出现在 `src/main/pet-window.ts`。其他模块出现 `process.platform` 说明分层破了。
+- 窗口、透明、穿透、拖动、焦点相关的平台差异集中在 `src/main/pet-window.ts`。托盘、应用菜单、退出行为这类天然分平台的代码可以留在各自模块，但**新增** `process.platform` 分支要在提交说明里写清为什么不能收敛。
 - **动作组是数据，不是类型**。新增素材不改代码，改 `states.json` / `character.json`。
 - 状态权属在主进程。渲染层只画收到的指令，不持有"当前状态"。
 - 不轻易加依赖。`packages/core` 的约束是零运行时依赖。

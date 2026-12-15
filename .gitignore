@@ -34,8 +34,10 @@ apps/desktop/.ui-audit/
 apps/desktop/.verify-update/
 
 # 临时/新建的设计工作区：只保留已入库的 pet-panel.vetd / pet-architecture.vetd，
-# 其余 .vetd 目录（含节点依赖与快照）不进仓库
-homeport-icon.vetd/
+# 其余 .vetd 目录（含节点依赖与快照）不进仓库。
+/*.vetd/
+!/pet-panel.vetd/
+!/pet-architecture.vetd/
 
 # 根部零散素材大图（来路未定，按需再单独提交）
 /物料大图.png

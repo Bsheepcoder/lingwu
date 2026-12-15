@@ -23,10 +23,12 @@ import { zip } from "fflate";
 import {
   DEFAULT_GROUP_MAPPING,
   REQUIRED_SCENES,
+  isPersonaType,
   isRequiredSceneKey,
   isUnifiedState,
   sceneGroupOf,
   stateOfSceneGroup,
+  type PersonaType,
   type UnifiedState,
 } from "@desktop-pet/core";
 
@@ -165,6 +167,8 @@ interface Manifest {
   update_url?: string;
   license?: string;
   channel?: string;
+  /** 可选默认性格预设（16 型之一）。 */
+  persona?: string;
 }
 
 interface StatePackAction {
@@ -188,6 +192,8 @@ interface StatePack {
   update_url?: string;
   license?: string;
   channel?: string;
+  /** 可选默认性格预设（16 型之一）。 */
+  persona?: string;
 }
 
 export class PackError extends Error {
@@ -247,6 +253,7 @@ interface RawMeta {
   channel?: string;
   updateUrl?: string;
   license?: string;
+  defaultPersona?: PersonaType;
 }
 
 interface RawPack {
@@ -376,13 +383,18 @@ function readMeta(json: Record<string, unknown>, warnings: string[]): RawMeta {
     typeof update === "string" ? update : typeof json.update_url === "string" ? json.update_url : undefined;
   const updateUrl = rawUrl?.trim().slice(0, 2048) || undefined;
   const license = typeof json.license === "string" ? json.license.trim().slice(0, 80) : undefined;
+  const personaRaw = typeof json.persona === "string" ? json.persona.trim() : undefined;
+  const defaultPersona = personaRaw && isPersonaType(personaRaw) ? personaRaw : undefined;
+  if (personaRaw && !defaultPersona) {
+    warnings.push("包里的 persona 不是合法的 16 型预设，已忽略");
+  }
 
   if (json.id !== undefined && !packId) warnings.push("包里的 id 非法，已按一次性角色处理");
   // 旧格式的 version 是格式版本号（数字），不是包版本；只对字符串版本告警
   if (typeof json.version === "string" && json.version.trim() && !version) {
     warnings.push("包里的 version 非法，已忽略");
   }
-  return { packId, version, channel, updateUrl, license };
+  return { packId, version, channel, updateUrl, license, defaultPersona };
 }
 
 /** 必须在"补空场景"之前调用，否则永远看不出缺了哪个。 */
@@ -642,6 +654,7 @@ function metaOf(raw: RawPack, id: string, source: PackSource): PackMeta {
     source,
     updateUrl: raw.meta.updateUrl,
     license: raw.meta.license,
+    ...(raw.meta.defaultPersona ? { defaultPersona: raw.meta.defaultPersona } : {}),
     legacy: !raw.meta.packId,
   };
 }
@@ -758,6 +771,7 @@ async function materialize(
     actions,
     groups: [...new Set(actions.map((a) => a.group))].sort(),
     scenes,
+    ...(raw.meta.defaultPersona ? { defaultPersona: raw.meta.defaultPersona } : {}),
   };
 
   const dir = mode.kind === "copy" ? mode.dest : mode.dir;

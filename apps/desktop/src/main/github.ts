@@ -12,7 +12,7 @@ import type { FetchLike, FetchResponse } from "./remote-update";
 import { DEFAULT_ZIP_LIMITS } from "./zip-safe";
 
 const API = "https://api.github.com";
-const UA = "Lingwu-Sync";
+const UA = "Lumi-Sync";
 /**
  * 下载上限与角色包解压上限对齐：下载后要在内存里解压，超过解压上限的包
  * 本来也装不进去，没必要先把它整个读进内存。

@@ -49,7 +49,7 @@ class NodeHttpExecutor extends HttpExecutor {
 }
 
 async function startFeed(version, bytes, corruptChecksum = false) {
-  const fileName = `Lingwu-${version}-win-x64.exe`;
+  const fileName = `Lumi-${version}-win-x64.exe`;
   const sha512 = createHash("sha512").update(bytes).digest("base64");
   const advertisedSha512 = corruptChecksum ? Buffer.alloc(64).toString("base64") : sha512;
   const requested = [];
@@ -116,7 +116,7 @@ async function makeHarness({ version = "0.3.4", corruptChecksum = false, seedSta
 
     const app = {
       version: "0.3.3",
-      name: "LingwuUpdateTest",
+      name: "LumiUpdateTest",
       isPackaged: true,
       appUpdateConfigPath: configPath,
       userDataPath: work,

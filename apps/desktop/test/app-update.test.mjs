@@ -633,7 +633,7 @@ test("canInstall=false：直接下载安装包，进度停在 99%，ready 后可
       assert.equal(version, "0.2.0");
       onProgress(50);
       onProgress(100);
-      return "/tmp/Lingwu-0.2.0-mac-arm64.dmg";
+      return "/tmp/Lumi-0.2.0-mac-arm64.dmg";
     },
     openDownloaded: async (file) => {
       opened = file;
@@ -646,8 +646,8 @@ test("canInstall=false：直接下载安装包，进度停在 99%，ready 后可
   const status = await svc.download();
   assert.equal(status.phase, "ready");
   assert.equal(status.progress, 100);
-  assert.equal(status.downloadedPath, "/tmp/Lingwu-0.2.0-mac-arm64.dmg");
-  assert.equal(downloaded, "/tmp/Lingwu-0.2.0-mac-arm64.dmg");
+  assert.equal(status.downloadedPath, "/tmp/Lumi-0.2.0-mac-arm64.dmg");
+  assert.equal(downloaded, "/tmp/Lumi-0.2.0-mac-arm64.dmg");
   assert.deepEqual(
     progressSeen.filter((s) => s.phase === "downloading").map((s) => s.progress),
     [0, 50, 99],
@@ -659,6 +659,6 @@ test("canInstall=false：直接下载安装包，进度停在 99%，ready 后可
 
   const ok = await svc.install();
   assert.equal(ok, true);
-  assert.equal(opened, "/tmp/Lingwu-0.2.0-mac-arm64.dmg");
+  assert.equal(opened, "/tmp/Lumi-0.2.0-mac-arm64.dmg");
   assert.equal(updater.installArgs, null);
 });

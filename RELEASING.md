@@ -24,9 +24,9 @@ git push github main --follow-tags
 推送 tag 会触发 [release.yml](.github/workflows/release.yml)：
 
 ```
-windows-latest  → npm run dist:win  → Lingwu-0.2.0-win-x64.exe
-macos-latest    → npm run dist:mac  → Lingwu-0.2.0-mac-arm64.dmg / -mac-x64.dmg
-                                    → Lingwu-0.2.0-mac-arm64.zip / -mac-x64.zip
+windows-latest  → npm run dist:win  → Lumi-0.2.0-win-x64.exe
+macos-latest    → npm run dist:mac  → Lumi-0.2.0-mac-arm64.dmg / -mac-x64.dmg
+                                    → Lumi-0.2.0-mac-arm64.zip / -mac-x64.zip
   ↓ 两个 job 各自上传 artifact
 publish job     → 合并产物 → 创建 Release → 附上下载表与 mac 放行说明
 ```
@@ -60,7 +60,7 @@ electron-builder 改写 `.exe` 的版本信息需要 wine，而它自带的 wine
 | 影响 | 说明 |
 |---|---|
 | 首次打开被拦 | Gatekeeper 提示"无法验证开发者"或"已损坏" |
-| 放行方式 | `xattr -dr com.apple.quarantine /Applications/Lingwu.app`，或右键 → 打开 |
+| 放行方式 | `xattr -dr com.apple.quarantine /Applications/Lumi.app`，或右键 → 打开 |
 | electron-updater 自动安装不可用 | 这是硬限制，不是配置问题 |
 
 拿到 Apple Developer ID 之后要改三处：
@@ -76,15 +76,27 @@ electron-builder 改写 `.exe` 的版本信息需要 wine，而它自带的 wine
 现在没有签名，用户装的时候会看到 SmartScreen "未知发布者"，需要点"仍要运行"。
 每次更新都会再提示一次。要消除就得买 OV/EV 代码签名证书。
 
+## Electron 二进制与架构
+
+Electron 42+ 不在 `npm install` 时下载二进制。打包时 electron-builder 会按目标架构分别下载；**不要**把 `node_modules/electron/dist` 配成 `electronDist` 跨架构复用，否则 x64 产物会装进 arm64 二进制。
+
+国内网络可以在本地打包时临时指定镜像：
+
+```bash
+ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm run dist:mac -- --publish never
+```
+
+CI（GitHub Actions）直连官方源即可。
+
 ## 产物命名
 
 由 `build.artifactName` 决定：
 
 ```
-Lingwu-${version}-${os}-${arch}.${ext}
-  → Lingwu-0.2.0-win-x64.exe
-  → Lingwu-0.2.0-mac-arm64.dmg
-  → Lingwu-0.2.0-mac-x64.zip
+Lumi-${version}-${os}-${arch}.${ext}
+  → Lumi-0.2.0-win-x64.exe
+  → Lumi-0.2.0-mac-arm64.dmg
+  → Lumi-0.2.0-mac-x64.zip
 ```
 
 `latest.yml` / `latest-mac.yml` 是 `electron-updater` 的更新源；Windows 当前禁用差分下载，
@@ -105,8 +117,8 @@ Lingwu-${version}-${os}-${arch}.${ext}
 `build.directories.output` 是 `release`，相对 **app 目录**解析，所以真实路径是：
 
 ```
-apps/desktop/release/Lingwu-0.1.0-win-x64.exe
-apps/desktop/release/Lingwu-0.1.0-mac-arm64.dmg
+apps/desktop/release/Lumi-0.1.0-win-x64.exe
+apps/desktop/release/Lumi-0.1.0-mac-arm64.dmg
 ```
 
 CI 的 upload-artifact 路径必须写成 `apps/desktop/release/*`，写成仓库根的 `release/*` 会

@@ -1,0 +1,105 @@
+/**
+ * Electron `desktopCapturer` 的适配层。
+ *
+ * 只做两件事：把窗口列表交给 `WindowCatalog`，把指定 target 的窗口缩略图
+ * 变成一次内存中的观察结果。没有整屏回退、没有窗口枚举后再换目标、没有重试。
+ *
+ * `desktopCapturer` 由调用方注入，本文件不 import electron，因此列表归一化、
+ * 目标选择与空画面错误都能用假实现单测。
+ */
+
+import type { WindowSource, WindowSourceLister } from "./window-sources";
+import { WindowCatalog } from "./window-sources";
+import type {
+  WindowObservation,
+  WindowObservationProvider,
+} from "./window-observer";
+
+export interface CapturedThumbnail {
+  toPNG(): Uint8Array;
+  isEmpty?(): boolean;
+}
+
+export interface CapturedSource {
+  id: string;
+  name: string;
+  thumbnail: CapturedThumbnail;
+}
+
+export interface DesktopCapturerLike {
+  getSources(options: {
+    types: ("window" | "screen")[];
+    thumbnailSize: { width: number; height: number };
+    fetchWindowIcons?: boolean;
+  }): Promise<readonly CapturedSource[]>;
+}
+
+const LIST_THUMBNAIL = { width: 0, height: 0 };
+const OBSERVE_THUMBNAIL = { width: 1280, height: 800 };
+const OBSERVATION_TTL_MS = 60_000;
+
+export interface DesktopWindowOptions {
+  now?: () => number;
+  /** 列表缓存；有效性判断会强制刷新，不吃这个缓存。 */
+  cacheTtlMs?: number;
+}
+
+/** 只请求 `window`，永远不请求 `screen`。 */
+function listSources(capturer: DesktopCapturerLike): WindowSourceLister {
+  return {
+    async list() {
+      const sources = await capturer.getSources({
+        types: ["window"],
+        thumbnailSize: LIST_THUMBNAIL,
+        fetchWindowIcons: false,
+      });
+      return sources.map((source) => ({ id: source.id, name: source.name }));
+    },
+  };
+}
+
+export function createDesktopWindowCatalog(
+  capturer: DesktopCapturerLike,
+  options: DesktopWindowOptions = {},
+): WindowCatalog {
+  return new WindowCatalog({
+    lister: listSources(capturer),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.cacheTtlMs !== undefined ? { ttlMs: options.cacheTtlMs } : {}),
+  });
+}
+
+export function createDesktopWindowProvider(
+  capturer: DesktopCapturerLike,
+  options: DesktopWindowOptions = {},
+): WindowObservationProvider {
+  const now = options.now ?? (() => Date.now());
+  return {
+    async observe(target: string): Promise<WindowObservation> {
+      const sources = await capturer.getSources({
+        types: ["window"],
+        thumbnailSize: OBSERVE_THUMBNAIL,
+        fetchWindowIcons: false,
+      });
+      const source = sources.find((item) => item.id === target);
+      if (!source) {
+        throw new Error("目标窗口已关闭或不在可观察列表");
+      }
+      if (source.thumbnail.isEmpty?.()) {
+        throw new Error("窗口画面为空，请确认已授予屏幕录制权限");
+      }
+      const png = source.thumbnail.toPNG();
+      if (!png || png.length === 0) {
+        throw new Error("窗口画面为空，请确认已授予屏幕录制权限");
+      }
+      const at = now();
+      return {
+        target,
+        summary: "已捕获窗口画面",
+        observedAt: at,
+        expiresAt: at + OBSERVATION_TTL_MS,
+        image: png,
+      };
+    },
+  };
+}

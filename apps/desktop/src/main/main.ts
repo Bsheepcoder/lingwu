@@ -9,6 +9,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  desktopCapturer,
   dialog,
   ipcMain,
   Menu,
@@ -27,6 +28,7 @@ import {
   PERSONA_PRESETS,
   UNIFIED_STATES,
   isPersonaType,
+  type OneTimeAuthorization,
   parsePersonaTraitsPatch,
   personaType,
   type UnifiedState,
@@ -71,6 +73,12 @@ import {
   registerMediaScheme,
 } from "./media-protocol";
 import { StateHost } from "./state-host";
+import { InitiativeService } from "./initiative-service";
+import { SystemFacts } from "./system-facts";
+import { modelProposalSource } from "./model-proposal-source";
+import { createDesktopWindowCatalog, createDesktopWindowProvider } from "./desktop-window-capture";
+import { AuthorizationStore } from "./authorization-store";
+import { AuthorizedWindowObserver } from "./window-observer";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { ModelService } from "./model-service";
@@ -102,6 +110,7 @@ import {
 } from "./remote-update";
 import type {
   ApplyResult,
+  AuthorizationView,
   CharacterSummary,
   DebugStatus,
   DiagnosticsExportResult,
@@ -115,6 +124,7 @@ import type {
 } from "../shared/ipc";
 import { parseRepoAddress } from "../shared/repo-address";
 import type { PerceptionSnapshot, PlacementCommand } from "../shared/perception";
+import { migrateLegacyUserData } from "./user-data-migration";
 
 /**
  * 测试/冒烟用的数据目录覆盖。必须在任何 `app.getPath("userData")` 之前设置——
@@ -125,6 +135,27 @@ if (process.env.PET_USER_DATA) {
   mkdirSync(dir, { recursive: true });
   app.setPath("userData", dir);
 }
+
+/**
+ * productName 改过两次：Homeport → Lingwu → Lumi，userData 目录跟着换名字。
+ * 迁移模块按「Lingwu → Homeport」取第一个存在的旧目录，只搬可见数据。
+ * 必须在任何"读设置/角色"之前完成——`boot()` 里第一步就是 new SettingsStore。
+ * 测试/冒烟用的 PET_USER_DATA 是临时目录，不参与迁移。
+ */
+const userDataMigration = process.env.PET_USER_DATA || !app.isPackaged
+  ? undefined
+  : (() => {
+      try {
+        return migrateLegacyUserData({
+          appDataDir: app.getPath("appData"),
+          currentDir: app.getPath("userData"),
+          currentName: app.getName(),
+        });
+      } catch (error) {
+        console.warn("[user-data] 迁移旧数据目录失败", error);
+        return undefined;
+      }
+    })();
 
 // 编译目标是 CommonJS，`__dirname` 直接可用
 const here = __dirname;
@@ -177,6 +208,25 @@ function boot(): void {
 
   const userData = app.getPath("userData");
   const diagnostics = new DiagnosticsLog({ directory: path.join(userData, "diagnostics") });
+  const windowCatalog = createDesktopWindowCatalog(desktopCapturer);
+  const authorizations = new AuthorizationStore(
+    path.join(userData, "authorizations.json"),
+    (issue) => {
+      diagnostics.record(issue.event === "authorization-corrupt" ? "warn" : "error", issue.event, {
+        error: issue.error,
+        data: {
+          file: issue.file,
+          ...(issue.backupPath ? { backupPath: issue.backupPath } : {}),
+        },
+      });
+    },
+  );
+  const windowObserver = new AuthorizedWindowObserver({
+    authorizations,
+    provider: createDesktopWindowProvider(desktopCapturer),
+    targetResolver: { isValid: (target) => windowCatalog.isValid(target) },
+  });
+  void windowObserver;
   setCharacterStoreDiagnosticsReporter((level, event, data, error) => {
     diagnostics.record(level, event, { data, error });
   });
@@ -185,6 +235,18 @@ function boot(): void {
     packaged: app.isPackaged,
     platform: process.platform,
   });
+  if (
+    userDataMigration &&
+    (userDataMigration.status === "migrated" || userDataMigration.status === "partial")
+  ) {
+    diagnostics.record(userDataMigration.status === "partial" ? "warn" : "info", "user-data-migration", {
+      data: {
+        status: userDataMigration.status,
+        copied: userDataMigration.copied,
+        errors: userDataMigration.errors,
+      },
+    });
+  }
 
   let fatalNoticeShown = false;
   const showFatal = (title: string, error: unknown): void => {
@@ -294,7 +356,9 @@ function boot(): void {
   const applyAutostart = (on: boolean): void => {
     settings.setAutostart(on);
     if (app.isPackaged) {
-      app.setLoginItemSettings({ openAtLogin: on, openAsHidden: true });
+      // Electron 45 移除了 macOS 的 `openAsHidden`：macOS 13+ 由系统接管登录项，
+      // 传了也不再生效，因此只留开关本身。
+      app.setLoginItemSettings({ openAtLogin: on });
     }
   };
 
@@ -365,10 +429,15 @@ function boot(): void {
 
   host.setAutoEnv({ visible: settings.all().showPet });
   const ensureCurrentRole = async (): Promise<void> => {
-    const packageId = host.getView()?.id;
+    const view = host.getView();
+    const packageId = view?.id;
     if (!packageId) return;
     try {
-      await characterProfiles.ensure(packageId);
+      // 包可以带一个默认性格预设；只在创建实例时使用，包升级不会覆盖已有性格。
+      await characterProfiles.ensure(
+        packageId,
+        view?.defaultPersona ? { preset: view.defaultPersona } : {},
+      );
     } catch (error) {
       diagnostics.warn(
         "character-profile-ensure-failed",
@@ -377,6 +446,38 @@ function boot(): void {
       );
     }
   };
+  const currentRoleId = async (): Promise<string> => {
+    await ensureCurrentRole();
+    const view = host.getView();
+    const role = view ? characterProfiles.get(view.id) : undefined;
+    if (!role) throw new Error("没有当前角色实例");
+    return role.id;
+  };
+  const windowNames = async (): Promise<Map<string, string>> => {
+    try {
+      const sources = await windowCatalog.list();
+      return new Map(sources.map((source) => [source.id, source.name]));
+    } catch {
+      return new Map();
+    }
+  };
+  const authorizationView = (
+    authorization: OneTimeAuthorization,
+    names: Map<string, string>,
+  ): AuthorizationView => {
+    const name = names.get(authorization.target);
+    return {
+      id: authorization.id,
+      status: authorization.status,
+      actionId: authorization.actionId,
+      target: authorization.target,
+      ...(name ? { targetName: name } : {}),
+      issuedAt: authorization.issuedAt,
+      expiresAt: authorization.expiresAt,
+      ...(authorization.consumedAt !== undefined ? { consumedAt: authorization.consumedAt } : {}),
+    };
+  };
+
   const personaStudioStatus = (): PersonaStudioStatus => {
     const personas = characterProfiles.listPersonas().map((persona) => ({
       id: persona.id,
@@ -406,10 +507,24 @@ function boot(): void {
       })),
     };
   };
+  /**
+   * 主动链路：只提供显式调试入口，默认不自动触发。
+   * 身份取当前包对应的默认角色实例；性格取它自己的档案。
+   */
+  const systemFacts = new SystemFacts({
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+  });
+
   powerMonitor.on("lock-screen", () => host.setAutoEnv({ locked: true }));
   powerMonitor.on("suspend", () => host.setAutoEnv({ locked: true }));
-  powerMonitor.on("unlock-screen", () => host.setAutoEnv({ locked: false }));
-  powerMonitor.on("resume", () => host.setAutoEnv({ locked: false }));
+  powerMonitor.on("unlock-screen", () => {
+    host.setAutoEnv({ locked: false });
+    systemFacts.markReturned();
+  });
+  powerMonitor.on("resume", () => {
+    host.setAutoEnv({ locked: false });
+    systemFacts.markReturned();
+  });
 
   // macOS：Finder 双击角色包在这里进（可能早于 app.ready）；
   // Windows：第二次启动会把文件路径放在 second-instance 的 argv 里。
@@ -511,6 +626,25 @@ function boot(): void {
     configFile: path.join(userData, "model-config.json"),
     credentialFile: path.join(userData, "model-credential.bin"),
     fetchImpl: modelFetch,
+  });
+
+  const initiatives = new InitiativeService({
+    presence: { presentInitiative: (input) => host.presentInitiative(input) },
+    getFacts: () => systemFacts.refs(),
+    getModelFacts: () => systemFacts.snapshot(),
+    proposalSource: modelProposalSource(model),
+    getActor: () => {
+      const view = host.getView();
+      if (!view) return undefined;
+      const role = characterProfiles.get(view.id);
+      if (!role?.personaId) return undefined;
+      const persona = characterProfiles.getPersona(role.personaId);
+      if (!persona) return undefined;
+      return { characterId: role.id, personaId: persona.id, persona: persona.profile };
+    },
+    onFakeAction: (actionId) => {
+      diagnostics.info("initiative-fake-action", { actionId });
+    },
   });
 
   /** 安装成功后，如果换的正是当前角色，直接把内存里的资源换掉，避免画面停在旧包。 */
@@ -935,6 +1069,7 @@ function boot(): void {
 
     await settings.load();
     await characterProfiles.load();
+    await authorizations.load();
     await agentPluginLifecycle.init();
     await updates.init();
     await updates.check();
@@ -1202,6 +1337,50 @@ function boot(): void {
     const n = typeof count === "number" ? Math.max(1, Math.min(200, count)) : 30;
     host.flood(n, UNIFIED_STATES as readonly UnifiedState[]);
     return status();
+  });
+
+  ipcMain.handle("debug:initiative", async (_e, text: unknown) => {
+    await ensureCurrentRole();
+    return initiatives.fakeSay(typeof text === "string" ? text : undefined);
+  });
+
+  ipcMain.handle("debug:initiative:propose", async () => {
+    await ensureCurrentRole();
+    return initiatives.fakePropose();
+  });
+
+  ipcMain.handle("debug:windows", () => windowCatalog.list());
+
+  ipcMain.handle("authorization:list", async (): Promise<AuthorizationView[]> => {
+    const roleId = await currentRoleId();
+    const names = await windowNames();
+    return authorizations.list(roleId).map((item) => authorizationView(item, names));
+  });
+
+  ipcMain.handle("authorization:grant", async (_e, raw: unknown): Promise<AuthorizationView> => {
+    const target = typeof raw === "string" ? raw.trim() : "";
+    if (!target) throw new Error("请选择要授权的窗口");
+    const roleId = await currentRoleId();
+    // 授权前必须确认窗口还在；列表失败会抛错，不能把“无法确认”当成可用。
+    const valid = await windowCatalog.isValid(target);
+    if (!valid) throw new Error("目标窗口不可见，请刷新窗口列表");
+    const authorization = await authorizations.issue({
+      characterId: roleId,
+      actionId: "window.observe",
+      target,
+    });
+    return authorizationView(authorization, await windowNames());
+  });
+
+  ipcMain.handle("authorization:revoke", async (_e, raw: unknown): Promise<AuthorizationView | undefined> => {
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!id) return undefined;
+    const roleId = await currentRoleId();
+    const current = authorizations.get(id);
+    if (!current || current.characterId !== roleId) throw new Error("授权不属于当前角色");
+    const revoked = await authorizations.revoke(id);
+    if (!revoked) return undefined;
+    return authorizationView(revoked, await windowNames());
   });
 
   ipcMain.handle("debug:status", () => status());

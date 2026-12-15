@@ -132,7 +132,7 @@ async function fetchRelease(opts: DirectDownloadOptions): Promise<{ assets: Rele
   return withRetries(opts, async () => {
     const headers = {
       Accept: "application/vnd.github+json",
-      "User-Agent": opts.userAgent ?? "Lingwu-Updater",
+      "User-Agent": opts.userAgent ?? "Lumi-Updater",
     };
     // 已知目标版本时必须读取同一 tag；回退 latest 可能静默下载另一个版本。
     const url = opts.version
@@ -201,7 +201,7 @@ export async function downloadDirectUpdate(opts: DirectDownloadOptions): Promise
     let res: Response;
     try {
       res = await opts.fetchImpl(asset.browser_download_url, {
-        headers: { "User-Agent": opts.userAgent ?? "Lingwu-Updater" },
+        headers: { "User-Agent": opts.userAgent ?? "Lumi-Updater" },
         signal: AbortSignal.timeout(opts.downloadTimeoutMs ?? 10 * 60_000),
       });
     } catch (error) {

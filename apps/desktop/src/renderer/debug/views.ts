@@ -12,6 +12,7 @@ import type {
   AgentPluginView,
   AgentSessionSummary,
   AppearancePatch,
+  AuthorizationView,
   CharacterView,
   CharacterSummary,
   CharacterUpdateBehavior,
@@ -29,6 +30,7 @@ import type {
   SkinPref,
   ThemePref,
   UnifiedState,
+  WindowSourceView,
 } from "../../shared/ipc";
 import {
   STATE_LABEL,
@@ -2713,6 +2715,224 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     modelBody,
   );
 
+  // ── 窗口观察授权 ───────────────────────────────────────
+  let windowItems: WindowSourceView[] = [];
+  let authorizationItems: AuthorizationView[] = [];
+  let selectedWindow: string | undefined;
+  let authorizationBusy = false;
+
+  const windowSelect = h("select", {
+    id: "s-window-target",
+    class: "binding-select",
+    ariaLabel: "可观察窗口",
+  });
+  const windowRefresh = button({
+    id: "s-window-refresh",
+    label: "刷新窗口",
+    variant: "field",
+    onClick: () => void refreshWindows(),
+  });
+  const windowGrant = button({
+    id: "s-window-grant",
+    label: "授予一次",
+    variant: "primary",
+    disabled: true,
+    onClick: () => void grantSelectedWindow(),
+  });
+  const windowPicker = h("div", { class: "window-picker" }, windowSelect, windowRefresh, windowGrant);
+  const authorizationFeedback = h("p", {
+    id: "s-authorization-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const authorizationList = h("div", { class: "authorization-list", id: "s-authorization-list" });
+  const authorizationRefresh = button({
+    id: "s-authorization-refresh",
+    label: "刷新授权记录",
+    variant: "link",
+    onClick: () => void refreshAuthorizations(),
+  });
+  const authorizationCard = card(
+    "settings-group",
+    h("div", { class: "authorization-head" }, sectionLabel("窗口观察")),
+    h("p", {
+      class: "model-help",
+      text: "授权只对所选窗口生效一次：灵坞不会截取整屏，授权用掉、撤销或窗口关闭后都不能再用。",
+    }),
+    windowPicker,
+    authorizationFeedback,
+    divider(),
+    h(
+      "div",
+      { class: "authorization-head" },
+      sectionLabel("授权记录"),
+      authorizationRefresh,
+    ),
+    authorizationList,
+  );
+
+  const setAuthorizationBusy = (busy: boolean): void => {
+    authorizationBusy = busy;
+    windowRefresh.disabled = busy;
+    windowGrant.disabled = busy || !selectedWindow;
+    authorizationRefresh.disabled = busy;
+  };
+  const showAuthorizationFeedback = (text: string, tone?: "ok" | "error"): void => {
+    authorizationFeedback.textContent = text;
+    authorizationFeedback.classList.toggle("ok", tone === "ok");
+    authorizationFeedback.classList.toggle("error", tone === "error");
+    authorizationFeedback.hidden = !text;
+  };
+  const authError = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
+
+  const renderWindowOptions = (): void => {
+    windowSelect.replaceChildren();
+    if (windowItems.length === 0) {
+      const empty = h("option", { text: "还没有可观察窗口" });
+      empty.value = "";
+      empty.disabled = true;
+      windowSelect.append(empty);
+      windowSelect.disabled = true;
+      selectedWindow = undefined;
+      windowGrant.disabled = true;
+      return;
+    }
+    windowSelect.disabled = false;
+    if (!selectedWindow || !windowItems.some((item) => item.id === selectedWindow)) {
+      selectedWindow = windowItems[0]!.id;
+    }
+    for (const item of windowItems) {
+      const option = h("option", { text: item.name });
+      option.value = item.id;
+      if (item.id === selectedWindow) option.selected = true;
+      windowSelect.append(option);
+    }
+    windowGrant.disabled = authorizationBusy;
+  };
+
+  const statusText: Record<AuthorizationView["status"], string> = {
+    available: "已配置",
+    consumed: "已使用",
+    revoked: "已撤销",
+    expired: "已失效",
+  };
+  const statusTone: Record<AuthorizationView["status"], "accent" | "muted" | "warning"> = {
+    available: "accent",
+    consumed: "muted",
+    revoked: "warning",
+    expired: "muted",
+  };
+
+  const renderAuthorizations = (): void => {
+    authorizationList.replaceChildren();
+    if (authorizationItems.length === 0) {
+      authorizationList.append(
+        h("p", { class: "model-help", text: "还没有授权记录。选中窗口后点「授予一次」。" }),
+      );
+      return;
+    }
+    for (const item of authorizationItems) {
+      const copy = h("div", { class: "authorization-copy" });
+      copy.append(
+        h("p", {
+          class: "setting-title",
+          text: item.targetName ?? "目标窗口（当前不可见）",
+        }),
+      );
+      copy.append(
+        h("p", {
+          class: "setting-sub",
+          text:
+            item.status === "available"
+              ? "只可观察一次；窗口关闭后自动失效"
+              : item.status === "consumed"
+                ? "这次机会已经用掉"
+                : item.status === "revoked"
+                  ? "已由你撤销"
+                  : "窗口关闭或授权已过期",
+        }),
+      );
+      const row = h("div", { class: "authorization-row", dataset: { status: item.status } });
+      row.append(
+        copy,
+        h("div", { class: "authorization-actions" }, badge(statusText[item.status], statusTone[item.status])),
+      );
+      if (item.status === "available") {
+        const revoke = button({
+          label: "撤销",
+          variant: "link",
+          onClick: () => void revokeAuthorization(item),
+        });
+        row.lastElementChild!.append(revoke);
+      }
+      authorizationList.append(row);
+    }
+  };
+
+  async function refreshWindows(): Promise<void> {
+    setAuthorizationBusy(true);
+    showAuthorizationFeedback("");
+    try {
+      windowItems = await ctx.bridge.listWindows();
+      renderWindowOptions();
+      await refreshAuthorizations();
+      if (windowItems.length === 0) {
+        showAuthorizationFeedback("没有读到可观察窗口；请确认系统屏幕录制权限。", "error");
+      }
+    } catch (error) {
+      showAuthorizationFeedback(`无法读取窗口列表：${authError(error)}`, "error");
+    } finally {
+      setAuthorizationBusy(false);
+    }
+  }
+
+  async function refreshAuthorizations(): Promise<void> {
+    try {
+      authorizationItems = await ctx.bridge.listAuthorizations();
+      renderAuthorizations();
+    } catch (error) {
+      showAuthorizationFeedback(`无法读取授权记录：${authError(error)}`, "error");
+    }
+  }
+
+  async function grantSelectedWindow(): Promise<void> {
+    if (!selectedWindow) return;
+    setAuthorizationBusy(true);
+    showAuthorizationFeedback("");
+    try {
+      const granted = await ctx.bridge.grantWindowAuthorization(selectedWindow);
+      showAuthorizationFeedback(`已为「${granted.targetName ?? granted.target}」授予一次观察机会。`, "ok");
+      await refreshAuthorizations();
+    } catch (error) {
+      showAuthorizationFeedback(`授予失败：${authError(error)}`, "error");
+    } finally {
+      setAuthorizationBusy(false);
+      renderWindowOptions();
+    }
+  }
+
+  async function revokeAuthorization(item: AuthorizationView): Promise<void> {
+    setAuthorizationBusy(true);
+    try {
+      await ctx.bridge.revokeAuthorization(item.id);
+      showAuthorizationFeedback("已撤销这次观察授权。", "ok");
+      await refreshAuthorizations();
+    } catch (error) {
+      showAuthorizationFeedback(`撤销失败：${authError(error)}`, "error");
+    } finally {
+      setAuthorizationBusy(false);
+    }
+  }
+
+  windowSelect.addEventListener("change", () => {
+    selectedWindow = windowSelect.value || undefined;
+    windowGrant.disabled = authorizationBusy || !selectedWindow;
+  });
+  renderWindowOptions();
+  renderAuthorizations();
+
   // ── 多端同步（GitHub）──────────────────────────────────
   let syncConfig: GitHubSyncConfig = {
     enabled: false,
@@ -3012,7 +3232,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const footer = h(
     "footer",
     { class: "settings-footer" },
-    h("span", { class: "setting-sub", text: "灵坞 · 桌面宠物" }),
+    h("span", { class: "setting-sub", text: "灵坞 Lumi" }),
     quit,
   );
   const diagnosticsRow = linkRow({
@@ -3088,8 +3308,16 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     sub: "脱敏日志与环境信息，不含令牌和本机用户名",
     control: diagnosticsExportBtn,
   });
+  const aboutBrand = h(
+    "div",
+    { class: "about-brand" },
+    h("div", { class: "about-brand-name", text: "灵坞 Lumi" }),
+    h("div", { class: "about-brand-line", text: "A little world of digital life." }),
+  );
   const aboutCard = card(
     "settings-group",
+    aboutBrand,
+    divider(),
     settingRow({ title: "版本", sub: "更新后会显示实际生效的版本", control: version }),
     divider(),
     diagnosticsRow,
@@ -3141,7 +3369,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     }),
   };
   panels.appearance.append(appearance);
-  panels.model.append(modelCard);
+  panels.model.append(modelCard, authorizationCard);
   panels.sync.append(syncCard);
   panels.update.append(appAutoCard, updateCard);
   panels.about.append(aboutCard, footer);
@@ -3152,6 +3380,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
   const activate = (tab: SettingsTab, focus = false): void => {
     activeTab = tab;
+    if (tab === "model") void refreshAuthorizations();
     for (const spec of tabSpecs) {
       const buttonEl = tabButtons.get(spec.key);
       const on = spec.key === tab;

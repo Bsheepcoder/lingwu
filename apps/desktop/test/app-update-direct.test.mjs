@@ -12,19 +12,19 @@ const sha256 = (value) => `sha256:${createHash("sha256").update(value).digest("h
 
 const ASSETS = [
   {
-    name: "Lingwu-0.2.8-win-x64.exe",
+    name: "Lumi-0.2.8-win-x64.exe",
     browser_download_url: "https://example.com/win.exe",
     size: bytes.byteLength,
     digest: sha256(bytes),
   },
   {
-    name: "Lingwu-0.2.8-mac-arm64.dmg",
+    name: "Lumi-0.2.8-mac-arm64.dmg",
     browser_download_url: "https://example.com/arm64.dmg",
     size: bytes.byteLength,
     digest: sha256(bytes),
   },
   {
-    name: "Lingwu-0.2.8-mac-x64.dmg",
+    name: "Lumi-0.2.8-mac-x64.dmg",
     browser_download_url: "https://example.com/x64.dmg",
     size: bytes.byteLength,
     digest: sha256(bytes),
@@ -33,9 +33,9 @@ const ASSETS = [
 ];
 
 test("按平台与架构挑安装包，不跨架构兜底", () => {
-  assert.equal(pickReleaseAsset(ASSETS, "darwin", "arm64").name, "Lingwu-0.2.8-mac-arm64.dmg");
-  assert.equal(pickReleaseAsset(ASSETS, "darwin", "x64").name, "Lingwu-0.2.8-mac-x64.dmg");
-  assert.equal(pickReleaseAsset(ASSETS, "win32", "x64").name, "Lingwu-0.2.8-win-x64.exe");
+  assert.equal(pickReleaseAsset(ASSETS, "darwin", "arm64").name, "Lumi-0.2.8-mac-arm64.dmg");
+  assert.equal(pickReleaseAsset(ASSETS, "darwin", "x64").name, "Lumi-0.2.8-mac-x64.dmg");
+  assert.equal(pickReleaseAsset(ASSETS, "win32", "x64").name, "Lumi-0.2.8-win-x64.exe");
   assert.equal(pickReleaseAsset(ASSETS, "darwin", "ia32"), undefined);
   assert.equal(pickReleaseAsset(ASSETS, "win32", "arm64"), undefined);
   assert.equal(pickReleaseAsset(ASSETS, "linux", "x64"), undefined);
@@ -64,7 +64,7 @@ test("直接下载：写入目标目录、报告进度并返回路径", async ()
     fetchImpl,
     onProgress: (p) => progress.push(p),
   });
-  assert.equal(path.basename(file), "Lingwu-0.2.8-mac-arm64.dmg");
+  assert.equal(path.basename(file), "Lumi-0.2.8-mac-arm64.dmg");
   assert.deepEqual(new Uint8Array(await readFile(file)), bytes);
   assert.equal(progress.at(-1), 100);
   assert.ok(calls.some((u) => u.includes("/releases/tags/v0.2.8")));
@@ -108,7 +108,7 @@ test("摘要不匹配时拒绝下载并清理临时文件", async () => {
     downloadDirectUpdate({ repo: "x/y", version: "0.2.8", platform: "darwin", arch: "arm64", dir, fetchImpl }),
     /sha256 校验失败/,
   );
-  const file = path.join(dir, "Lingwu-0.2.8-mac-arm64.dmg");
+  const file = path.join(dir, "Lumi-0.2.8-mac-arm64.dmg");
   await assert.rejects(access(file));
   await assert.rejects(access(`${file}.download`));
 });
@@ -133,7 +133,7 @@ test("拒绝包含目录遍历的安装包文件名", async () => {
   const fetchImpl = async () =>
     new Response(
       JSON.stringify({
-        assets: [{ ...ASSETS[1], name: "../Lingwu-0.2.8-mac-arm64.dmg" }],
+        assets: [{ ...ASSETS[1], name: "../Lumi-0.2.8-mac-arm64.dmg" }],
       }),
       { status: 200 },
     );
@@ -231,7 +231,7 @@ test("直接下载遇到 503 与网络断流会重试，404 不重试", async ()
 test("本地落盘失败不当成网络错误重试", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "lingwu-update-"));
   try {
-    const dest = path.join(dir, "Lingwu-0.2.8-mac-arm64.dmg");
+    const dest = path.join(dir, "Lumi-0.2.8-mac-arm64.dmg");
     await mkdir(dest, { recursive: true });
     let downloads = 0;
     const fetchImpl = async (url) => {

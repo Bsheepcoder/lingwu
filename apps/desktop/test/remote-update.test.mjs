@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   CharacterUpdateService,
   compareSemver,
+  fetchBytes,
   fetchJson,
   parseRegistry,
   parseUpdateManifest,
@@ -144,6 +145,22 @@ test("check：发现新版本进入 available（notify 模式）", async () => {
     assert.equal(s.entries[0].phase, "available");
     assert.equal(s.entries[0].version, "1.1.0");
   });
+});
+
+test("重定向到非 HTTPS 会被拒绝，清单与包体一视同仁", async () => {
+  const downgraded = (body) => ({
+    ...response(new TextEncoder().encode(JSON.stringify(body ?? {}))),
+    url: "http://mirror.example.test/x",
+  });
+
+  await assert.rejects(
+    fetchJson("https://example.test/fish.json", async () => downgraded({ ok: true })),
+    (e) => e instanceof UpdateError && e.code === "BAD_URL",
+  );
+  await assert.rejects(
+    fetchBytes("https://example.test/fish.petpkg", async () => downgraded({})),
+    (e) => e instanceof UpdateError && e.code === "BAD_URL",
+  );
 });
 
 test("清单请求遇到 503 会退避重试，404 不重试", async () => {

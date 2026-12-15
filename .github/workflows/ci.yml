@@ -41,11 +41,11 @@ jobs:
       - name: 离线 mock 自动化回归
         run: npm run verify:mock
 
-  # 面板 UI 审计：只在 macOS 跑（需要真窗口），不阻塞合并
+  # 面板 UI 审计：只在 macOS 跑（需要真窗口），现在阻塞合并——
+  # CONTRIBUTING 要求改样式必须 --strict 通过，CI 不能只是“看看”。
   ui-audit:
     name: ui-audit (macOS)
     runs-on: macos-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
@@ -56,14 +56,14 @@ jobs:
 
       - run: npm ci
 
-      - name: 测量六个视图
-        run: npm run audit:ui
+      - name: 测量全部视图（样式债非零即失败）
+        run: npm run audit:ui -- --strict
 
       - name: 带更新横幅再测一轮
         run: |
           VERSION=$(node -p "const p=require('./apps/desktop/package.json').version.split('.').map(Number); p[p.length-1]++; p.join('.')")
           npm run update:pack -- --version "$VERSION" --notes "ci"
-          npm run audit:ui -- --banner
+          npm run audit:ui -- --strict --banner
 
       - uses: actions/upload-artifact@v4
         if: always()

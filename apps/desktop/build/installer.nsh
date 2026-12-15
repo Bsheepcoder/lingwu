@@ -93,12 +93,12 @@
   Function lingwuWriteInstallerDiag
     Push $R0
     Push $R1
-    StrCpy $R0 "$APPDATA\Lingwu\diagnostics"
-    CreateDirectory "$APPDATA\Lingwu"
+    StrCpy $R0 "$APPDATA\Lumi\diagnostics"
+    CreateDirectory "$APPDATA\Lumi"
     CreateDirectory "$R0"
     FileOpen $R1 "$R0\app-update-installer.log" a
     ${If} $R1 != ""
-      FileWrite $R1 "==== Lingwu installer diagnostic ====$\r$\n"
+      FileWrite $R1 "==== Lumi installer diagnostic ====$\r$\n"
       FileWrite $R1 "event=$lingwuDiagEvent$\r$\n"
       FileWrite $R1 "version=${VERSION}$\r$\n"
       FileWrite $R1 "installDir=$INSTDIR$\r$\n"
@@ -150,7 +150,7 @@
       StrCpy $lingwuDiagExitCode ""
       Call lingwuWriteInstallerDiag
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_TOPMOST \
-        "无法更新 Lingwu，因为旧版本文件正被其他程序占用。$\r$\n$\r$\n占用文件：$lingwuLockPath$\r$\nWindows 错误码：$lingwuLockError$\r$\n$\r$\n请关闭正在使用这些文件的程序（例如插件宿主、Agent、编辑器或文件扫描工具），然后点击“重试”。$\r$\n$\r$\n若取消，当前版本不会被破坏。$\r$\n诊断记录：$APPDATA\Lingwu\diagnostics\app-update-installer.log" \
+        "无法更新 Lumi，因为旧版本文件正被其他程序占用。$\r$\n$\r$\n占用文件：$lingwuLockPath$\r$\nWindows 错误码：$lingwuLockError$\r$\n$\r$\n请关闭正在使用这些文件的程序（例如插件宿主、Agent、编辑器或文件扫描工具），然后点击“重试”。$\r$\n$\r$\n若取消，当前版本不会被破坏。$\r$\n诊断记录：$APPDATA\Lumi\diagnostics\app-update-installer.log" \
         IDRETRY lingwu_scan_again_${UniqueID}
       SetErrorLevel 2
       Quit
@@ -176,7 +176,7 @@
         StrCpy $R3 "未定位到具体占用文件"
       ${EndIf}
       MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST \
-        "旧版本卸载失败（退出码：$R0）。$\r$\n$\r$\n$R3$\r$\n$\r$\n当前版本未被破坏。请关闭可能占用 Lingwu 安装目录的程序后重新运行安装器。$\r$\n诊断记录：$APPDATA\Lingwu\diagnostics\app-update-installer.log"
+        "旧版本卸载失败（退出码：$R0）。$\r$\n$\r$\n$R3$\r$\n$\r$\n当前版本未被破坏。请关闭可能占用 Lumi 安装目录的程序后重新运行安装器。$\r$\n诊断记录：$APPDATA\Lumi\diagnostics\app-update-installer.log"
       SetErrorLevel 2
       Quit
     ${EndIf}

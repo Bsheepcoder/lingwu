@@ -1,6 +1,6 @@
 {
   "name": "desktop-pet-hub",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "private": true,
   "description": "把 Agent 的运行状态渲染成桌面角色的表现层（Windows + macOS 双端）",
   "type": "module",
@@ -29,7 +29,9 @@
     "verify:mock:ui": "npm run verify:mock:ui -w @desktop-pet/desktop",
     "verify:mock": "npm run verify:mock -w @desktop-pet/desktop",
     "pack:validate": "npm run pack:validate -w @desktop-pet/desktop --",
-    "icon": "npm run icon -w @desktop-pet/desktop"
+    "icon": "npm run icon -w @desktop-pet/desktop",
+    "postinstall": "node scripts/install-electron.mjs",
+    "probe:model": "npm run probe:model -w @desktop-pet/desktop"
   },
   "devDependencies": {
     "typescript": "^5.6.3"

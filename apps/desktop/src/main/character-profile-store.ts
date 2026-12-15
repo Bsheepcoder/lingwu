@@ -1,9 +1,9 @@
 /**
  * 角色包与性格档案的关联存储：`userData/character-profiles.json`。
  *
- * 角色包负责身体、动作和可做的事；性格档案只保存四轴倾向。一个角色包
- * 同一时间最多关联一份性格，同一份性格可以复用到多个角色包。这样换外观
- * 不会丢性格，换性格也不会搬动角色包文件。
+ * 角色包负责身体、动作和可做的事；角色实例负责"这一只"——独立 id、包引用、
+ * 自己的性格与运行状态。同一个包可以创建多个实例，创建时复制预设，之后互不影响；
+ * 包升级只换外观和动作，不覆盖实例的性格。性格档案本身仍可被显式复用。
  *
  * 写入和读取沿用设置存储的纪律：串行落盘、原子替换、损坏先备份、
  * 读失败不静默覆盖。旧版把性格嵌在角色里，载入时迁移成稳定 id 的档案。
@@ -30,7 +30,7 @@ import { writeFileAtomic } from "./atomic-file";
 
 const FORMAT = "lingwu-character-state";
 const LEGACY_FORMAT = "lingwu-character-profiles";
-const VERSION = 2;
+const VERSION = 3;
 const LEGACY_VERSION = 1;
 const PERSONA_NAME_MAX = 40;
 
@@ -40,6 +40,13 @@ export interface CharacterIdentity {
   createdAt: number;
   /** 当前关联的性格；未关联时缺省。 */
   personaId?: string;
+}
+
+export interface CharacterCreateOptions {
+  /** 新实例使用的性格预设；缺省 ENFP（与旧版行为一致）。 */
+  preset?: PersonaType;
+  /** 性格档案显示名；缺省用预设名。 */
+  personaName?: string;
 }
 
 export interface CharacterPersonaRecord {
@@ -118,10 +125,13 @@ function numberOr(value: unknown, fallback: number): number {
 }
 
 /**
- * 读取 v2 文档。顶层结构不对就交给损坏备份流程；单条坏数据只跳过，
- * 不因为一个旧档案拖垮其余角色。
+ * 读取 v2/v3 文档。v2 每个包只允许一个实例；v3 解除这个限制。
+ * 顶层结构不对就交给损坏备份流程；单条坏数据只跳过，不因为一个旧档案拖垮其余角色。
  */
-function parseV2(raw: Record<string, unknown>): CharacterStateDoc | undefined {
+function parseCharacterDoc(
+  raw: Record<string, unknown>,
+  allowMultiplePackages: boolean,
+): CharacterStateDoc | undefined {
   if (!Array.isArray(raw.characters) || !Array.isArray(raw.personas)) return undefined;
 
   const personas: CharacterPersonaRecord[] = [];
@@ -146,19 +156,23 @@ function parseV2(raw: Record<string, unknown>): CharacterStateDoc | undefined {
   }
 
   const characters: CharacterIdentity[] = [];
+  const roleIds = new Set<string>();
   const packageIds = new Set<string>();
   for (const item of raw.characters) {
     if (!isRecord(item) || typeof item.id !== "string" || !item.id.trim()) continue;
     if (typeof item.packageId !== "string" || !item.packageId.trim()) continue;
     const packageId = item.packageId.trim();
-    if (packageIds.has(packageId)) continue;
+    const roleId = item.id.trim();
+    if (roleIds.has(roleId)) continue;
+    if (!allowMultiplePackages && packageIds.has(packageId)) continue;
     const personaId =
       typeof item.personaId === "string" && personaIds.has(item.personaId)
         ? item.personaId
         : undefined;
+    roleIds.add(roleId);
     packageIds.add(packageId);
     characters.push({
-      id: item.id.trim(),
+      id: roleId,
       packageId,
       createdAt: numberOr(item.createdAt, Date.now()),
       ...(personaId ? { personaId } : {}),
@@ -166,6 +180,14 @@ function parseV2(raw: Record<string, unknown>): CharacterStateDoc | undefined {
   }
 
   return { format: FORMAT, version: VERSION, characters, personas };
+}
+
+function parseV2(raw: Record<string, unknown>): CharacterStateDoc | undefined {
+  return parseCharacterDoc(raw, false);
+}
+
+function parseV3(raw: Record<string, unknown>): CharacterStateDoc | undefined {
+  return parseCharacterDoc(raw, true);
 }
 
 /** 旧版每个角色内嵌一份 persona；迁成独立档案，用稳定 id 避免重启重复生成。 */
@@ -205,6 +227,8 @@ function emptyDoc(): CharacterStateDoc {
 
 export class CharacterProfileStore {
   private characters = new Map<string, CharacterIdentity>();
+  /** 包 → 默认实例 id。保持旧 API（按包取角色）稳定。 */
+  private defaults = new Map<string, string>();
   private personas = new Map<string, CharacterPersonaRecord>();
   private writeChain: Promise<void> = Promise.resolve();
   private loaded = false;
@@ -246,9 +270,11 @@ export class CharacterProfileStore {
     const doc =
       raw.format === LEGACY_FORMAT && raw.version === LEGACY_VERSION
         ? migrateV1(raw)
-        : raw.format === FORMAT && raw.version === VERSION
-          ? parseV2(raw)
-          : undefined;
+        : raw.format === FORMAT && raw.version === 3
+          ? parseV3(raw)
+          : raw.format === FORMAT && raw.version === 2
+            ? parseV2(raw)
+            : undefined;
     if (!doc) {
       await this.recoverCorrupt(new Error("角色档案格式或版本不受支持"));
       this.loaded = true;
@@ -257,7 +283,7 @@ export class CharacterProfileStore {
 
     this.reset(doc);
     this.loaded = true;
-    if (raw.version === LEGACY_VERSION) {
+    if (raw.version !== VERSION) {
       try {
         await this.persist();
       } catch (error) {
@@ -266,13 +292,20 @@ export class CharacterProfileStore {
     }
   }
 
+  /** 旧 API：按角色包取默认实例。同一个包有多个实例时返回最早创建的那个。 */
   get(packageId: string): CharacterIdentity | undefined {
-    const character = this.characters.get(packageId);
-    return character ? cloneCharacter(character) : undefined;
+    const roleId = this.defaults.get(packageId);
+    if (!roleId) return undefined;
+    return this.getCharacterById(roleId);
   }
 
   getCharacter(packageId: string): CharacterIdentity | undefined {
     return this.get(packageId);
+  }
+
+  getCharacterById(roleId: string): CharacterIdentity | undefined {
+    const character = this.characters.get(roleId);
+    return character ? cloneCharacter(character) : undefined;
   }
 
   getPersona(personaId: string): CharacterPersonaRecord | undefined {
@@ -280,28 +313,56 @@ export class CharacterProfileStore {
     return persona ? clonePersona(persona) : undefined;
   }
 
-  listCharacters(): CharacterIdentity[] {
-    return [...this.characters.values()].map(cloneCharacter);
+  /** 不传 packageId 时返回全部实例；传了则只返回该包的实例。 */
+  listCharacters(packageId?: string): CharacterIdentity[] {
+    const all = [...this.characters.values()];
+    return (packageId ? all.filter((character) => character.packageId === packageId) : all).map(
+      cloneCharacter,
+    );
   }
 
   listPersonas(): CharacterPersonaRecord[] {
     return [...this.personas.values()].map(clonePersona);
   }
 
-  async ensure(packageId: string): Promise<CharacterIdentity> {
+  /** 取默认实例；没有就创建一个（用于旧数据迁移和首次使用）。 */
+  async ensure(
+    packageId: string,
+    options: CharacterCreateOptions = {},
+  ): Promise<CharacterIdentity> {
     return this.mutate(() => {
-      const existing = this.characters.get(packageId);
-      if (existing) return { result: cloneCharacter(existing), changed: false };
-      const now = Date.now();
-      const persona = this.addPersonaInternal("ENFP", undefined, now);
-      const character: CharacterIdentity = {
-        id: `role-${randomUUID()}`,
-        packageId,
-        createdAt: now,
-        personaId: persona.id,
-      };
-      this.characters.set(packageId, character);
-      return { result: cloneCharacter(character), changed: true };
+      const existing = this.get(packageId);
+      if (existing) return { result: existing, changed: false };
+      const created = this.createCharacterInternal(packageId, options, Date.now());
+      return { result: cloneCharacter(created), changed: true };
+    });
+  }
+
+  /**
+   * 从同一个角色包创建新实例。
+   * 性格按预设复制一份独立档案，之后修改这个实例不会影响其他实例。
+   */
+  async createCharacter(
+    packageId: string,
+    options: CharacterCreateOptions = {},
+  ): Promise<CharacterIdentity> {
+    return this.mutate(() => ({
+      result: cloneCharacter(this.createCharacterInternal(packageId, options, Date.now())),
+      changed: true,
+    }));
+  }
+
+  /** 删除一个实例；删除默认实例时，同包最早创建的剩余实例接替默认。 */
+  async deleteCharacter(roleId: string): Promise<void> {
+    return this.mutate(() => {
+      const character = this.characters.get(roleId);
+      if (!character) throw new Error("角色实例不存在");
+      this.characters.delete(roleId);
+      if (this.defaults.get(character.packageId) === roleId) {
+        this.defaults.delete(character.packageId);
+        this.pickDefault(character.packageId);
+      }
+      return { result: undefined, changed: true };
     });
   }
 
@@ -362,6 +423,7 @@ export class CharacterProfileStore {
     });
   }
 
+  /** 旧 API：把性格绑到该包的默认实例（没有实例时创建一个）。 */
   async bindPersona(
     packageId: string,
     personaId: string | null,
@@ -371,7 +433,7 @@ export class CharacterProfileStore {
         throw new Error("要关联的性格档案不存在");
       }
       const now = Date.now();
-      const existing = this.characters.get(packageId);
+      const existing = this.get(packageId);
       const character: CharacterIdentity = existing ?? {
         id: `role-${randomUUID()}`,
         packageId,
@@ -379,9 +441,52 @@ export class CharacterProfileStore {
       };
       if (personaId === null) delete character.personaId;
       else character.personaId = personaId;
-      this.characters.set(packageId, character);
+      this.characters.set(character.id, character);
+      if (!this.defaults.has(packageId)) this.defaults.set(packageId, character.id);
       return { result: cloneCharacter(character), changed: true };
     });
+  }
+
+  /** 把性格绑到指定实例；用于将来从角色详情切换单个实例。 */
+  async bindPersonaToCharacter(
+    roleId: string,
+    personaId: string | null,
+  ): Promise<CharacterIdentity> {
+    return this.mutate(() => {
+      if (personaId !== null && !this.personas.has(personaId)) {
+        throw new Error("要关联的性格档案不存在");
+      }
+      const character = this.characters.get(roleId);
+      if (!character) throw new Error("角色实例不存在");
+      if (personaId === null) delete character.personaId;
+      else character.personaId = personaId;
+      return { result: cloneCharacter(character), changed: true };
+    });
+  }
+
+  private createCharacterInternal(
+    packageId: string,
+    options: CharacterCreateOptions,
+    now: number,
+  ): CharacterIdentity {
+    const persona = this.addPersonaInternal(options.preset ?? "ENFP", options.personaName, now);
+    const character: CharacterIdentity = {
+      id: `role-${randomUUID()}`,
+      packageId,
+      createdAt: now,
+      personaId: persona.id,
+    };
+    this.characters.set(character.id, character);
+    if (!this.defaults.has(packageId)) this.defaults.set(packageId, character.id);
+    return character;
+  }
+
+  private pickDefault(packageId: string): void {
+    const candidates = [...this.characters.values()]
+      .filter((character) => character.packageId === packageId)
+      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    if (candidates[0]) this.defaults.set(packageId, candidates[0].id);
+    else this.defaults.delete(packageId);
   }
 
   private addPersonaInternal(
@@ -467,8 +572,19 @@ export class CharacterProfileStore {
   }
 
   private reset(doc: CharacterStateDoc): void {
-    this.characters = new Map(doc.characters.map((character) => [character.packageId, cloneCharacter(character)]));
+    this.characters = new Map(
+      doc.characters.map((character) => [character.id, cloneCharacter(character)]),
+    );
     this.personas = new Map(doc.personas.map((persona) => [persona.id, clonePersona(persona)]));
+    this.defaults = new Map();
+    const ordered = [...this.characters.values()].sort(
+      (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+    );
+    for (const character of ordered) {
+      if (!this.defaults.has(character.packageId)) {
+        this.defaults.set(character.packageId, character.id);
+      }
+    }
   }
 
   private async persist(): Promise<void> {

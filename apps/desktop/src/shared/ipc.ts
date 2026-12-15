@@ -144,6 +144,8 @@ export interface CharacterView {
   groups: string[];
   /** 包里声明过的完整场景列表（含空场景），场景页读它。 */
   scenes: SceneView[];
+  /** 包声明的默认性格预设；只用于新建角色实例。 */
+  defaultPersona?: PersonaType;
 }
 
 /** 角色包的来源。 */
@@ -163,6 +165,8 @@ export interface PackMeta {
   source: PackSource;
   updateUrl?: string;
   license?: string;
+  /** 包自带的默认性格预设；仅在创建新实例时作为初值。 */
+  defaultPersona?: PersonaType;
   legacy: boolean;
 }
 
@@ -838,11 +842,70 @@ export interface DiagnosticsExportResult {
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
+export type AuthorizationStatusView = "available" | "consumed" | "revoked" | "expired";
+
+/** 一次性窗口授权的展示状态；不包含截图或窗口内容。 */
+export interface AuthorizationView {
+  id: string;
+  status: AuthorizationStatusView;
+  actionId: string;
+  target: string;
+  /** 当前窗口列表里能对上时的标题；对不上就缺省。 */
+  targetName?: string;
+  issuedAt: number;
+  expiresAt: number;
+  consumedAt?: number;
+}
+
+/** 可观察窗口的展示信息；不包含缩略图或窗口内容。 */
+export interface WindowSourceView {
+  id: string;
+  name: string;
+}
+
+/** 模型方案入口的返回摘要；不把完整提示词/响应交给渲染层。 */
+export interface InitiativeProposalResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  decision?: {
+    decision: "act" | "no_action";
+    reason: string;
+    actionId?: string;
+    score: number;
+    threshold: number;
+  };
+  factIds?: string[];
+  actionIds?: string[];
+}
+
+/** 假主动入口的返回；正式链路不会把它暴露给渲染层。 */
+export interface InitiativeFakeResult {
+  ok: boolean;
+  reason?: string;
+  score?: number;
+  threshold?: number;
+  actionId?: string;
+  presentation?: "shown" | "duplicate" | "blocked_by_agent" | "expired" | "busy";
+}
+
 export interface DebugBridge {
   setState(state: UnifiedState): void;
   /** 手动试播某段动作：面板预览与桌面角色一起换，直到下一次状态变化。 */
   playAction(actionId: string): Promise<DebugStatus>;
   flood(count: number): void;
+  /** 调试：用固定情境走一遍假主动链路；默认不自动触发。 */
+  fakeInitiative(text?: string): Promise<InitiativeFakeResult>;
+  /** 调试：用固定情境向已配置模型要一份方案并裁决；不执行。 */
+  proposeInitiative(): Promise<InitiativeProposalResult>;
+  /** 调试：列出当前可观察窗口；可能触发系统屏幕录制权限询问。 */
+  listWindows(): Promise<WindowSourceView[]>;
+  /** 当前角色的一次性窗口授权列表。 */
+  listAuthorizations(): Promise<AuthorizationView[]>;
+  /** 为一个可见窗口授予一次观察机会。 */
+  grantWindowAuthorization(target: string): Promise<AuthorizationView>;
+  /** 撤销一次尚未使用的授权。 */
+  revokeAuthorization(id: string): Promise<AuthorizationView | undefined>;
   getStatus(): Promise<DebugStatus>;
   onStatus(cb: (s: DebugStatus) => void): void;
   navigate(view: PanelView): Promise<DebugStatus>;

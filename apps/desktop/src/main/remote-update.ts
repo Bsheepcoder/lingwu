@@ -91,6 +91,25 @@ export function assertHttps(url: string): string {
   return u.toString();
 }
 
+/**
+ * 真实 fetch 会跟随重定向，`assertHttps` 只校验了第一跳。这里再核对响应最终 URL，
+ * 防止 https → http 降级：包体仍有 sha256 兜底，但清单若被明文替换，哈希也会跟着换。
+ * 测试替身可以不给 url（空字符串），此时只依赖首跳校验。
+ */
+function assertResponseHttps(res: FetchResponse): void {
+  const final = (res.url ?? "").trim();
+  if (!final) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(final);
+  } catch {
+    throw new UpdateError("更新地址返回了不合法的最终地址", "BAD_URL");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new UpdateError(`更新地址被重定向到非 HTTPS：${final}`, "BAD_URL");
+  }
+}
+
 function parseSemver(v: string): { core: number[]; pre: string[] } | undefined {
   // 核心段数不设上限：cleanVersion 允许 4 段（如 1.2.3.4），比较时不能把它当 0.0.0。
   const m = /^v?([0-9]+(?:\.[0-9]+)*)(?:-([0-9A-Za-z.-]+))?$/.exec(v.trim());
@@ -304,6 +323,7 @@ export async function fetchJson(
       } catch (e) {
         throw new RetryableFetchError(`连接更新地址失败：${message(e)}`, "NETWORK");
       }
+      assertResponseHttps(res);
       if (!res.ok) {
         const text = `更新地址返回 ${res.status}`;
         const code = res.status === 404 ? "HTTP_404" : res.status === 429 ? "HTTP_429" : "HTTP_ERROR";
@@ -344,6 +364,7 @@ export async function fetchBytes(
       } catch (e) {
         throw new RetryableFetchError(`下载更新包失败：${message(e)}`, "NETWORK");
       }
+      assertResponseHttps(res);
       if (!res.ok) {
         const text = `下载更新包返回 ${res.status}`;
         const code = res.status === 429 ? "HTTP_429" : "HTTP_ERROR";

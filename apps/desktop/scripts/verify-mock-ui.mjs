@@ -208,7 +208,7 @@ const initialStatus = {
     previous: undefined,
     appliedAt: undefined,
     error: undefined,
-    inboxDir: "C:\\Users\\Mock\\AppData\\Roaming\\Lingwu\\updates",
+    inboxDir: "C:\\Users\\Mock\\AppData\\Roaming\\Lumi\\updates",
     stage: undefined,
     stageStartedAt: undefined,
     stuck: false,
@@ -508,6 +508,12 @@ window.addEventListener("unhandledrejection", (event) => {
   runtimeErrors.push(String(event.reason?.stack || event.reason));
 });
 
+const mockWindows = [
+  { id: "window:1", name: "编辑器" },
+  { id: "window:2", name: "邮件" },
+];
+let mockAuthorizations = [];
+
 const bridge = new Proxy({
   setState(state) {
     record("setState", [state]);
@@ -547,6 +553,37 @@ const bridge = new Proxy({
   async loadCharacterDetail(id) {
     record("loadCharacterDetail", [id]);
     return characterViews[id] ? clone(characterViews[id]) : undefined;
+  },
+  async listWindows() {
+    record("listWindows", []);
+    return mockWindows.map((item) => ({ ...item }));
+  },
+  async listAuthorizations() {
+    record("listAuthorizations", []);
+    return mockAuthorizations.map((item) => ({ ...item }));
+  },
+  async grantWindowAuthorization(target) {
+    record("grantWindowAuthorization", [target]);
+    const item = {
+      id: "auth-mock-" + (mockAuthorizations.length + 1),
+      status: "available",
+      actionId: "window.observe",
+      target,
+      ...(mockWindows.find((entry) => entry.id === target)
+        ? { targetName: mockWindows.find((entry) => entry.id === target).name }
+        : {}),
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 600_000,
+    };
+    mockAuthorizations = [item, ...mockAuthorizations];
+    return { ...item };
+  },
+  async revokeAuthorization(id) {
+    record("revokeAuthorization", [id]);
+    const found = mockAuthorizations.find((item) => item.id === id);
+    if (!found) return undefined;
+    found.status = "revoked";
+    return { ...found };
   },
   async openCharacterTree(id) {
     record("openCharacterTree", [id]);
@@ -1494,6 +1531,27 @@ try {
       assert.deepEqual((await callsOf(method)).slice(-1)[0].args, [expected]);
     }
     await waitFor(`document.getElementById("stage-meta").textContent.includes("桌面已隐藏")`);
+  });
+
+  await step("设置模型：窗口列表、授予一次与撤销", async () => {
+    await evalJs(`document.getElementById("settings-tab-model").click()`);
+    await waitFor(`document.getElementById("settings-panel-model").hidden === false`);
+
+    await evalJs(`document.getElementById("s-window-refresh").click()`);
+    await waitCall("listWindows");
+    await waitFor(`document.querySelectorAll("#s-window-target option").length === 2`);
+    assert.equal(await evalJs(`document.getElementById("s-window-target").value`), "window:1");
+
+    await evalJs(`document.getElementById("s-window-grant").click()`);
+    await waitCall("grantWindowAuthorization");
+    assert.deepEqual((await callsOf("grantWindowAuthorization")).slice(-1)[0].args, ["window:1"]);
+    await waitFor(`document.getElementById("s-authorization-list").textContent.includes("已配置")`);
+    assert.match(await evalJs(`document.getElementById("s-authorization-list").textContent`), /编辑器/);
+
+    await evalJs(`document.querySelector("#s-authorization-list .authorization-row button").click()`);
+    await waitCall("revokeAuthorization");
+    await waitFor(`document.getElementById("s-authorization-list").textContent.includes("已撤销")`);
+    assert.match(await evalJs(`document.getElementById("s-authorization-feedback").textContent`), /已撤销/);
   });
 
   await step("多设备同步：独立勾选、异常弹出、连接测试、刷新与断开", async () => {

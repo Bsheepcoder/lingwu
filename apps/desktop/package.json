@@ -1,9 +1,9 @@
 {
   "name": "@desktop-pet/desktop",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "灵坞 · 桌面宠物",
+  "description": "灵坞 Lumi · A little world of digital life.",
   "main": "dist/main/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-renderer.mjs",
@@ -26,7 +26,8 @@
     "verify:release": "node scripts/verify-release-artifacts.mjs",
     "verify:installer:win": "node scripts/verify-installer-guard.mjs",
     "pack:validate": "npm run build && node scripts/pack-validate.mjs",
-    "icon": "node scripts/build-icon.mjs"
+    "icon": "node scripts/build-icon.mjs",
+    "probe:model": "npm run build && electron scripts/probe-model.cjs"
   },
   "dependencies": {
     "@desktop-pet/core": "0.1.0",
@@ -35,20 +36,22 @@
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
-    "electron": "34.5.8",
+    "electron": "45.7.0",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.24.0"
   },
   "build": {
     "appId": "com.homeport.desktop",
-    "productName": "Lingwu",
+    "productName": "Lumi",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
       "src/renderer/**/*",
-      "package.json"
+      "package.json",
+      "!**/*.map",
+      "!**/*.ts"
     ],
     "extraResources": [
       {
@@ -85,14 +88,14 @@
         "ext": [
           "petpkg"
         ],
-        "name": "Lingwu Character Package",
+        "name": "Lumi Character Package",
         "description": "灵坞角色包",
         "role": "Viewer"
       }
     ],
     "win": {
       "icon": "build/icon.ico",
-      "executableName": "Lingwu",
+      "executableName": "Lumi",
       "target": [
         {
           "target": "nsis",
@@ -129,7 +132,7 @@
         "LSMinimumSystemVersion": "13.0",
         "CFBundleDocumentTypes": [
           {
-            "CFBundleTypeName": "Lingwu Character Package",
+            "CFBundleTypeName": "Lumi Character Package",
             "CFBundleTypeRole": "Viewer",
             "LSHandlerRank": "Owner",
             "LSItemContentTypes": [
@@ -154,7 +157,7 @@
         "UTExportedTypeDeclarations": [
           {
             "UTTypeIdentifier": "com.desktop-pet.petpkg",
-            "UTTypeDescription": "Lingwu Character Package",
+            "UTTypeDescription": "Lumi Character Package",
             "UTTypeConformsTo": [
               "public.data",
               "public.archive"
@@ -187,7 +190,7 @@
         "to": "LICENSES/dafiyu-EN.txt"
       }
     ],
-    "artifactName": "Lingwu-${version}-${os}-${arch}.${ext}",
+    "artifactName": "Lumi-${version}-${os}-${arch}.${ext}",
     "releaseInfo": {
       "releaseNotesFile": "release-notes.md"
     },
@@ -208,8 +211,7 @@
       "uninstallerIcon": "build/icon.ico",
       "include": "build/installer.nsh"
     },
-    "electronDist": "../../node_modules/electron/dist",
-    "electronVersion": "34.5.8",
+    "electronVersion": "45.7.0",
     "npmRebuild": false
   },
   "author": {

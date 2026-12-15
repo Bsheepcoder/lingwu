@@ -110,7 +110,7 @@ function makeDialogClicker(work) {
     `Add-Type @'
 using System;
 using System.Runtime.InteropServices;
-public static class LingwuGuardDialog {
+public static class LumiGuardDialog {
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
@@ -133,7 +133,7 @@ public static class LingwuGuardDialog {
   }
 }
 '@
-if ([LingwuGuardDialog]::Click([int]$args[0], [int]$args[1])) { 'OK' } else { 'NO_DIALOG' }
+if ([LumiGuardDialog]::Click([int]$args[0], [int]$args[1])) { 'OK' } else { 'NO_DIALOG' }
 `,
     "utf8",
   );
@@ -156,7 +156,7 @@ const work = mkdtempSync(path.join(os.tmpdir(), "lingwu-installer-guard-"));
 const installDir = path.join(work, "installed");
 const lockedFile = path.join(installDir, "resources", "app.asar");
 const installerExe = path.join(work, "guard.exe");
-const diagLog = path.join(process.env.APPDATA ?? "", "Lingwu", "diagnostics", "app-update-installer.log");
+const diagLog = path.join(process.env.APPDATA ?? "", "Lumi", "diagnostics", "app-update-installer.log");
 const diagExisted = existsSync(diagLog);
 const diagBackup = diagExisted ? readFileSync(diagLog) : undefined;
 const children = [];
@@ -177,11 +177,11 @@ RequestExecutionLevel user
   StrCmp "true" "true" \`\${_t}\` \`\${_f}\`
 !macroend
 !define isUpdated \`"" isUpdated ""\`
-!define PRODUCT_FILENAME "Lingwu"
-!define APP_EXECUTABLE_FILENAME "LingwuInstallerGuardTest.exe"
-!define UNINSTALL_FILENAME "Uninstall Lingwu.exe"
+!define PRODUCT_FILENAME "Lumi"
+!define APP_EXECUTABLE_FILENAME "LumiInstallerGuardTest.exe"
+!define UNINSTALL_FILENAME "Uninstall Lumi.exe"
 !define VERSION "installer-guard-test"
-Name "Lingwu Installer Guard Test"
+Name "Lumi Installer Guard Test"
 OutFile "${installerExe}"
 InstallDir "${installDir}"
 !include "${installerSh}"

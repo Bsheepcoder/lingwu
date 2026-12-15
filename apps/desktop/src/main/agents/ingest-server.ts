@@ -13,6 +13,21 @@ import type { Socket } from "node:net";
 export const INGEST_SCHEMA = "lingwu-ingest/1";
 export const INGEST_PORTS: readonly number[] = [18731, 18732, 18733, 18734, 18735, 18736, 18737, 18738, 18739, 18740];
 export const BRIDGE_HEADER = "x-lingwu-bridge";
+
+/** 只允许回环 Host（可带端口）；空 Host 也拒绝。 */
+export function isLoopbackHost(host: string | undefined): boolean {
+  if (!host) return false;
+  const raw = host.trim().toLowerCase();
+  let name: string;
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    if (end === -1) return false;
+    name = raw.slice(1, end);
+  } else {
+    name = raw.split(":")[0] ?? "";
+  }
+  return name === "127.0.0.1" || name === "localhost" || name === "::1";
+}
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_EVENTS_PER_BATCH = 200;
 export const RATE_LIMIT_PER_SEC = 20;
@@ -154,6 +169,9 @@ export class IngestServer {
     if (req.headers.origin !== undefined) return false;
     const fetchSite = req.headers["sec-fetch-site"];
     if (fetchSite !== undefined && fetchSite !== "none") return false;
+    // 绑定 127.0.0.1 只能挡住远程连接，挡不住 DNS rebinding：攻击者域名可以解析到
+    // 回环地址。要求 Host 本身就是回环名，网页与外部主机就进不来。
+    if (!isLoopbackHost(req.headers.host)) return false;
     return true;
   }
 

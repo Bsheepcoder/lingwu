@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { test } from "node:test";
 
-import { IngestServer } from "../dist/main/agents/ingest-server.js";
+import { IngestServer, isLoopbackHost } from "../dist/main/agents/ingest-server.js";
 
 function freePorts() {
   const base = 28000 + Math.floor(Math.random() * 1000) * 10;
@@ -81,6 +81,33 @@ test("缺桥接头、带 Origin 或网页 Sec-Fetch-Site → 403；正常头 sel
     const json = await ok.json();
     assert.equal(json.protocol, "lingwu-ingest/1");
     assert.equal(json.appVersion, "0.3.0");
+  });
+});
+
+test("Host 必须是回环名：DNS rebinding 与外部网页拿不到桥接口", async () => {
+  assert.equal(isLoopbackHost("127.0.0.1:18731"), true);
+  assert.equal(isLoopbackHost("localhost:18731"), true);
+  assert.equal(isLoopbackHost("[::1]:18731"), true);
+  assert.equal(isLoopbackHost("evil.example:18731"), false);
+  assert.equal(isLoopbackHost(undefined), false);
+
+  await withServer({}, async ({ port }) => {
+    const viaHost = (host) =>
+      new Promise((resolve) => {
+        const req = httpRequest(
+          { host: "127.0.0.1", port, path: "/v1/selftest", headers: { ...H, host } },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+          },
+        );
+        req.on("error", () => resolve(0));
+        req.end();
+      });
+
+    assert.equal(await viaHost(`evil.example:${port}`), 403);
+    assert.equal(await viaHost(`127.0.0.1:${port}`), 200);
+    assert.equal(await viaHost(`localhost:${port}`), 200);
   });
 });
 
