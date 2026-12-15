@@ -11,12 +11,14 @@
  * 写入先落暂存目录、再原子替换，失败回滚；是否重启 DeepSeek Harness 由用户决定。
  */
 
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
 import type { AgentPluginActionResult, AgentPluginStatus } from "../../shared/ipc";
+import { writeFileAtomic } from "../atomic-file";
 import { compareSemver, type FetchLike } from "../remote-update";
 
 export const DSH_PLUGIN_NAME = "lingwu-plugin-dsh";
@@ -26,8 +28,11 @@ export const DSH_PLUGIN_PROFILE = "desktop";
 export const DSH_PLUGIN_SOURCE_DIR = "plugins/lingwu-plugin-dsh";
 /** 安装/加载所需的固定文件（README / LICENSE 不参与加载，不下载）。 */
 export const DSH_PLUGIN_FILES = ["package.json", "cordis.patch.yml", "lib/index.js"] as const;
+export const DSH_PLUGIN_TRANSACTION_FILE = ".lingwu-plugin-dsh.transaction.json";
 
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const HASH_RE = /^[0-9a-f]{64}$/;
+const TRANSACTION_ID_RE = /^[a-f0-9-]{8,80}$/i;
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 export function dshHomeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -60,11 +65,310 @@ interface ProfileJson {
   [key: string]: unknown;
 }
 
+interface DshPluginTransaction {
+  version: 1;
+  id: string;
+  startedAt: number;
+  committed?: true;
+  hadDest: boolean;
+  hadSourceDest: boolean;
+  previousVersion?: string;
+  previousSourceVersion?: string;
+  previousDestManifestSha256?: string;
+  previousSourceManifestSha256?: string;
+  previousProfileSha256: string;
+  nextProfileSha256: string;
+  nextPackageSha256: string;
+  nextVersion: string;
+}
+
+interface TransactionPaths {
+  nodeModules: string;
+  sourceRoot: string;
+  dest: string;
+  sourceDest: string;
+  stage: string;
+  previous: string;
+  sourceStage: string;
+  sourcePrevious: string;
+  profile: string;
+  profileBackup: string;
+}
+
 export interface LocalPluginState {
   profileReady: boolean;
   installedVersion?: string;
   dependency: boolean;
   bundled: boolean;
+}
+
+const installQueues = new Map<string, Promise<unknown>>();
+
+function serializeProfileInstall<T>(profileDir: string, task: () => Promise<T>): Promise<T> {
+  const key = path.resolve(profileDir).toLowerCase();
+  const previous = installQueues.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  installQueues.set(key, next);
+  return next.finally(() => {
+    if (installQueues.get(key) === next) installQueues.delete(key);
+  });
+}
+
+function sha256Text(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function sha256Content(content: string | Uint8Array): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function transactionJournal(profileDir: string): string {
+  return path.join(profileDir, DSH_PLUGIN_TRANSACTION_FILE);
+}
+
+function transactionPaths(profileDir: string, id: string): TransactionPaths {
+  const nodeModules = path.join(profileDir, "node_modules");
+  const sourceRoot = path.join(profileDir, "plugins");
+  return {
+    nodeModules,
+    sourceRoot,
+    dest: path.join(nodeModules, DSH_PLUGIN_NAME),
+    sourceDest: path.join(profileDir, DSH_PLUGIN_SOURCE_DIR),
+    stage: path.join(nodeModules, `.${DSH_PLUGIN_NAME}.staging-${id}`),
+    previous: path.join(nodeModules, `.${DSH_PLUGIN_NAME}.previous-${id}`),
+    sourceStage: path.join(sourceRoot, `.${DSH_PLUGIN_NAME}.staging-${id}`),
+    sourcePrevious: path.join(sourceRoot, `.${DSH_PLUGIN_NAME}.previous-${id}`),
+    profile: path.join(profileDir, "package.json"),
+    profileBackup: path.join(profileDir, `.${DSH_PLUGIN_NAME}.profile-${id}.json`),
+  };
+}
+
+async function packageInfo(dir: string): Promise<{ version?: string; sha256?: string }> {
+  try {
+    const bytes = await readFile(path.join(dir, "package.json"));
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+    if (isObj(parsed) && parsed.name === DSH_PLUGIN_NAME && typeof parsed.version === "string") {
+      const version = parsed.version.trim();
+      if (VERSION_RE.test(version)) return { version, sha256 };
+    }
+    return { sha256 };
+  } catch {
+    return {};
+  }
+}
+
+function optionalVersion(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !VERSION_RE.test(value)) {
+    throw new Error("版本字段不合法");
+  }
+  return value;
+}
+
+function optionalHash(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !HASH_RE.test(value)) {
+    throw new Error("摘要字段不合法");
+  }
+  return value;
+}
+
+function parseTransaction(raw: unknown): DshPluginTransaction {
+  if (!isObj(raw) || raw.version !== 1) throw new Error("版本或结构不合法");
+  const id = typeof raw.id === "string" ? raw.id : "";
+  if (!TRANSACTION_ID_RE.test(id)) throw new Error("事务 id 不合法");
+  if (typeof raw.startedAt !== "number" || !Number.isFinite(raw.startedAt) || raw.startedAt <= 0) {
+    throw new Error("开始时间不合法");
+  }
+  if (typeof raw.hadDest !== "boolean" || typeof raw.hadSourceDest !== "boolean") {
+    throw new Error("目录状态字段不合法");
+  }
+  if (raw.committed !== undefined && raw.committed !== true) {
+    throw new Error("提交标记不合法");
+  }
+  for (const key of ["previousProfileSha256", "nextProfileSha256", "nextPackageSha256"] as const) {
+    if (typeof raw[key] !== "string" || !HASH_RE.test(raw[key])) {
+      throw new Error(`${key} 不合法`);
+    }
+  }
+  const previousProfileSha256 = raw.previousProfileSha256 as string;
+  const nextProfileSha256 = raw.nextProfileSha256 as string;
+  const nextPackageSha256 = raw.nextPackageSha256 as string;
+  const nextVersion = optionalVersion(raw.nextVersion);
+  if (!nextVersion) throw new Error("缺少目标版本");
+  const previousVersion = optionalVersion(raw.previousVersion);
+  const previousSourceVersion = optionalVersion(raw.previousSourceVersion);
+  const previousDestManifestSha256 = optionalHash(raw.previousDestManifestSha256);
+  const previousSourceManifestSha256 = optionalHash(raw.previousSourceManifestSha256);
+  return {
+    version: 1,
+    id,
+    startedAt: raw.startedAt,
+    ...(raw.committed === true ? { committed: true } : {}),
+    hadDest: raw.hadDest,
+    hadSourceDest: raw.hadSourceDest,
+    ...(previousVersion ? { previousVersion } : {}),
+    ...(previousSourceVersion ? { previousSourceVersion } : {}),
+    ...(previousDestManifestSha256 ? { previousDestManifestSha256 } : {}),
+    ...(previousSourceManifestSha256 ? { previousSourceManifestSha256 } : {}),
+    previousProfileSha256,
+    nextProfileSha256,
+    nextPackageSha256,
+    nextVersion,
+  };
+}
+
+async function readOptional(file: string): Promise<string | undefined> {
+  try {
+    return await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function cleanupTransactionPaths(paths: TransactionPaths): Promise<boolean> {
+  let clean = true;
+  for (const target of [
+    paths.stage,
+    paths.previous,
+    paths.sourceStage,
+    paths.sourcePrevious,
+    paths.profileBackup,
+  ]) {
+    try {
+      await rm(target, { recursive: true, force: true });
+    } catch {
+      clean = false;
+    }
+  }
+  return clean;
+}
+
+async function rollbackPluginDir(opts: {
+  label: string;
+  stage: string;
+  dest: string;
+  previous: string;
+  hadDest: boolean;
+  previousManifestSha256?: string;
+}): Promise<void> {
+  if (existsSync(opts.previous)) {
+    await rm(opts.dest, { recursive: true, force: true });
+    await rm(opts.stage, { recursive: true, force: true });
+    await rename(opts.previous, opts.dest);
+    return;
+  }
+  if (!opts.hadDest) {
+    await rm(opts.stage, { recursive: true, force: true });
+    await rm(opts.dest, { recursive: true, force: true });
+    return;
+  }
+  if (existsSync(opts.stage)) {
+    if (opts.previousManifestSha256) {
+      const current = await packageInfo(opts.dest);
+      if (current.sha256 !== opts.previousManifestSha256) {
+        throw new Error(`${opts.label} 目录状态不明确，已保留现场`);
+      }
+    }
+    await rm(opts.stage, { recursive: true, force: true });
+    return;
+  }
+  if (!opts.previousManifestSha256) {
+    throw new Error(`${opts.label} 目录状态不明确，已保留现场`);
+  }
+  const current = await packageInfo(opts.dest);
+  if (current.sha256 !== opts.previousManifestSha256) {
+    throw new Error(`${opts.label} 目录与事务前版本不一致，已保留现场`);
+  }
+}
+
+export function recoverPluginTransaction(profileDir: string): Promise<void> {
+  return serializeProfileInstall(profileDir, () => recoverPluginTransactionUnlocked(profileDir));
+}
+
+async function recoverPluginTransactionUnlocked(profileDir: string): Promise<void> {
+  const journal = transactionJournal(profileDir);
+  let raw: string;
+  try {
+    raw = await readFile(journal, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new Error(`无法读取插件安装事务日志：${errorText(error)}`);
+  }
+  let transaction: DshPluginTransaction;
+  try {
+    transaction = parseTransaction(JSON.parse(raw));
+  } catch (error) {
+    throw new Error(`插件安装事务日志损坏：${errorText(error)}`);
+  }
+  const paths = transactionPaths(profileDir, transaction.id);
+  const currentProfile = await readOptional(paths.profile);
+  const currentDigest =
+    currentProfile === undefined ? undefined : sha256Text(currentProfile);
+  const backup = await readOptional(paths.profileBackup);
+  if (backup !== undefined && sha256Text(backup) !== transaction.previousProfileSha256) {
+    throw new Error("插件安装事务的 profile 备份校验失败，已保留现场");
+  }
+
+  if (transaction.committed === true) {
+    if (currentDigest !== transaction.nextProfileSha256) {
+      throw new Error("插件安装事务已标记提交，但 profile 清单不一致，已保留现场");
+    }
+    const [dest, source] = await Promise.all([
+      packageInfo(paths.dest),
+      packageInfo(paths.sourceDest),
+    ]);
+    if (
+      dest.version !== transaction.nextVersion ||
+      dest.sha256 !== transaction.nextPackageSha256 ||
+      source.version !== transaction.nextVersion ||
+      source.sha256 !== transaction.nextPackageSha256
+    ) {
+      throw new Error("插件安装事务已提交，但插件文件不完整，已保留现场");
+    }
+    if (!(await cleanupTransactionPaths(paths))) {
+      throw new Error("插件安装事务已提交，但旧备份清理失败，已保留事务日志");
+    }
+    await rm(journal, { force: true });
+    return;
+  }
+
+  if (currentDigest !== transaction.previousProfileSha256) {
+    if (backup === undefined) {
+      throw new Error("插件安装事务未提交且缺少 profile 备份，已保留现场");
+    }
+    await writeFileAtomic(paths.profile, backup);
+  }
+  await rollbackPluginDir({
+    label: "node_modules 插件",
+    stage: paths.stage,
+    dest: paths.dest,
+    previous: paths.previous,
+    hadDest: transaction.hadDest,
+    ...(transaction.previousDestManifestSha256
+      ? { previousManifestSha256: transaction.previousDestManifestSha256 }
+      : {}),
+  });
+  await rollbackPluginDir({
+    label: "plugins 源目录",
+    stage: paths.sourceStage,
+    dest: paths.sourceDest,
+    previous: paths.sourcePrevious,
+    hadDest: transaction.hadSourceDest,
+    ...(transaction.previousSourceManifestSha256
+      ? { previousManifestSha256: transaction.previousSourceManifestSha256 }
+      : {}),
+  });
+  const restoredProfile = await readFile(paths.profile, "utf8").catch(() => undefined);
+  if (restoredProfile === undefined || sha256Text(restoredProfile) !== transaction.previousProfileSha256) {
+    throw new Error("插件安装回滚后的 profile 校验失败，已保留现场");
+  }
+  if (!(await cleanupTransactionPaths(paths))) {
+    throw new Error("插件安装回滚完成，但旧备份清理失败，已保留事务日志");
+  }
+  await rm(journal, { force: true });
 }
 
 /** 读本机 profile 里插件的落盘状态；文件缺失/损坏不抛，按未安装处理。 */
@@ -106,11 +410,22 @@ export async function readLocalPlugin(profileDir: string): Promise<LocalPluginSt
  * 把插件的固定文件写进 profile，并登记依赖与 bundles。
  * 导出给单测用；`files` 的键必须是相对路径，且包含 DSH_PLUGIN_FILES。
  */
-export async function installPluginIntoProfile(
+export function installPluginIntoProfile(
   profileDir: string,
   version: string,
   files: Record<string, string | Uint8Array>,
 ): Promise<{ previousVersion?: string }> {
+  return serializeProfileInstall(profileDir, () =>
+    installPluginIntoProfileUnlocked(profileDir, version, files),
+  );
+}
+
+async function installPluginIntoProfileUnlocked(
+  profileDir: string,
+  version: string,
+  files: Record<string, string | Uint8Array>,
+): Promise<{ previousVersion?: string }> {
+  await recoverPluginTransactionUnlocked(profileDir);
   const profileJsonPath = path.join(profileDir, "package.json");
   let raw: string;
   let profile: ProfileJson;
@@ -125,80 +440,121 @@ export async function installPluginIntoProfile(
   for (const required of DSH_PLUGIN_FILES) {
     if (!(required in files)) throw new Error(`插件包缺少文件：${required}`);
   }
+  for (const rel of Object.keys(files)) {
+    if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) {
+      throw new Error(`非法的插件文件路径：${rel}`);
+    }
+  }
+  if (!VERSION_RE.test(version)) throw new Error(`非法的插件版本号：${version}`);
 
-  const previousVersion = (await readLocalPlugin(profileDir)).installedVersion;
+  const id = randomUUID();
+  const paths = transactionPaths(profileDir, id);
+  const journal = transactionJournal(profileDir);
+  const [previousDest, previousSource] = await Promise.all([
+    packageInfo(paths.dest),
+    packageInfo(paths.sourceDest),
+  ]);
+  const previousVersion = previousDest.version;
+  const packageFile = files["package.json"];
+  if (packageFile === undefined) throw new Error("插件包缺少文件：package.json");
+  let packageManifest: unknown;
+  try {
+    packageManifest = JSON.parse(
+      typeof packageFile === "string" ? packageFile : new TextDecoder().decode(packageFile),
+    );
+  } catch {
+    throw new Error("插件 package.json 不是合法 JSON");
+  }
+  if (
+    !isObj(packageManifest) ||
+    packageManifest.name !== DSH_PLUGIN_NAME ||
+    packageManifest.version !== version
+  ) {
+    throw new Error("插件 package.json 的名称或版本与安装参数不一致");
+  }
 
-  const nodeModules = path.join(profileDir, "node_modules");
-  await mkdir(nodeModules, { recursive: true });
-  const dest = path.join(nodeModules, DSH_PLUGIN_NAME);
-  const sourceRoot = path.join(profileDir, "plugins");
-  await mkdir(sourceRoot, { recursive: true });
-  const sourceDest = path.join(profileDir, DSH_PLUGIN_SOURCE_DIR);
-  const suffix = `${process.pid}-${Date.now()}`;
-  const stage = path.join(nodeModules, `.${DSH_PLUGIN_NAME}.staging-${suffix}`);
-  const previous = path.join(nodeModules, `.${DSH_PLUGIN_NAME}.previous-${suffix}`);
-  const sourceStage = path.join(sourceRoot, `.${DSH_PLUGIN_NAME}.staging-${suffix}`);
-  const sourcePrevious = path.join(sourceRoot, `.${DSH_PLUGIN_NAME}.previous-${suffix}`);
+  const nextProfile: ProfileJson = { ...profile };
+  nextProfile.dependencies = {
+    ...(isObj(profile.dependencies) ? profile.dependencies : {}),
+    [DSH_PLUGIN_NAME]: `file:./${DSH_PLUGIN_SOURCE_DIR}`,
+  };
+  const dsh = isObj(profile.dsh) ? { ...profile.dsh } : {};
+  const dshProfile = isObj(dsh.profile) ? { ...dsh.profile } : {};
+  const oldBundles = Array.isArray(dshProfile.bundles)
+    ? dshProfile.bundles.filter((item): item is string => typeof item === "string")
+    : [];
+  dshProfile.bundles = oldBundles.includes(DSH_PLUGIN_NAME)
+    ? oldBundles
+    : [...oldBundles, DSH_PLUGIN_NAME];
+  dsh.profile = dshProfile;
+  nextProfile.dsh = dsh;
+  const nextProfileText = `${JSON.stringify(nextProfile, null, 2)}\n`;
+
+  const transaction: DshPluginTransaction = {
+    version: 1,
+    id,
+    startedAt: Date.now(),
+    hadDest: existsSync(paths.dest),
+    hadSourceDest: existsSync(paths.sourceDest),
+    ...(previousVersion ? { previousVersion } : {}),
+    ...(previousSource.version ? { previousSourceVersion: previousSource.version } : {}),
+    ...(previousDest.sha256 ? { previousDestManifestSha256: previousDest.sha256 } : {}),
+    ...(previousSource.sha256
+      ? { previousSourceManifestSha256: previousSource.sha256 }
+      : {}),
+    previousProfileSha256: sha256Text(raw),
+    nextProfileSha256: sha256Text(nextProfileText),
+    nextPackageSha256: sha256Content(packageFile),
+    nextVersion: version,
+  };
 
   const writeFiles = async (root: string): Promise<void> => {
     for (const [rel, content] of Object.entries(files)) {
-      if (rel.includes("..") || path.isAbsolute(rel)) throw new Error(`非法的插件文件路径：${rel}`);
       const abs = path.join(root, rel);
       await mkdir(path.dirname(abs), { recursive: true });
       await writeFile(abs, content);
     }
   };
 
+  let journalWritten = false;
   try {
-    await writeFiles(stage);
-    await writeFiles(sourceStage);
+    await writeFileAtomic(journal, JSON.stringify(transaction, null, 2));
+    journalWritten = true;
+    await writeFileAtomic(paths.profileBackup, raw);
+    await mkdir(paths.nodeModules, { recursive: true });
+    await mkdir(paths.sourceRoot, { recursive: true });
+    await writeFiles(paths.stage);
+    await writeFiles(paths.sourceStage);
 
-    const nextProfile: ProfileJson = { ...profile };
-    nextProfile.dependencies = {
-      ...(isObj(profile.dependencies) ? profile.dependencies : {}),
-      [DSH_PLUGIN_NAME]: `file:./${DSH_PLUGIN_SOURCE_DIR}`,
-    };
-    const dsh = isObj(profile.dsh) ? { ...profile.dsh } : {};
-    const dshProfile = isObj(dsh.profile) ? { ...dsh.profile } : {};
-    const oldBundles = Array.isArray(dshProfile.bundles)
-      ? dshProfile.bundles.filter((item): item is string => typeof item === "string")
-      : [];
-    dshProfile.bundles = oldBundles.includes(DSH_PLUGIN_NAME)
-      ? oldBundles
-      : [...oldBundles, DSH_PLUGIN_NAME];
-    dsh.profile = dshProfile;
-    nextProfile.dsh = dsh;
+    if (existsSync(paths.dest)) await rename(paths.dest, paths.previous);
+    if (existsSync(paths.sourceDest)) {
+      await rename(paths.sourceDest, paths.sourcePrevious);
+    }
+    await rename(paths.stage, paths.dest);
+    await rename(paths.sourceStage, paths.sourceDest);
+    await writeFileAtomic(profileJsonPath, nextProfileText);
+    await writeFileAtomic(
+      journal,
+      JSON.stringify({ ...transaction, committed: true }, null, 2),
+    );
 
-    let movedOld = false;
-    let movedSourceOld = false;
-    if (existsSync(dest)) {
-      await rm(previous, { recursive: true, force: true });
-      await rename(dest, previous);
-      movedOld = true;
-    }
-    if (existsSync(sourceDest)) {
-      await rm(sourcePrevious, { recursive: true, force: true });
-      await rename(sourceDest, sourcePrevious);
-      movedSourceOld = true;
-    }
+    // profile 已原子提交即视为成功；旧备份清理失败时保留事务日志，下次启动补完。
     try {
-      await rename(stage, dest);
-      await rename(sourceStage, sourceDest);
-      await writeFile(profileJsonPath, `${JSON.stringify(nextProfile, null, 2)}\n`, "utf8");
-    } catch (error) {
-      await rm(dest, { recursive: true, force: true }).catch(() => {});
-      await rm(sourceDest, { recursive: true, force: true }).catch(() => {});
-      if (movedOld) await rename(previous, dest).catch(() => {});
-      if (movedSourceOld) await rename(sourcePrevious, sourceDest).catch(() => {});
-      await writeFile(profileJsonPath, raw, "utf8").catch(() => {});
-      throw error;
+      if (await cleanupTransactionPaths(paths)) await rm(journal, { force: true });
+    } catch {
+      /* 已提交的新版本可用，清理留给恢复入口重试 */
     }
-    await rm(previous, { recursive: true, force: true }).catch(() => {});
-    await rm(sourcePrevious, { recursive: true, force: true }).catch(() => {});
     return previousVersion ? { previousVersion } : {};
   } catch (error) {
-    await rm(stage, { recursive: true, force: true }).catch(() => {});
-    await rm(sourceStage, { recursive: true, force: true }).catch(() => {});
+    if (journalWritten) {
+      try {
+        await recoverPluginTransactionUnlocked(profileDir);
+      } catch (recoveryError) {
+        throw new Error(`${errorText(error)}；回滚失败：${errorText(recoveryError)}`);
+      }
+    } else {
+      await cleanupTransactionPaths(paths);
+    }
     throw error;
   }
 }
@@ -235,7 +591,14 @@ export class DshPluginService {
   }
 
   async status(): Promise<AgentPluginStatus> {
-    const local = await readLocalPlugin(this.profileDir()).catch(
+    const profileDir = this.profileDir();
+    let recoveryError: string | undefined;
+    try {
+      await recoverPluginTransaction(profileDir);
+    } catch (error) {
+      recoveryError = `恢复插件安装事务失败：${errorText(error)}`;
+    }
+    const local = await readLocalPlugin(profileDir).catch(
       (): LocalPluginState => ({ profileReady: false, dependency: false, bundled: false }),
     );
     const installed = Boolean(local.installedVersion);
@@ -255,7 +618,9 @@ export class DshPluginService {
       ...(this.latestVersion ? { latestVersion: this.latestVersion } : {}),
       updateAvailable,
       enabled: local.dependency && local.bundled,
-      ...(this.lastError ? { error: this.lastError } : {}),
+      ...(recoveryError || this.lastError
+        ? { error: recoveryError ?? this.lastError }
+        : {}),
       ...(this.checkedAt !== undefined ? { checkedAt: this.checkedAt } : {}),
       ...(this.restartRequired ? { restartRequired: true } : {}),
     };

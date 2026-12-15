@@ -12,10 +12,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { removeTestDir } from "./test-cleanup.mjs";
 
 const require = createRequire(import.meta.url);
 const electron = require("electron");
@@ -32,7 +34,7 @@ const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
 const parts = String(pkg.version).split(".").map(Number);
 const NEXT = [parts[0], parts[1], (parts[2] ?? 0) + 1].join(".");
 
-await rm(work, { recursive: true, force: true });
+await removeTestDir(work);
 await mkdir(inbox, { recursive: true });
 await mkdir(outDir, { recursive: true });
 

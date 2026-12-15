@@ -65,8 +65,8 @@
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 28px;
-	height: 28px;
+	width: 32px;
+	height: 32px;
 	padding: 0;
 	border: 1px solid transparent;
 	border-radius: var(--radius-xs);
@@ -145,7 +145,7 @@
 
 /* 设置行右侧的操作：与滑条/分段控件同一个皮，不描边 */
 .button.field {
-	min-height: 28px;
+	min-height: 32px;
 	padding: 0 var(--space-3);
 	border-color: transparent;
 	background: var(--panel-3);
@@ -159,7 +159,7 @@
 
 
 .button.link {
-	min-height: 28px;
+	min-height: 32px;
 	padding: 0 var(--space-2);
 	border-color: transparent;
 	background: transparent;
@@ -197,6 +197,16 @@
 	align-items: baseline;
 	gap: var(--space-3);
 	min-width: 0;
+}
+
+.page-back {
+	flex: none;
+}
+
+.page-crumb-sep {
+	flex: none;
+	color: var(--muted);
+	font-size: var(--text-body);
 }
 
 .page-title {
@@ -332,14 +342,14 @@
 }
 
 /*
- * 开关：视觉轨道 34×20，但**元素本身就是热区** 38×28（由尺寸撑开）。
+ * 开关：视觉轨道 34×20，但**元素本身就是热区** 38×32（由尺寸撑开）。
  * 不用 `::after` 向外扩——那种扩法能点，但 DOM 尺寸不变，
  * 审计量不到，键盘焦点环也对不上。
  */
 .switch {
 	position: relative;
 	width: 38px;
-	height: 28px;
+	height: 32px;
 	padding: 0;
 	border: 0;
 	background: transparent;
@@ -350,7 +360,7 @@
 .switch::before {
 	content: "";
 	position: absolute;
-	top: 4px;
+	top: 6px;
 	left: 2px;
 	width: 34px;
 	height: 20px;
@@ -365,8 +375,8 @@
 
 .switch-thumb {
 	position: absolute;
-	/* 轨道 2..36 / 4..24；14px 把手四边各留 3px，开与关才一样居中 */
-	top: 7px;
+	/* 轨道 x 2..36 / y 6..26；14px 把手四边各留 3px，开与关才一样居中 */
+	top: 9px;
 	left: 5px;
 	width: 14px;
 	height: 14px;
@@ -438,7 +448,7 @@
 .range {
 	appearance: none;
 	width: 100%;
-	height: 24px;
+	height: 32px;
 	margin: 0;
 	background: transparent;
 	cursor: pointer;
@@ -515,7 +525,7 @@
 	justify-content: center;
 	gap: 6px;
 	min-width: 62px;
-	height: 28px;
+	height: 32px;
 	padding: 0 var(--space-2);
 	border: 0;
 	border-radius: var(--radius-xs);
@@ -662,7 +672,7 @@
 .text-input {
 	width: 180px;
 	max-width: 100%;
-	height: 30px;
+	height: 32px;
 	padding: 0 var(--space-3);
 	border: 1px solid var(--line-strong);
 	border-radius: var(--radius-sm);
@@ -699,4 +709,185 @@
 .segmented-fit .segmented-option {
 	min-width: 74px;
 	white-space: nowrap;
+}
+
+/* ── 应用更新确认弹窗 ─────────────────────────────────── */
+
+.app-update-layer {
+	position: absolute;
+	inset: 0;
+	z-index: 45;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--space-6);
+	background: var(--scrim);
+}
+
+.app-update-dialog {
+	display: flex;
+	flex-direction: column;
+	width: min(460px, 100%);
+	max-height: 100%;
+	min-height: 0;
+	overflow: hidden;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-lg);
+	background: var(--panel);
+	box-shadow: var(--shadow);
+	outline: none;
+}
+
+.app-update-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-3);
+	flex: none;
+	padding: var(--space-4) var(--space-4) var(--space-3);
+	border-bottom: 1px solid var(--line);
+}
+
+.app-update-heading {
+	min-width: 0;
+}
+
+.app-update-kicker {
+	margin: 0 0 var(--space-1);
+	color: var(--warning);
+	font-size: var(--text-caption);
+	font-weight: 600;
+	letter-spacing: 0.04em;
+}
+
+.app-update-title {
+	margin: 0;
+	color: var(--fg);
+	font-family: var(--font-display);
+	font-size: var(--text-title);
+	font-weight: 600;
+	line-height: 1.25;
+	letter-spacing: -0.02em;
+}
+
+.app-update-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-height: 0;
+	padding: var(--space-4);
+	overflow-y: auto;
+	scrollbar-width: thin;
+	scrollbar-color: var(--line-strong) transparent;
+}
+
+.app-update-summary {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.65;
+}
+
+.app-update-meta {
+	margin: 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.55;
+}
+
+.app-update-notes-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+}
+
+.app-update-notes-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-2);
+}
+
+.app-update-section-title {
+	margin: 0;
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 600;
+}
+
+.app-update-release {
+	min-height: 24px;
+	font-size: var(--text-caption);
+}
+
+.app-update-notes {
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.7;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.app-update-notes > :first-child {
+	margin-top: 0;
+}
+
+.app-update-notes > :last-child {
+	margin-bottom: 0;
+}
+
+.app-update-notes p {
+	margin: 0 0 var(--space-2);
+}
+
+.app-update-notes h4,
+.app-update-notes h5 {
+	margin: var(--space-3) 0 var(--space-1);
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 600;
+}
+
+.app-update-notes h4:first-child,
+.app-update-notes h5:first-child {
+	margin-top: 0;
+}
+
+.app-update-notes ul,
+.app-update-notes ol {
+	margin: 0 0 var(--space-2);
+	padding-left: var(--space-6);
+}
+
+.app-update-notes li + li {
+	margin-top: var(--space-1);
+}
+
+.app-update-notes code {
+	padding: 0 var(--space-1);
+	border-radius: var(--radius-xs);
+	background: var(--panel-3);
+	color: var(--fg);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+.app-update-notes-empty {
+	margin: 0;
+	color: var(--quiet);
+}
+
+.app-update-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: var(--space-2);
+	flex: none;
+	padding: var(--space-3) var(--space-4) var(--space-4);
+	border-top: 1px solid var(--line);
 }

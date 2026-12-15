@@ -14,10 +14,12 @@
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { removeTestDir } from "./test-cleanup.mjs";
 
 const require = createRequire(import.meta.url);
 const electron = require("electron");
@@ -118,7 +120,7 @@ if (strict && debtTotal > 0) {
 }
 
 
-await rm(work, { recursive: true, force: true });
+await removeTestDir(work);
 await mkdir(userData, { recursive: true });
 
 if (withBanner) {
@@ -180,6 +182,16 @@ for (const { view, data } of report) {
   if (data.activeView !== view) {
     findings.push({ sev: "major", view, msg: `切页失败：当前显示的是 ${data.activeView}` });
   }
+  if (
+    data.primaryNav &&
+    (data.primaryNav.count !== 1 || data.primaryNav.active !== data.primaryNav.expected)
+  ) {
+    findings.push({
+      sev: "major",
+      view,
+      msg: `主导航高亮应指向 ${data.primaryNav.expected}，实际 ${data.primaryNav.count} 个（${data.primaryNav.active}）`,
+    });
+  }
   if (data.docScroll?.overflowX) {
     findings.push({ sev: "blocker", view, msg: `出现横向滚动条（${data.docScroll.scrollW} > ${data.viewport.w}）` });
   }
@@ -202,6 +214,22 @@ for (const { view, data } of report) {
       view,
       msg: `舞台动画没有播放：hidden ${data.stageVideo.hidden} / paused ${data.stageVideo.paused} / readyState ${data.stageVideo.readyState} / error ${data.stageVideo.error} / ${data.stageVideo.src}`,
     });
+  }
+  if (data.titlebar?.update && !data.titlebar.update.hidden) {
+    if (data.titlebar.update.appRegion !== "no-drag") {
+      findings.push({
+        sev: "blocker",
+        view,
+        msg: `标题栏更新按钮未脱离拖拽区（app-region=${data.titlebar.update.appRegion || "空"}），点击会被窗口拖拽拦截`,
+      });
+    }
+    if (data.titlebar.update.right > data.titlebar.controls.left) {
+      findings.push({
+        sev: "major",
+        view,
+        msg: `标题栏更新按钮与窗口控制区重叠：right ${data.titlebar.update.right} > controls.left ${data.titlebar.controls.left}`,
+      });
+    }
   }
   for (const t of data.tinyText ?? []) {
     findings.push({ sev: "minor", view, msg: `字号 ${t.fontSize}px < 11px：${t.el}` });
@@ -242,7 +270,7 @@ if (toast?.error) {
   if (shown.w < 120 || shown.h < 20) {
     findings.push({ sev: "major", view: "toast", msg: `回执尺寸异常 ${shown.w}×${shown.h}` });
   }
-  if (shown.right > 900 + 1 || shown.bottom > 560 + 1 || shown.w > 900) {
+  if (shown.right > 1000 + 1 || shown.bottom > 640 + 1 || shown.w > 1000) {
     findings.push({ sev: "major", view: "toast", msg: `回执超出窗口：right ${shown.right} / bottom ${shown.bottom}` });
   }
   if (shiftsLayout) {

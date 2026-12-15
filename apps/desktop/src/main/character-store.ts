@@ -14,8 +14,9 @@
  *  - **安装是原子的**。先写 staging，再换目录；旧版落到 `.previous/<id>`，失败可回退。
  */
 
-import { mkdir, readFile, rm, writeFile, readdir, rename } from "node:fs/promises";
-import { existsSync, readdirSync } from "node:fs";
+import { lstat, mkdir, readFile, rm, writeFile, readdir, rename } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { zip } from "fflate";
 
@@ -30,6 +31,7 @@ import {
 } from "@desktop-pet/core";
 
 import { mediaUrl } from "./media-url";
+import { writeFileAtomic } from "./atomic-file";
 import { readZipSafely } from "./zip-safe";
 import type {
   ActionView,
@@ -51,13 +53,74 @@ export const STATE_MANIFEST = "states.json";
 const installQueues = new Map<string, Promise<unknown>>();
 
 function serializeInstall<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const previous = installQueues.get(key) ?? Promise.resolve();
+  // ID 在 Windows/macOS 上大小写不敏感，跨平台角色库也禁止仅大小写不同的重名。
+  const lockKey = path.resolve(key).toLowerCase();
+  const previous = installQueues.get(lockKey) ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(() => task());
-  installQueues.set(key, next);
+  installQueues.set(lockKey, next);
   return next.finally(() => {
-    if (installQueues.get(key) === next) installQueues.delete(key);
+    if (installQueues.get(lockKey) === next) installQueues.delete(lockKey);
   });
 }
+
+export type CharacterDiagnosticLevel = "info" | "warn" | "error";
+
+export type CharacterDiagnosticReporter = (
+  level: CharacterDiagnosticLevel,
+  event: string,
+  data?: Record<string, unknown>,
+  error?: unknown,
+) => void;
+
+let diagnosticReporter: CharacterDiagnosticReporter | undefined;
+
+/** 主进程装配诊断日志后注入；纯函数单测不依赖 Electron/诊断模块。 */
+export function setCharacterStoreDiagnosticsReporter(
+  reporter: CharacterDiagnosticReporter | undefined,
+): void {
+  diagnosticReporter = reporter;
+}
+
+function reportDiagnostic(
+  level: CharacterDiagnosticLevel,
+  event: string,
+  data?: Record<string, unknown>,
+  error?: unknown,
+): void {
+  try {
+    diagnosticReporter?.(level, event, data, error);
+  } catch {
+    /* 上报失败不能反向影响角色安装 */
+  }
+}
+
+interface CharacterTransaction {
+  version: 1;
+  op: "install" | "rollback";
+  id: string;
+  startedAt: number;
+  /** install：根目录下的完整 staging 目录名。 */
+  staging?: string;
+  /** install：移走旧 .previous 时的临时备份名（位于 .previous/ 下）。 */
+  oldPreviousBackup?: string;
+  hadDest?: boolean;
+  hadPrevious?: boolean;
+  oldVersion?: string;
+  newVersion?: string;
+  /** rollback：当前版本暂存目录名（位于根目录下）。 */
+  trash?: string;
+}
+
+export interface CharacterRecoveryResult {
+  id: string;
+  operation: "install" | "rollback";
+  status: "committed" | "restored" | "discarded" | "failed";
+  detail?: string;
+}
+
+const TRANSACTION_DIR = ".transactions";
+const ORPHAN_STAGING_MS = 24 * 60 * 60 * 1000;
+const SCAN_FAILURE_ID = "__scan__";
 
 /** 单包动作数上限：防止清单重复引用同一文件把磁盘放大。 */
 export const MAX_ACTIONS = 500;
@@ -226,6 +289,18 @@ function newId(): string {
 function cleanId(v: unknown): string | undefined {
   const s = typeof v === "string" ? v.trim() : "";
   return ID_RE.test(s) ? s : undefined;
+}
+
+function isNodeErrorCode(error: unknown, code: string): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === code;
+}
+
+function isCaseInsensitivePlatform(): boolean {
+  return process.platform === "win32" || process.platform === "darwin";
+}
+
+function roleKey(id: string): string {
+  return isCaseInsensitivePlatform() ? id.toLowerCase() : id;
 }
 
 function cleanVersion(v: unknown): string | undefined {
@@ -719,7 +794,7 @@ function rebase(imported: ImportedCharacter, dir: string): ImportedCharacter {
 }
 
 async function writeIndex(dir: string, imported: ImportedCharacter): Promise<void> {
-  await writeFile(
+  await writeFileAtomic(
     path.join(dir, "index.json"),
     JSON.stringify(
       {
@@ -731,12 +806,163 @@ async function writeIndex(dir: string, imported: ImportedCharacter): Promise<voi
       null,
       2,
     ),
-    "utf8",
   );
 }
 
 function previousDir(root: string, id: string): string {
   return path.join(root, ".previous", id);
+}
+
+function transactionDir(root: string): string {
+  return path.join(root, TRANSACTION_DIR);
+}
+
+function transactionFile(root: string, id: string): string {
+  return path.join(transactionDir(root), `${id}.json`);
+}
+
+function safeRelativeName(base: string, name: unknown): string | undefined {
+  if (typeof name !== "string" || !name || name === "." || name === "..") return undefined;
+  if (path.basename(name) !== name || name.includes("/") || name.includes("\\")) return undefined;
+  const full = path.resolve(base, name);
+  const rel = path.relative(path.resolve(base), full);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+  return full;
+}
+
+function usableCharacterDir(dir: string, expectedId?: string): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(dir, "index.json"), "utf8")) as {
+      view?: {
+        id?: unknown;
+        name?: unknown;
+        actions?: unknown;
+        groups?: unknown;
+      };
+      actionFiles?: unknown;
+    };
+    if (!raw || typeof raw !== "object" || !raw.view || typeof raw.view !== "object") {
+      return false;
+    }
+    if (
+      typeof raw.view.id !== "string" ||
+      !raw.view.id ||
+      (expectedId !== undefined && raw.view.id !== expectedId) ||
+      typeof raw.view.name !== "string" ||
+      !Array.isArray(raw.view.actions) ||
+      raw.view.actions.length === 0 ||
+      !Array.isArray(raw.view.groups) ||
+      !raw.actionFiles ||
+      typeof raw.actionFiles !== "object" ||
+      Array.isArray(raw.actionFiles)
+    ) {
+      return false;
+    }
+    const files = Object.values(raw.actionFiles);
+    if (files.length === 0) return false;
+    for (const value of files) {
+      if (typeof value !== "string" || !value.trim()) return false;
+      const base = value.replace(/\\/g, "/").split("/").pop();
+      if (!base || !existsSync(path.join(dir, base))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function writeTransaction(root: string, transaction: CharacterTransaction): Promise<void> {
+  await writeFileAtomic(
+    transactionFile(root, transaction.id),
+    JSON.stringify(transaction, null, 2),
+  );
+}
+
+async function readTransaction(
+  root: string,
+  id: string,
+): Promise<CharacterTransaction | undefined> {
+  const dir = transactionDir(root);
+  try {
+    const info = await lstat(dir);
+    if (!info.isDirectory()) {
+      throw new Error("角色事务路径不是目录");
+    }
+  } catch (error) {
+    if (isNodeErrorCode(error, "ENOENT")) return undefined;
+    throw new Error(`无法读取角色事务目录：${String(error)}`);
+  }
+
+  let text: string;
+  try {
+    text = await readFile(transactionFile(root, id), "utf8");
+  } catch (error) {
+    if (isNodeErrorCode(error, "ENOENT")) return undefined;
+    throw new Error(`无法读取角色事务日志：${String(error)}`);
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`角色事务日志损坏：${String(error)}`);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("角色事务日志不是对象");
+  }
+  const txn = raw as Record<string, unknown>;
+  if (
+    txn.version !== 1 ||
+    (txn.op !== "install" && txn.op !== "rollback") ||
+    txn.id !== id
+  ) {
+    throw new Error("角色事务日志字段不合法");
+  }
+  if (cleanId(id) !== id) throw new Error("角色事务日志的 id 非规范值");
+  if (
+    typeof txn.startedAt !== "number" ||
+    !Number.isFinite(txn.startedAt) ||
+    txn.startedAt < 0
+  ) {
+    throw new Error("角色事务日志的 startedAt 不合法");
+  }
+  for (const field of ["hadDest", "hadPrevious"] as const) {
+    if (txn[field] !== undefined && typeof txn[field] !== "boolean") {
+      throw new Error(`角色事务日志的 ${field} 不合法`);
+    }
+  }
+  for (const field of ["oldVersion", "newVersion"] as const) {
+    if (txn[field] !== undefined && typeof txn[field] !== "string") {
+      throw new Error(`角色事务日志的 ${field} 不合法`);
+    }
+  }
+  if (txn.op === "install") {
+    const staging = safeRelativeName(root, txn.staging);
+    if (!staging || typeof txn.staging !== "string" || !txn.staging.startsWith(".staging-")) {
+      throw new Error("角色事务日志的 staging 路径不合法");
+    }
+    if (txn.oldPreviousBackup !== undefined) {
+      const previousRoot = path.dirname(previousDir(root, id));
+      const backup = safeRelativeName(previousRoot, txn.oldPreviousBackup);
+      if (
+        !backup ||
+        typeof txn.oldPreviousBackup !== "string" ||
+        !txn.oldPreviousBackup.startsWith(".old-")
+      ) {
+        throw new Error("角色事务日志的 oldPreviousBackup 路径不合法");
+      }
+    }
+  } else {
+    const trash = safeRelativeName(root, txn.trash);
+    if (!trash || typeof txn.trash !== "string" || !txn.trash.startsWith(".trash-")) {
+      throw new Error("角色事务日志的 trash 路径不合法");
+    }
+  }
+  return txn as unknown as CharacterTransaction;
+}
+
+async function removeTransaction(root: string, id: string): Promise<void> {
+  await rm(transactionFile(root, id), { force: true });
 }
 
 /**
@@ -935,6 +1161,29 @@ export async function buildExportPack(character: ImportedCharacter): Promise<Exp
 }
 
 /** 原子安装：先写 staging，再换目录；旧版保留在 `.previous/<id>`。 */
+async function findCaseCollision(root: string, id: string): Promise<string | undefined> {
+  const folded = id.toLowerCase();
+  for (const dir of [root, path.join(root, ".previous")]) {
+    let entries: Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (isNodeErrorCode(error, "ENOENT")) continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (
+        entry.name !== id &&
+        entry.name.toLowerCase() === folded
+      ) {
+        return entry.name;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** 原子安装：先写 staging，再换目录；旧版保留在 `.previous/<id>`。 */
 async function installCopy(
   raw: RawPack,
   entries: Map<string, Entry>,
@@ -942,9 +1191,13 @@ async function installCopy(
   id: string,
   source: PackSource,
 ): Promise<ImportedCharacter> {
-  return serializeInstall(path.join(root, id), () =>
-    installCopyUnlocked(raw, entries, root, id, source),
-  );
+  return serializeInstall(path.join(root, id), async () => {
+    const recovered = await recoverCharacterTransactionUnlocked(root, id);
+    if (recovered?.status === "failed") {
+      throw new PackError(`角色「${id}」上次安装未完成且自动恢复失败`, "RECOVERY_FAILED");
+    }
+    return installCopyUnlocked(raw, entries, root, id, source);
+  });
 }
 
 async function installCopyUnlocked(
@@ -959,49 +1212,105 @@ async function installCopyUnlocked(
     throw new PackError(`角色 id 越界：${id}`, "BAD_ID");
   }
 
+  const collision = await findCaseCollision(root, id);
+  if (collision) {
+    throw new PackError(
+      `角色 id「${id}」与已有角色「${collision}」仅大小写不同，请换一个 id`,
+      "ID_COLLISION",
+    );
+  }
+
   let previousVersion: string | undefined;
   const existing = await readIndex(root, id).catch(() => undefined);
+  if (existing && existing.view.id !== id) {
+    throw new PackError(
+      `角色目录「${id}」中的身份是「${existing.view.id}」，拒绝自动覆盖`,
+      "ID_COLLISION",
+    );
+  }
   if (existing) previousVersion = existing.meta.version;
 
-  const staging = path.join(root, `.staging-${id}-${Date.now()}`);
+  const startedAt = Date.now();
+  const suffix = randomUUID().slice(0, 8);
+  const staging = path.join(root, `.staging-${id}-${startedAt}-${suffix}`);
   const previous = previousDir(root, id);
-  await mkdir(staging, { recursive: true });
-  let movedOld = false;
-  let installed = false;
+  const backupName = `.old-${id}-${startedAt}-${suffix}`;
+  const previousBackup = path.join(path.dirname(previous), backupName);
 
   try {
+    await mkdir(staging, { recursive: true });
     const built = await materialize(raw, entries, { kind: "copy", dest: staging }, id, source);
-
-    await mkdir(path.dirname(previous), { recursive: true });
-    if (existsSync(dest)) {
-      await rm(previous, { recursive: true, force: true });
-      await rename(dest, previous);
-      movedOld = true;
-    }
-    try {
-      await rename(staging, dest);
-      installed = true;
-    } catch (e) {
-      // 新目录没换上去：把旧版放回去，保证桌面上那只不消失
-      if (movedOld) await rename(previous, dest).catch(() => undefined);
-      throw e;
-    }
-
     const fixed = rebase(built, dest);
     fixed.updated = Boolean(existing);
     fixed.previousVersion = previousVersion;
-    await writeIndex(dest, fixed);
-    await writePackArchive(dest, entries);
-    return fixed;
-  } catch (e) {
-    // 目录已经换上去但 index/pack.zip 没写完：删掉半成品并把旧版换回来。
-    if (installed && existsSync(dest)) {
-      await rm(dest, { recursive: true, force: true }).catch(() => undefined);
-      if (movedOld && existsSync(previous)) {
-        await rename(previous, dest).catch(() => undefined);
+
+    // 先把新目录补齐到"脱离 staging 也能独立加载"的完整状态，再做任何换目录操作。
+    await writeIndex(staging, fixed);
+    await writePackArchive(staging, entries);
+
+    const hadDest = existsSync(dest);
+    const hadPrevious = existsSync(previous);
+    const transaction: CharacterTransaction = {
+      version: 1,
+      op: "install",
+      id,
+      startedAt,
+      staging: path.basename(staging),
+      ...(hadPrevious ? { oldPreviousBackup: backupName } : {}),
+      hadDest,
+      hadPrevious,
+      ...(previousVersion ? { oldVersion: previousVersion } : {}),
+      ...(fixed.meta.version ? { newVersion: fixed.meta.version } : {}),
+    };
+    await mkdir(transactionDir(root), { recursive: true });
+    await writeTransaction(root, transaction);
+    await mkdir(path.dirname(previous), { recursive: true });
+
+    try {
+      if (hadPrevious) await rename(previous, previousBackup);
+      if (hadDest) await rename(dest, previous);
+      await rename(staging, dest);
+    } catch (error) {
+      const recovered = await recoverCharacterTransactionUnlocked(root, id);
+      if (recovered?.status !== "committed") throw error;
+      fixed.portrait = findPortrait(dest);
+      return fixed;
+    }
+
+    fixed.portrait = findPortrait(dest);
+    // 提交后的清理失败不推翻已经完整落盘的新版本；保留 journal 让下次启动继续清理。
+    let cleaned = true;
+    if (existsSync(previousBackup)) {
+      try {
+        await rm(previousBackup, { recursive: true, force: true });
+      } catch (error) {
+        cleaned = false;
+        reportDiagnostic(
+          "warn",
+          "character-transaction-cleanup-failed",
+          { id, path: previousBackup },
+          error,
+        );
       }
     }
-    await rm(staging, { recursive: true, force: true });
+    if (cleaned) {
+      try {
+        await removeTransaction(root, id);
+      } catch (error) {
+        reportDiagnostic(
+          "warn",
+          "character-transaction-cleanup-failed",
+          { id, path: transactionFile(root, id) },
+          error,
+        );
+      }
+    }
+    return fixed;
+  } catch (e) {
+    // 只有事务日志不存在时才丢弃 staging；恢复失败时它是最后一份可恢复数据。
+    if (!existsSync(transactionFile(root, id))) {
+      await rm(staging, { recursive: true, force: true });
+    }
     throw e;
   }
 }
@@ -1018,10 +1327,11 @@ export async function installEntries(
   id: string,
   source: Exclude<PackSource, "builtin"> = "imported",
 ): Promise<ImportedCharacter> {
-  if (!cleanId(id)) throw new PackError(`角色 id 非法：${id}`, "BAD_ID");
+  const clean = cleanId(id);
+  if (!clean) throw new PackError(`角色 id 非法：${id}`, "BAD_ID");
   const entries = indexEntries(files);
   const raw = parsePack(entries);
-  return installCopy(raw, entries, charactersRoot, id, source);
+  return installCopy(raw, entries, charactersRoot, clean, source);
 }
 
 /**
@@ -1112,8 +1422,9 @@ export async function importPack(
     );
   }
 
-  const id = opts.targetId ?? raw.meta.packId ?? newId();
-  if (!cleanId(id)) throw new PackError(`角色 id 非法：${id}`, "BAD_ID");
+  const requestedId = opts.targetId ?? raw.meta.packId ?? newId();
+  const id = cleanId(requestedId);
+  if (!id) throw new PackError(`角色 id 非法：${requestedId}`, "BAD_ID");
   const source = opts.source ?? "imported";
   return installCopy(raw, entries, charactersRoot, id, source);
 }
@@ -1135,10 +1446,36 @@ export async function rollbackInstalled(
   charactersRoot: string,
   id: string,
 ): Promise<ImportedCharacter | undefined> {
-  if (!cleanId(id)) return undefined;
-  return serializeInstall(path.join(charactersRoot, id), () =>
-    rollbackUnlocked(charactersRoot, id),
-  );
+  const clean = cleanId(id);
+  if (!clean) return undefined;
+  return serializeInstall(path.join(charactersRoot, clean), async () => {
+    const recovered = await recoverCharacterTransactionUnlocked(charactersRoot, clean);
+    if (recovered?.status === "failed") {
+      throw new PackError(`角色「${clean}」上次操作未完成且自动恢复失败`, "RECOVERY_FAILED");
+    }
+    return rollbackUnlocked(charactersRoot, clean);
+  });
+}
+
+/**
+ * 删除一次尚未被业务状态确认的安装（例如热更新装了新角色但还没写 state 就崩溃）。
+ *
+ * 只负责当前目录，不动 `.previous`：若用户本来就有上一版，应调用
+ * `rollbackInstalled` 恢复，而不是把当前版本和新回退目标一起抹掉。
+ */
+export async function removeInstalled(charactersRoot: string, id: string): Promise<boolean> {
+  const clean = cleanId(id);
+  if (!clean) return false;
+  return serializeInstall(path.join(charactersRoot, clean), async () => {
+    const recovered = await recoverCharacterTransactionUnlocked(charactersRoot, clean);
+    if (recovered?.status === "failed") {
+      throw new PackError(`角色「${clean}」上次操作未完成且自动恢复失败`, "RECOVERY_FAILED");
+    }
+    const dest = path.join(charactersRoot, clean);
+    if (!existsSync(dest)) return false;
+    await quarantineCharacterDir(charactersRoot, clean, dest, "removed");
+    return true;
+  });
 }
 
 async function rollbackUnlocked(
@@ -1147,22 +1484,439 @@ async function rollbackUnlocked(
 ): Promise<ImportedCharacter | undefined> {
   const dest = path.join(charactersRoot, id);
   const previous = previousDir(charactersRoot, id);
-  if (!existsSync(previous)) return undefined;
+  if (!usableCharacterDir(previous, id)) return undefined;
 
-  const trash = path.join(charactersRoot, `.trash-${id}-${Date.now()}`);
-  if (existsSync(dest)) await rename(dest, trash);
+  const startedAt = Date.now();
+  const trash = path.join(
+    charactersRoot,
+    `.trash-${id}-${startedAt}-${randomUUID().slice(0, 8)}`,
+  );
+  const transaction: CharacterTransaction = {
+    version: 1,
+    op: "rollback",
+    id,
+    startedAt,
+    trash: path.basename(trash),
+  };
+  await mkdir(transactionDir(charactersRoot), { recursive: true });
+  await writeTransaction(charactersRoot, transaction);
   try {
+    if (existsSync(dest)) await rename(dest, trash);
     await rename(previous, dest);
-  } catch (e) {
-    if (existsSync(trash)) await rename(trash, dest).catch(() => undefined);
-    throw e;
+  } catch (error) {
+    const recovered = await recoverCharacterTransactionUnlocked(charactersRoot, id);
+    if (recovered?.status === "committed") {
+      return readIndex(charactersRoot, id);
+    }
+    throw error;
   }
-  await rm(trash, { recursive: true, force: true });
+
+  let cleaned = true;
+  try {
+    await rm(trash, { recursive: true, force: true });
+  } catch (error) {
+    cleaned = false;
+    reportDiagnostic("warn", "character-transaction-cleanup-failed", { id, path: trash }, error);
+  }
+  if (cleaned) {
+    try {
+      await removeTransaction(charactersRoot, id);
+    } catch (error) {
+      reportDiagnostic(
+        "warn",
+        "character-transaction-cleanup-failed",
+        { id, path: transactionFile(charactersRoot, id) },
+        error,
+      );
+    }
+  }
   return readIndex(charactersRoot, id);
 }
 
+async function recoverCharacterTransactionUnlocked(
+  root: string,
+  id: string,
+): Promise<CharacterRecoveryResult | undefined> {
+  let transaction: CharacterTransaction | undefined;
+  try {
+    transaction = await readTransaction(root, id);
+  } catch (error) {
+    reportDiagnostic("error", "character-recovery-failed", { id, stage: "read-journal" }, error);
+    return {
+      id,
+      operation: "install",
+      status: "failed",
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (!transaction) return undefined;
+
+  let result: CharacterRecoveryResult;
+  try {
+    result =
+      transaction.op === "install"
+        ? await recoverInstallTransaction(root, transaction)
+        : await recoverRollbackTransaction(root, transaction);
+  } catch (error) {
+    reportDiagnostic(
+      "error",
+      "character-recovery-failed",
+      { id, operation: transaction.op },
+      error,
+    );
+    return {
+      id,
+      operation: transaction.op,
+      status: "failed",
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  const level = result.status === "restored" || result.status === "discarded" ? "warn" : "info";
+  reportDiagnostic(level, `character-recovery-${result.status}`, {
+    id,
+    operation: result.operation,
+    ...(result.detail ? { detail: result.detail } : {}),
+  });
+  return result;
+}
+
+async function recoverInstallTransaction(
+  root: string,
+  transaction: CharacterTransaction,
+): Promise<CharacterRecoveryResult> {
+  const { id } = transaction;
+  const dest = path.join(root, id);
+  const previous = previousDir(root, id);
+  const staging = safeRelativeName(root, transaction.staging);
+  const previousRoot = path.dirname(previous);
+  const backup = transaction.oldPreviousBackup
+    ? safeRelativeName(previousRoot, transaction.oldPreviousBackup)
+    : undefined;
+  if (!staging) throw new Error("角色安装日志缺少合法 staging 路径");
+
+  const stagingExists = existsSync(staging);
+  const destUsable = usableCharacterDir(dest, id);
+  const previousUsable = usableCharacterDir(previous, id);
+  const backupUsable = backup ? usableCharacterDir(backup, id) : false;
+
+  if (!stagingExists) {
+    if (destUsable) {
+      if (transaction.hadDest && !previousUsable) {
+        if (existsSync(previous)) {
+          await quarantineCharacterDir(root, id, previous, "previous-incomplete");
+        }
+        if (backupUsable && backup) {
+          await rename(backup, previous);
+        } else if (backup && existsSync(backup)) {
+          await quarantineCharacterDir(root, id, backup, "previous-backup");
+        }
+      } else if (backup && existsSync(backup)) {
+        await quarantineCharacterDir(root, id, backup, "previous-backup");
+      }
+      if (!transaction.hadDest && existsSync(previous) && !previousUsable) {
+        await quarantineCharacterDir(root, id, previous, "previous-incomplete");
+      }
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "install",
+        status: "committed",
+        detail: "新目录已完整换入，补齐提交收尾",
+      };
+    }
+
+    if (previousUsable) {
+      await quarantineCharacterDir(root, id, dest, "partial");
+      await rename(previous, dest);
+      if (backup && existsSync(backup)) {
+        if (!existsSync(previous) && backupUsable) await rename(backup, previous);
+        else await quarantineCharacterDir(root, id, backup, "previous-backup");
+      }
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "install",
+        status: "restored",
+        detail: "新目录不可用，已恢复上一版",
+      };
+    }
+
+    if (backupUsable && backup) {
+      await quarantineCharacterDir(root, id, dest, "partial");
+      await rename(backup, dest);
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "install",
+        status: "restored",
+        detail: "已使用旧回退备份恢复可加载角色",
+      };
+    }
+
+    throw new Error("新目录不可用，且没有可恢复的旧版本");
+  }
+
+  // staging 仍在：说明新版本尚未换入，恢复旧目录并丢弃这次安装。
+  if (!destUsable) {
+    if (previousUsable) {
+      await quarantineCharacterDir(root, id, dest, "partial");
+      await rename(previous, dest);
+      if (backup && existsSync(backup)) {
+        if (!existsSync(previous) && backupUsable) await rename(backup, previous);
+        else await quarantineCharacterDir(root, id, backup, "previous-backup");
+      }
+      await rm(staging, { recursive: true, force: true });
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "install",
+        status: "restored",
+        detail: "目录换入前中断，已还原旧版",
+      };
+    }
+
+    if (backupUsable && backup) {
+      await quarantineCharacterDir(root, id, dest, "partial");
+      await rename(backup, dest);
+      await rm(staging, { recursive: true, force: true });
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "install",
+        status: "restored",
+        detail: "旧目录缺失，已恢复更早的可加载备份",
+      };
+    }
+
+    if (usableCharacterDir(staging, id)) {
+      await quarantineCharacterDir(root, id, dest, "partial");
+      await rename(staging, dest);
+      if (backup && existsSync(backup)) {
+        await quarantineCharacterDir(root, id, backup, "previous-backup");
+      }
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "install",
+        status: "committed",
+        detail: "旧目录不可恢复，已提交完整 staging",
+      };
+    }
+
+    throw new Error("staging 与旧目录都不可用");
+  }
+
+  if (existsSync(previous) && !previousUsable) {
+    await quarantineCharacterDir(root, id, previous, "previous-incomplete");
+  }
+  if (backup && existsSync(backup)) {
+    if (!existsSync(previous) && backupUsable) await rename(backup, previous);
+    else await quarantineCharacterDir(root, id, backup, "previous-backup");
+  }
+  await rm(staging, { recursive: true, force: true });
+  await removeTransaction(root, id);
+  return {
+    id,
+    operation: "install",
+    status: "discarded",
+    detail: "新目录尚未换入，已丢弃 staging 并保留旧版",
+  };
+}
+
+async function recoverRollbackTransaction(
+  root: string,
+  transaction: CharacterTransaction,
+): Promise<CharacterRecoveryResult> {
+  const { id } = transaction;
+  const dest = path.join(root, id);
+  const previous = previousDir(root, id);
+  const trash = safeRelativeName(root, transaction.trash);
+  if (!trash) throw new Error("角色回退日志缺少合法 trash 路径");
+
+  const trashExists = existsSync(trash);
+  const trashUsable = trashExists && usableCharacterDir(trash, id);
+  const destUsable = usableCharacterDir(dest, id);
+  const previousUsable = usableCharacterDir(previous, id);
+
+  if (trashExists) {
+    if (destUsable && !previousUsable) {
+      await cleanupRollbackTrash(root, id, trash, trashUsable);
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "rollback",
+        status: "committed",
+        detail: "回退已完成，仅清理残留的当前版本",
+      };
+    }
+    if (!destUsable && previousUsable) {
+      await quarantineCharacterDir(root, id, dest, "rollback-partial");
+      await rename(previous, dest);
+      await cleanupRollbackTrash(root, id, trash, trashUsable);
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "rollback",
+        status: "committed",
+        detail: "回退中途中断，已补齐恢复上一版",
+      };
+    }
+    if (!destUsable && !previousUsable && trashUsable) {
+      await rename(trash, dest);
+      await removeTransaction(root, id);
+      return {
+        id,
+        operation: "rollback",
+        status: "restored",
+        detail: "上一版不可用，已还原回退前的角色",
+      };
+    }
+    if (!destUsable) {
+      throw new Error("回退事务中的当前版本与上一版均不可用，已保留现场");
+    }
+    // dest 与 previous 同时可用通常意味着未发生破坏性移动；保留当前 dest。
+    await cleanupRollbackTrash(root, id, trash, trashUsable);
+    await removeTransaction(root, id);
+    return {
+      id,
+      operation: "rollback",
+      status: "discarded",
+      detail: "检测到完整当前版本，未继续回退",
+    };
+  }
+
+  if (!destUsable && previousUsable) {
+    await rename(previous, dest);
+    await removeTransaction(root, id);
+    return {
+      id,
+      operation: "rollback",
+      status: "committed",
+      detail: "回退换入后中断，已补齐恢复上一版",
+    };
+  }
+  if (destUsable) {
+    await removeTransaction(root, id);
+    return {
+      id,
+      operation: "rollback",
+      status: previousUsable ? "discarded" : "committed",
+      detail: previousUsable ? "目录尚未移动，已取消中断的回退" : "回退已完成，清理事务日志",
+    };
+  }
+  throw new Error("回退事务中没有可加载的角色目录");
+}
+
+async function cleanupRollbackTrash(
+  root: string,
+  id: string,
+  trash: string,
+  trashUsable: boolean,
+): Promise<void> {
+  if (!trashUsable) {
+    await quarantineCharacterDir(root, id, trash, "rollback-trash-incomplete");
+    return;
+  }
+  await rm(trash, { recursive: true, force: true });
+}
+
+async function quarantineCharacterDir(
+  root: string,
+  id: string,
+  dir: string,
+  label: string,
+): Promise<void> {
+  if (!existsSync(dir)) return;
+  const target = path.join(
+    root,
+    ".broken",
+    `${id}-${label}-${Date.now()}-${randomUUID().slice(0, 6)}`,
+  );
+  await mkdir(path.dirname(target), { recursive: true });
+  await rename(dir, target);
+}
+
+/**
+ * 扫描并恢复上次被强杀留下的角色目录事务。
+ *
+ * 与安装/回退公共 API 使用同一把按角色串行锁，不会和正在进行的操作抢目录。
+ */
+export async function recoverCharacterTransactions(
+  charactersRoot: string,
+): Promise<CharacterRecoveryResult[]> {
+  if (!existsSync(charactersRoot)) return [];
+  const dir = transactionDir(charactersRoot);
+  let files: string[];
+  try {
+    files = (await readdir(dir))
+      .filter((name) => name.toLowerCase().endsWith(".json"))
+      .sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      files = [];
+    } else {
+      reportDiagnostic("error", "character-recovery-failed", { stage: "scan-transactions" }, error);
+      return [
+        {
+          id: SCAN_FAILURE_ID,
+          operation: "install",
+          status: "failed",
+          detail: `无法读取角色事务目录：${error instanceof Error ? error.message : String(error)}`,
+        },
+      ];
+    }
+  }
+  const results: CharacterRecoveryResult[] = [];
+  let hasFailure = false;
+  for (const file of files) {
+    const id = file.slice(0, -5);
+    if (cleanId(id) !== id || file !== `${id}.json`) {
+      const detail = `无法识别角色事务文件名：${file}`;
+      reportDiagnostic("error", "character-recovery-failed", {
+        id,
+        stage: "scan-transactions",
+        detail,
+      });
+      results.push({ id, operation: "install", status: "failed", detail });
+      hasFailure = true;
+      continue;
+    }
+    const result = await serializeInstall(path.join(charactersRoot, id), () =>
+      recoverCharacterTransactionUnlocked(charactersRoot, id),
+    );
+    if (result) {
+      results.push(result);
+      if (result.status === "failed") hasFailure = true;
+    }
+  }
+  // 恢复失败时 staging 可能是唯一的半成品证据，先保留，等人工排查或下次重试。
+  if (!hasFailure) await pruneOrphanStaging(charactersRoot);
+  return results;
+}
+
+async function pruneOrphanStaging(charactersRoot: string): Promise<void> {
+  try {
+    const now = Date.now();
+    const entries = await readdir(charactersRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith(".staging-")) continue;
+      const full = path.join(charactersRoot, entry.name);
+      try {
+        if (now - statSync(full).mtimeMs < ORPHAN_STAGING_MS) continue;
+        await rm(full, { recursive: true, force: true });
+      } catch {
+        /* 单个残留清理失败不影响其他角色 */
+      }
+    }
+  } catch {
+    /* 根目录读不到时无事可做 */
+  }
+}
+
 export function hasPrevious(charactersRoot: string, id: string): boolean {
-  return cleanId(id) !== undefined && existsSync(previousDir(charactersRoot, id));
+  const clean = cleanId(id);
+  return clean !== undefined && usableCharacterDir(previousDir(charactersRoot, clean), clean);
 }
 
 /**
@@ -1240,8 +1994,21 @@ export async function loadInstalledAt(
 ): Promise<ImportedCharacter | undefined> {
   if (!existsSync(charactersRoot)) return undefined;
   // id 来自面板，当路径用前先挡一次上跳
-  if (!cleanId(id)) return undefined;
-  return readIndex(charactersRoot, id);
+  const clean = cleanId(id);
+  if (!clean) return undefined;
+  return serializeInstall(path.join(charactersRoot, clean), async () => {
+    const recovered = await recoverCharacterTransactionUnlocked(charactersRoot, clean);
+    if (recovered?.status === "failed") return undefined;
+    const loaded = await readIndex(charactersRoot, clean);
+    if (loaded && loaded.view.id !== clean) {
+      reportDiagnostic("error", "character-index-id-mismatch", {
+        id: clean,
+        found: loaded.view.id,
+      });
+      return undefined;
+    }
+    return loaded;
+  });
 }
 
 /** 已安装的角色清单（不加载动作文件，只读 index.json 的摘要）。 */
@@ -1249,7 +2016,20 @@ export async function listInstalled(
   charactersRoot: string,
 ): Promise<CharacterSummary[]> {
   if (!existsSync(charactersRoot)) return [];
-  const entries = await readdir(charactersRoot, { withFileTypes: true });
+  const recovery = await recoverCharacterTransactions(charactersRoot);
+  if (recovery.some((item) => item.id === SCAN_FAILURE_ID && item.status === "failed")) {
+    return [];
+  }
+  const failedIds = new Set(
+    recovery.filter((item) => item.status === "failed").map((item) => roleKey(item.id)),
+  );
+  let entries: Dirent[];
+  try {
+    entries = await readdir(charactersRoot, { withFileTypes: true });
+  } catch (error) {
+    reportDiagnostic("error", "character-recovery-failed", { stage: "scan-library" }, error);
+    return [];
+  }
   const dirs = entries
     .filter((e) => e.isDirectory() && !e.name.startsWith("."))
     .map((e) => e.name)
@@ -1257,6 +2037,7 @@ export async function listInstalled(
 
   const out: CharacterSummary[] = [];
   for (const dir of dirs) {
+    if (failedIds.has(roleKey(dir))) continue;
     const indexPath = path.join(charactersRoot, dir, "index.json");
     if (!existsSync(indexPath)) continue;
     try {
@@ -1264,6 +2045,13 @@ export async function listInstalled(
         view: CharacterView;
         meta?: PackMeta;
       };
+      if (raw.view.id !== dir) {
+        reportDiagnostic("error", "character-index-id-mismatch", {
+          id: dir,
+          found: raw.view.id,
+        });
+        continue;
+      }
       const meta: PackMeta = raw.meta ?? { id: raw.view.id, source: "imported", legacy: true };
       out.push({
         id: raw.view.id,

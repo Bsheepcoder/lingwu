@@ -15,6 +15,7 @@ import {
   type UnifiedState,
 } from "@desktop-pet/core";
 
+import { OPEN_VETTA_ICON } from "../../../shared/agent-icons";
 import { INGEST_PORTS, IngestServer, type IngestHello } from "../ingest-server";
 import type { PluginVettaService } from "../plugin-vetta";
 import { createOpenVettaPlugin } from "../plugins/open-vetta";
@@ -55,10 +56,10 @@ export interface OpenVettaAdapterOptions {
   appVersion?: string;
   now?: () => number;
   onChange?: () => void;
-  /** open-vetta 自己的插件 Release 服务；不传时不提供检查/下载动作。 */
+  /** open-vetta 自己的插件 Release 服务；不传时不提供检查动作。 */
   pluginService?: PluginVettaService;
-  /** 由宿主提供的打开安装包目录动作。 */
-  openFolder?: (folder: string) => Promise<void>;
+  /** 由宿主提供的剪贴板写入能力，用来复制安装提示词。 */
+  copyText?: (text: string) => void | Promise<void>;
   /** 显式替换连接插件实现。 */
   plugin?: AgentConnectionPlugin;
 }
@@ -66,6 +67,7 @@ export interface OpenVettaAdapterOptions {
 export class OpenVettaAdapter implements AgentAdapter {
   readonly id = "open-vetta";
   readonly displayName = "open-vetta";
+  readonly icon = OPEN_VETTA_ICON;
   readonly pluginConnection: AgentConnectionPlugin;
 
   private readonly ports: readonly number[];
@@ -75,6 +77,9 @@ export class OpenVettaAdapter implements AgentAdapter {
   private server: IngestServer | undefined;
   private ctx: AdapterContext | undefined;
   private running = false;
+  private connected = false;
+  private generation = 0;
+  private activeGeneration = 0;
   private lastError: string | undefined;
   private lastSeenAt = 0;
   private pluginVersion: string | undefined;
@@ -101,12 +106,12 @@ export class OpenVettaAdapter implements AgentAdapter {
             ...(hostVersion ? { hostVersion } : {}),
           };
         },
-        openFolder: opts.openFolder,
+        copyText: opts.copyText,
       });
   }
 
   isConnected(): boolean {
-    return this.lastSeenAt > 0 && this.now() - this.lastSeenAt <= 45_000;
+    return this.connected;
   }
 
   plugin(): { version?: string; connected: boolean; port?: number } {
@@ -127,25 +132,55 @@ export class OpenVettaAdapter implements AgentAdapter {
   }
 
   async start(ctx: AdapterContext): Promise<void> {
+    const generation = ++this.generation;
     this.ctx = ctx;
     const server = new IngestServer({
       appVersion: this.appVersion,
       ports: this.ports,
       now: this.now,
-      onHello: (meta) => this.noteHello(meta),
-      onEvents: (events, meta) => this.handleEvents(events, meta),
-      onActivity: () => this.onChange(),
+      onHello: (meta) => {
+        if (this.isActive(generation)) this.noteHello(meta);
+      },
+      onEvents: (events, meta) =>
+        this.isActive(generation) ? this.handleEvents(events, meta) : 0,
+      onActivity: () => {
+        if (this.isActive(generation)) this.onChange();
+      },
     });
-    const port = await server.start();
     this.server = server;
-    this.boundPort = port;
-    this.lastHostVersion = this.appVersion;
     this.running = true;
+    this.activeGeneration = generation;
+    this.connected = false;
+    this.lastSeenAt = 0;
+    this.pluginVersion = undefined;
+    this.boundPort = undefined;
+    this.lastHostVersion = undefined;
     this.lastError = undefined;
+    this.sessions.clear();
+    try {
+      const port = await server.start();
+      if (!this.isActive(generation) || this.server !== server) {
+        await server.stop().catch(() => {});
+        return;
+      }
+      this.boundPort = port;
+      this.lastHostVersion = this.appVersion;
+    } catch (error) {
+      if (this.server === server) {
+        this.server = undefined;
+        this.running = false;
+        this.activeGeneration = 0;
+      }
+      await server.stop().catch(() => {});
+      throw error;
+    }
   }
 
   async stop(): Promise<void> {
     this.running = false;
+    this.activeGeneration = 0;
+    this.generation += 1;
+    this.connected = false;
     this.lastSeenAt = 0;
     this.pluginVersion = undefined;
     this.sessions.clear();
@@ -175,18 +210,23 @@ export class OpenVettaAdapter implements AgentAdapter {
   }
 
   private noteHello(meta: IngestHello): void {
+    this.connected = true;
     this.lastSeenAt = this.now();
     if (meta.plugin?.version) this.pluginVersion = meta.plugin.version;
+  }
+
+  private isActive(generation: number): boolean {
+    return this.running && this.activeGeneration === generation && this.server !== undefined;
   }
 
   private handleEvents(events: unknown[], meta: IngestHello): number {
     const ctx = this.ctx;
     if (!ctx) return 0;
-    if (!this.isConnected() || meta.plugin?.version) this.noteHello(meta);
     let accepted = 0;
     for (const raw of events) {
       if (this.ingestOne(ctx, raw)) accepted += 1;
     }
+    if (accepted > 0) this.noteHello(meta);
     return accepted;
   }
 

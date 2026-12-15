@@ -2,11 +2,13 @@
  * open-vetta 桥接的 HTTP ingest（transport，不认识具体 Agent）。
  *
  * 绑定 127.0.0.1 固定端口段，只接受带 `X-Lingwu-Bridge: 1` 的本机桥接插件请求；
- * 拒绝带 Origin / Sec-Fetch-* 的浏览器请求。无配对码、无 token。
+ * 拒绝带 Origin 或网页 Fetch Metadata 的浏览器请求。无配对码、无 token。
  * 限流 20/s（突发 60）；请求体上限 64KB；只认 `lingwu-ingest/1`。
+ * 请求体读取与停机都有超时，避免半开连接长期占住端口或阻塞关闭。
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 
 export const INGEST_SCHEMA = "lingwu-ingest/1";
 export const INGEST_PORTS: readonly number[] = [18731, 18732, 18733, 18734, 18735, 18736, 18737, 18738, 18739, 18740];
@@ -15,6 +17,8 @@ export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_EVENTS_PER_BATCH = 200;
 export const RATE_LIMIT_PER_SEC = 20;
 export const RATE_LIMIT_BURST = 60;
+export const DEFAULT_BODY_TIMEOUT_MS = 5_000;
+export const DEFAULT_STOP_TIMEOUT_MS = 1_500;
 
 export interface IngestHello {
   plugin?: { id?: string; version?: string };
@@ -28,6 +32,10 @@ export interface IngestServerOptions {
   onHello?: (meta: IngestHello) => void;
   onActivity?: () => void;
   now?: () => number;
+  /** 单个请求读取完整 body 的最长时间，超时返回 408。 */
+  bodyTimeoutMs?: number;
+  /** stop() 等待活跃连接自行结束的宽限期，到期后强制关闭 socket。 */
+  stopTimeoutMs?: number;
 }
 
 export class IngestServer {
@@ -35,11 +43,16 @@ export class IngestServer {
   private boundPort: number | undefined;
   private lastEventAt: number | undefined;
   private readonly now: () => number;
+  private readonly bodyTimeoutMs: number;
+  private readonly stopTimeoutMs: number;
+  private readonly sockets = new Set<Socket>();
   private allowedTokens = RATE_LIMIT_BURST;
   private lastRefill = 0;
 
   constructor(private readonly opts: IngestServerOptions) {
     this.now = opts.now ?? (() => Date.now());
+    this.bodyTimeoutMs = Math.max(1, opts.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS);
+    this.stopTimeoutMs = Math.max(1, opts.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS);
   }
 
   port(): number | undefined {
@@ -68,6 +81,10 @@ export class IngestServer {
   private listenOn(port: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const server = createServer((req, res) => void this.handle(req, res));
+      server.on("connection", (socket) => {
+        this.sockets.add(socket);
+        socket.on("close", () => this.sockets.delete(socket));
+      });
       server.once("error", (error) => reject(error));
       server.listen(port, "127.0.0.1", () => {
         server.removeListener("error", reject);
@@ -82,7 +99,18 @@ export class IngestServer {
     this.server = undefined;
     this.boundPort = undefined;
     if (!server) return;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    server.closeIdleConnections();
+    const force = setTimeout(() => {
+      server.closeAllConnections();
+      for (const socket of this.sockets) socket.destroy();
+    }, this.stopTimeoutMs);
+    force.unref?.();
+    try {
+      await closed;
+    } finally {
+      clearTimeout(force);
+    }
   }
 
   private refill(now: number): void {
@@ -115,48 +143,59 @@ export class IngestServer {
 
   /**
    * 桥接头校验 + 浏览器页面请求拒绝。
-   * 缺头、带 Origin、或带 Sec-Fetch-Site（浏览器发起）按 403，不区分原因。
-   * 不拒绝 Sec-Fetch-Mode：Node/Electron 的 fetch 会自动附带。
+   * 缺头、带 Origin、或 Sec-Fetch-Site 不是 `none` 的请求按 403，不区分原因。
+   * open-vetta 0.6.53 的插件网络栈会附带 `Sec-Fetch-Site: none` 及 Mode/Dest；
+   * 网页内发起的请求则是 same-origin / same-site / cross-site。桥接头与无 Origin
+   * 仍是硬性前提，因此允许 `none` 不会放开普通网页访问。
    */
   private bridgeAllowed(req: IncomingMessage): boolean {
     const header = req.headers[BRIDGE_HEADER];
     if (header !== "1") return false;
     if (req.headers.origin !== undefined) return false;
-    if (req.headers["sec-fetch-site"] !== undefined) return false;
+    const fetchSite = req.headers["sec-fetch-site"];
+    if (fetchSite !== undefined && fetchSite !== "none") return false;
     return true;
   }
 
-  private readBody(req: IncomingMessage): Promise<{ ok: true; text: string } | { ok: false; code: 413 | 400 }> {
+  private readBody(
+    req: IncomingMessage,
+  ): Promise<{ ok: true; text: string } | { ok: false; code: 413 | 400 | 408 }> {
     return new Promise((resolve) => {
       const declared = Number(req.headers["content-length"]);
-      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-        req.resume();
-        resolve({ ok: false, code: 413 });
-        return;
-      }
       const chunks: Buffer[] = [];
       let size = 0;
       let done = false;
+      const finish = (result: { ok: true; text: string } | { ok: false; code: 413 | 400 | 408 }): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => finish({ ok: false, code: 408 }), this.bodyTimeoutMs);
+      timer.unref?.();
+      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        req.resume();
+        finish({ ok: false, code: 413 });
+        return;
+      }
       req.on("data", (chunk: Buffer) => {
         if (done) return;
         size += chunk.length;
         if (size > MAX_BODY_BYTES) {
-          done = true;
           req.resume();
-          resolve({ ok: false, code: 413 });
+          finish({ ok: false, code: 413 });
           return;
         }
         chunks.push(chunk);
       });
       req.on("end", () => {
-        if (done) return;
-        done = true;
-        resolve({ ok: true, text: Buffer.concat(chunks).toString("utf8") });
+        finish({ ok: true, text: Buffer.concat(chunks).toString("utf8") });
       });
       req.on("error", () => {
-        if (done) return;
-        done = true;
-        resolve({ ok: false, code: 400 });
+        finish({ ok: false, code: 400 });
+      });
+      req.on("aborted", () => {
+        finish({ ok: false, code: 400 });
       });
     });
   }
@@ -199,8 +238,13 @@ export class IngestServer {
       }
       const body = await this.readBody(req);
       if (!body.ok) {
-        if (body.code === 413) this.json(res, 413, { ok: false, error: "payload-too-large" });
-        else res.destroy();
+        if (body.code === 413) {
+          res.shouldKeepAlive = false;
+          this.json(res, 413, { ok: false, error: "payload-too-large" });
+        } else if (body.code === 408) {
+          res.shouldKeepAlive = false;
+          this.json(res, 408, { ok: false, error: "request-timeout" });
+        } else res.destroy();
         return;
       }
       let parsed: unknown;
@@ -234,8 +278,10 @@ export class IngestServer {
       }
       const meta = this.parseMeta(record);
       const accepted = Math.max(0, Math.min(eventsRaw.length, this.opts.onEvents(eventsRaw, meta)));
-      this.lastEventAt = this.now();
-      this.opts.onActivity?.();
+      if (accepted > 0) {
+        this.lastEventAt = this.now();
+        this.opts.onActivity?.();
+      }
       this.json(res, 200, { ok: true, dropped: eventsRaw.length - accepted });
     } catch {
       if (!res.headersSent) this.json(res, 500, { ok: false, error: "internal" });

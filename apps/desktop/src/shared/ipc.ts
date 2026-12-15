@@ -5,9 +5,11 @@
  */
 
 import type { AgentConfidence, UnifiedState } from "@desktop-pet/core";
+import type { AgentIconDataUrl } from "./agent-icons";
 import type { PerceptionSnapshot, PlacementCommand } from "./perception";
 
 export type { UnifiedState };
+export type { AgentIconDataUrl } from "./agent-icons";
 export type { PerceptionSnapshot, PlacementCommand } from "./perception";
 
 export type Rect = { x: number; y: number; width: number; height: number };
@@ -280,6 +282,11 @@ export interface AppUpdateStatus {
   canInstall: boolean;
   /** 发布页地址。 */
   releaseUrl: string;
+  /** 本次更新说明（来自更新清单里的 releaseNotes，可能是多版本合辑）。 */
+  releaseNotes?: string;
+  /** 发布标题与发布日期（若更新清单提供）。 */
+  releaseName?: string;
+  releaseDate?: string;
   /** 直接下载完成后的本地安装包路径（macOS 用）。 */
   downloadedPath?: string;
 }
@@ -318,6 +325,10 @@ export interface AgentSessionSummary {
   confidence: AgentConfidence;
   updatedAt: number;
   evidence?: string;
+  /** 解析出这条状态的证据类型（如会话日志、快照、插件事件）。 */
+  evidenceKind?: string;
+  /** 证据由该 Agent 的哪条采集通道提供。 */
+  evidenceSource?: string;
   /** 是否在活跃窗口内、参与焦点仲裁。 */
   active: boolean;
 }
@@ -338,35 +349,43 @@ export interface AgentStatus {
 /**
  * 接入插件的两类形态。
  *
- * - `observer`：随灵坞安装，只读观察 Agent 的落盘产物（日志/快照），不需要改 Agent；
- * - `reporter`：由该 Agent 自己的桥接插件主动上报（如 open-vetta）。
+ * - `observer`：连接时按需安装到灵坞本机，只读观察 Agent 的落盘产物（日志/快照）；
+ * - `reporter`：由该 Agent 自己的插件主动上报（如 open-vetta）。
  */
 export type AgentPluginKind = "observer" | "reporter";
 
-/** 每个 Agent 自己维护连接方式：内置观察，或在 Agent 侧安装自己的桥接插件。 */
+/** 每个 Agent 自己维护连接方式：装入灵坞本机，或复制提示词交给 Agent 自行安装。 */
 export type AgentPluginInstall =
-  | { type: "bundled" }
-  | { type: "bridge"; steps: string[] };
+  | { type: "local" }
+  | { type: "prompt"; steps: string[]; prompt: string };
 
 /** 详情页上可做的操作，由主进程声明、渲染层只负责画按钮。 */
 export type AgentPluginActionId =
   | "link"
   | "unlink"
+  | "uninstall"
   | "check"
   | "install"
   | "open"
   | "cancel-session"
-  | "open-folder";
+  | "open-folder"
+  | "copy-prompt";
 
 export interface AgentPluginView {
   id: string;
   name: string;
+  /** 该 Agent 自己的标识；缺失或非法时由面板显示通用兜底图标。 */
+  icon?: AgentIconDataUrl;
   kind: AgentPluginKind;
   /** 一句话说明它怎么工作。 */
   summary: string;
   /** 只读观察的位置（相对用户目录），主动上报插件为空。 */
   location?: string;
   install: AgentPluginInstall;
+  /** 本机观察插件是否已安装；主动上报插件仅在 Agent 侧插件握手成功后视为已安装。 */
+  installed: boolean;
+  /** 是否已与 Agent 建立实际数据通道（观察器运行，或上报插件握手成功）。 */
+  connected: boolean;
   linked: boolean;
   available: boolean;
   running: boolean;
@@ -375,6 +394,8 @@ export interface AgentPluginView {
   version?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
+  /** 安装或更新后需要重启对应 Agent 才生效。 */
+  restartRequired?: boolean;
   error?: string;
   /** 该插件对接到的会话（已按活跃度排序）。 */
   sessions: AgentSessionSummary[];
@@ -420,8 +441,6 @@ export interface OpenVettaPluginStatus {
   installedVersion?: string;
   latestVersion?: string;
   updateAvailable: boolean;
-  downloading?: boolean;
-  downloadedPath?: string;
   error?: string;
   checkedAt?: number;
   notes?: string[];
@@ -631,6 +650,8 @@ export type ApplyStage = "extract" | "characters" | "swap" | "state";
 
 export interface UpdateState {
   phase: UpdatePhase;
+  /** 恢复失败或状态不可读时停止所有更新操作，避免破坏现场。 */
+  blocked?: boolean;
   /** 包里的版本；没有可用包时等于 current。 */
   version: string;
   /** 当前实际生效的版本（可能是上次热更新上去的）。 */
@@ -706,6 +727,8 @@ export interface AutoStatus {
 export interface DebugStatus extends HostStatus {
   view: PanelView;
   characters: CharacterSummary[];
+  /** 设置最近一次写盘失败的可读原因；成功落盘后清空。 */
+  settingsSaveError?: string;
   /** 位置感知快照；服务未启动时 undefined。 */
   perception?: PerceptionSnapshot;
   /** 状态树正在观察哪个角色；没有指定时渲染层退回当前角色。 */
@@ -722,6 +745,15 @@ export interface DebugStatus extends HostStatus {
   agents?: AgentStatus;
   /** 应用本体自动更新状态。 */
   appUpdate?: AppUpdateStatus;
+}
+
+export interface DiagnosticsExportResult {
+  ok: boolean;
+  cancelled?: boolean;
+  fileName?: string;
+  bytes?: number;
+  message?: string;
+  error?: string;
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
@@ -745,6 +777,8 @@ export interface DebugBridge {
   setTray(on: boolean): Promise<DebugStatus>;
   /** 收起/展开左侧角色预览。 */
   setPreviewCollapsed(on: boolean): Promise<DebugStatus>;
+  /** 立即重试写入尚未落盘的设置。 */
+  retrySaveSettings(): Promise<DebugStatus>;
   useCharacter(id: string): Promise<DebugStatus>;
   importPack(): Promise<ImportResult>;
   /** 按 URL 导入角色包（HTTPS）。 */
@@ -755,6 +789,10 @@ export interface DebugBridge {
   applyUpdate(): Promise<ApplyResult>;
   /** 打开投递目录，让用户知道包该放哪儿。 */
   openUpdateFolder(): void;
+  /** 打开本地诊断日志目录，保留异常与关键操作证据。 */
+  openDiagnosticsFolder(): void;
+  /** 导出脱敏诊断 ZIP；用户取消时返回 cancelled。 */
+  exportDiagnostics(): Promise<DiagnosticsExportResult>;
   /** 用系统浏览器打开一个 HTTPS 链接（GitHub 授权页）。 */
   openExternal(url: string): void;
   /** 检查所有已安装角色的远程更新。 */
@@ -808,7 +846,7 @@ export interface DebugBridge {
   /** 兼容旧调用：等价于 setAgentLink(id) / 断开当前 id。 */
   setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
   /**
-   * 执行某个 Agent 插件声明的动作（检查更新、安装/下载、打开、打开目录、终止会话）。
+   * 执行某个 Agent 插件声明的动作（检查更新、复制提示词、安装、打开、终止会话）。
    * 主进程按 pluginId 路由到各 Agent 自己的实现，面板与 IPC 契约保持统一。
    */
   runAgentPluginAction(

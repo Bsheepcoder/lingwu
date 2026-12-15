@@ -2,12 +2,12 @@
  * 应用面板。**一个固定窗口，六个视图**。
  *
  * 四条尺寸规则（改之前先读）：
- *  1. **窗口尺寸固定 900×560**。切视图不改变窗口，所以左栏的角色永远是同一块、
+ *  1. **窗口尺寸固定 1000×640**。切视图不改变窗口，所以左栏的角色永远是同一块、
  *     同一个位置——"所有面板左侧不变"是这么落地的，不是靠每个视图自己画一遍。
  *  2. **无边框**。不要系统标题栏：它是这个产品里唯一一块"不属于这里"的灰。
  *     拖拽靠页面顶部一条 `-webkit-app-region: drag` 的窄带，关闭按钮在右上角。
  *  3. **左栏由页面画，不由主进程画**。主进程只管窗口多大。
- *  4. `useContentSize`：这 900×560 是内容区。
+ *  4. `useContentSize`：这 1000×640 是内容区。
  */
 
 import { app, BrowserWindow, dialog } from "electron";
@@ -35,8 +35,8 @@ import type {
   PanelView,
 } from "../shared/ipc";
 
-const WIDTH = 900;
-const HEIGHT = 560;
+const WIDTH = 1000;
+const HEIGHT = 640;
 
 export class DevPanel {
   private win: BrowserWindow | undefined;
@@ -67,6 +67,8 @@ export class DevPanel {
       sync: () => GitHubSyncStatus;
       /** 按 URL 导入（网络实现在 main 里，面板只负责回执）。 */
       importUrl: (url: string) => Promise<ImportResult>;
+      /** 面板获得焦点时通知主进程；用于节流刷新应用更新状态。 */
+      onFocus?: () => void;
       /**
        * 只有 main 能装配的那几块状态（感知、Agent、应用更新）。
        *
@@ -121,6 +123,7 @@ export class DevPanel {
     // 和桌宠窗同一个坑：`ready-to-show` 不保证会来。两条路都铺。
     this.win.once("ready-to-show", () => this.show());
     void this.win.loadFile(this.htmlPath);
+    this.win.on("focus", () => this.opts.onFocus?.());
     this.win.webContents.on("did-finish-load", () => {
       this.show();
       void this.pushStatus();
@@ -384,6 +387,8 @@ export class DevPanel {
    * 所以缓存 1 秒：只有真的导入/切换角色时才需要重读。
    */
   private cache: { at: number; list: CharacterSummary[] } | undefined;
+  /** 状态组装是异步的；只让最后一次请求落到窗口，避免旧视图晚到把新页切回去。 */
+  private pushSeq = 0;
 
   async build(): Promise<DebugStatus> {
     const now = Date.now();
@@ -409,8 +414,14 @@ export class DevPanel {
 
   async pushStatus(): Promise<void> {
     if (!this.win || this.win.isDestroyed()) return;
+    const seq = ++this.pushSeq;
     const status = await this.build();
+    if (seq !== this.pushSeq) return;
     if (!this.win || this.win.isDestroyed()) return;
-    this.win.webContents.send("debug:status", status);
+    this.win.webContents.send("debug:status", {
+      ...status,
+      view: this.view,
+      treeCharacterId: this.treeCharacterId,
+    });
   }
 }

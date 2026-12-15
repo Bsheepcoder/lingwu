@@ -20,7 +20,6 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import { UNIFIED_STATES, type UnifiedState } from "@desktop-pet/core";
@@ -34,6 +33,7 @@ import {
   loadInstalled,
   loadInstalledAt,
   rollbackInstalled,
+  setCharacterStoreDiagnosticsReporter,
   toImportResult,
   type ImportedCharacter,
 } from "./character-store";
@@ -42,6 +42,12 @@ import { AppTray } from "./tray";
 import { PetWindow } from "./pet-window";
 import { PerceptionService } from "./perception";
 import { capturePngWithTimeout } from "./boot-wait";
+import {
+  describeDiagnosticError,
+  DiagnosticsLog,
+  installProcessErrorHandlers,
+  redactText,
+} from "./diagnostics";
 import { SettingsStore, isThemePref, isUpdateBehavior } from "./settings";
 import {
   allowMediaRoot,
@@ -54,6 +60,8 @@ import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { createAgentHost } from "./agents";
 import { buildAgentPlugins } from "./agents/plugin-view";
+import { AgentPluginLifecycle } from "./agents/plugin-lifecycle";
+import { AgentPluginStore } from "./agents/plugin-store";
 import {
   dispatchAgentPluginAction,
   isAgentPluginActionId,
@@ -61,7 +69,7 @@ import {
 } from "./agents/plugin-actions";
 import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
-import { PluginVettaService } from "./agents/plugin-vetta";
+import { PluginVettaService, removeLegacyPluginDownloads } from "./agents/plugin-vetta";
 import { loadSkillResource, skillWithCharacterContext } from "./character-skill";
 import { buildAgentBubble } from "../shared/bubble";
 import { createCharacterScaffold, createRepoFromCharacter, validateScaffoldInput } from "./character-scaffold";
@@ -79,6 +87,7 @@ import type {
   ApplyResult,
   CharacterSummary,
   DebugStatus,
+  DiagnosticsExportResult,
   ExportResult,
   GitHubSyncConfig,
   GitHubSyncTestInput,
@@ -148,17 +157,139 @@ function boot(): void {
   // 以中心为锚缩放会让窗口漂移，故每次尺寸落定后都按该位置重新对齐。
   let restorePos: { x: number; y: number } | undefined;
 
+  const userData = app.getPath("userData");
+  const diagnostics = new DiagnosticsLog({ directory: path.join(userData, "diagnostics") });
+  setCharacterStoreDiagnosticsReporter((level, event, data, error) => {
+    diagnostics.record(level, event, { data, error });
+  });
+  diagnostics.info("app-boot-start", {
+    version: APP_VERSION,
+    packaged: app.isPackaged,
+    platform: process.platform,
+  });
+
+  let fatalNoticeShown = false;
+  const showFatal = (title: string, error: unknown): void => {
+    if (fatalNoticeShown) return;
+    fatalNoticeShown = true;
+    const detail = error instanceof Error ? error.message : String(error);
+    try {
+      dialog.showErrorBox(
+        title,
+        `${detail}\n\n诊断记录已保存到：\n${diagnostics.directory}\n请保留该目录，便于定位问题。`,
+      );
+    } catch {
+      /* 弹窗失败不能覆盖诊断落盘 */
+    }
+  };
+
+  const stopProcessDiagnostics = installProcessErrorHandlers(process, diagnostics, {
+    onUncaughtException: (error) => {
+      showFatal("灵坞遇到未处理异常", error);
+      app.exit(1);
+    },
+  });
+  app.on("will-quit", () => {
+    diagnostics.info("app-quit");
+    stopProcessDiagnostics();
+  });
+  app.on("child-process-gone", (_event, details) => {
+    diagnostics.error("child-process-gone", undefined, {
+      type: details.type,
+      reason: details.reason,
+      exitCode: details.exitCode,
+      serviceName: details.serviceName,
+    });
+  });
+  app.on("web-contents-created", (_event, contents) => {
+    const currentUrl = (): string | undefined => {
+      try {
+        return contents.getURL();
+      } catch {
+        return undefined;
+      }
+    };
+    contents.on("render-process-gone", (_goneEvent, details) => {
+      diagnostics.error("renderer-process-gone", undefined, {
+        webContentsId: contents.id,
+        reason: details.reason,
+        exitCode: details.exitCode,
+        url: currentUrl(),
+      });
+    });
+    contents.on("unresponsive", () => {
+      diagnostics.warn("renderer-unresponsive", {
+        webContentsId: contents.id,
+        url: currentUrl(),
+      });
+    });
+    contents.on(
+      "did-fail-load",
+      (_loadEvent, errorCode, errorDescription, validatedURL, isMainFrame) => {
+        if (!isMainFrame || errorCode === -3) return;
+        diagnostics.warn("renderer-load-failed", {
+          webContentsId: contents.id,
+          errorCode,
+          errorDescription,
+          url: validatedURL,
+        });
+      },
+    );
+    contents.on("preload-error", (_preloadEvent, preloadPath, error) => {
+      diagnostics.error("renderer-preload-failed", error, {
+        webContentsId: contents.id,
+        preloadPath,
+      });
+    });
+  });
+
   // 设置要先读出来：启动位置、比例都靠它
-  const settings = new SettingsStore(path.join(app.getPath("userData"), "settings.json"));
+  const settings = new SettingsStore(path.join(userData, "settings.json"), (issue) => {
+    const level =
+      issue.event === "settings-read-failed" || issue.event === "settings-write-failed"
+        ? "error"
+        : "warn";
+    diagnostics.record(level, issue.event, {
+      error: issue.error,
+      data: {
+        file: issue.file,
+        ...(issue.backupPath ? { backupPath: issue.backupPath } : {}),
+      },
+    });
+  }, () => {
+    void panel?.pushStatus();
+  });
+  const settingsWriteError = (): string | undefined => {
+    const error = settings.getWriteError();
+    return error ? redactText(error.message || String(error)) : undefined;
+  };
+  const applyAutostart = (on: boolean): void => {
+    settings.setAutostart(on);
+    if (app.isPackaged) {
+      app.setLoginItemSettings({ openAtLogin: on, openAsHidden: true });
+    }
+  };
 
   // 本地热更新：update.json + zip 放在 userData/updates/ 里
-  const userData = app.getPath("userData");
   const updates = new UpdateService({
     inboxDir: path.join(userData, "updates"),
     appliedDir: path.join(userData, "update"),
     packaged: app.isPackaged,
     charactersRoot,
     devDistRoot: distRoot,
+    onDiagnostic: (level, event, data, error) => {
+      diagnostics.record(level, event, { data, error });
+    },
+    onStaleHotCharacters: async (ids) => {
+      const active = settings.all().characterId;
+      if (!active || !ids.some((id) => id.toLowerCase() === active.toLowerCase())) return;
+      const base = active.startsWith("hot_") ? active.slice("hot_".length) : undefined;
+      const builtinId = base ? `builtin_${base}` : undefined;
+      const builtin =
+        builtinId &&
+        (await listBuiltin(builtinRoot)).find((item) => item.id === builtinId);
+      settings.setCharacterId(builtin ? builtin.id : "");
+    },
   });
 
   let lastAgentNoticeKey: string | undefined;
@@ -227,6 +358,11 @@ function boot(): void {
     for (const p of paths) {
       const r = await panel.importFromPath(p);
       console.error(`[pack] ${p} → ${r.message}`);
+      if (!r.ok) {
+        diagnostics.warn("character-import-failed", { path: p, message: r.message });
+      } else {
+        await characterUpdates.invalidatePending(r.meta?.id ?? r.meta?.packId);
+      }
       panel.open("library");
       panel.toast(r.message, r.ok ? "ok" : "error");
     }
@@ -305,9 +441,12 @@ function boot(): void {
     const current = host.getView();
     if (!current) return;
     const target = installed.meta.id;
+    const hotTarget = current.id.startsWith("builtin_")
+      ? `hot_${current.id.slice("builtin_".length)}`
+      : undefined;
     const wasCurrent =
       current.id === target ||
-      (current.id.startsWith("builtin_") && target.startsWith("hot_"));
+      (hotTarget !== undefined && target === hotTarget);
     if (!wasCurrent) return;
     host.setCharacter(installed);
     settings.setCharacterId(installed.view.id);
@@ -336,17 +475,19 @@ function boot(): void {
 
   // Agent 接入：装配适配器与宿主能力；连接方式、状态与动作由各适配器自己的插件实现。
   const dshBridge = new DshBridgeClient();
+  const agentPluginStore = new AgentPluginStore(
+    path.join(userData, "agent-plugins", "installed.json"),
+  );
   const dshPluginService = new DshPluginService({ fetchImpl: netFetch });
-  const openVettaPluginService = new PluginVettaService({
-    fetchImpl: netFetch,
-    downloadDir: path.join(userData, "plugin-downloads", "open-vetta"),
-  });
+  const openVettaPluginService = new PluginVettaService({ fetchImpl: netFetch });
+  void removeLegacyPluginDownloads(userData).catch(() => {});
   const agents = createAgentHost({
     host,
     settings: () => settings.all(),
     onChange: () => void panel?.pushStatus(),
     // 会话表是唯一真相：投影给感知层，避免两套 Agent 模型分叉。
     onSessions: (facts) => perception?.setAgents(facts),
+    isPluginInstalled: (id) => agentPluginStore.isInstalled(id),
     dshBridge,
     dshPluginService,
     openDsh: async () => {
@@ -355,12 +496,25 @@ function boot(): void {
     openVetta: {
       appVersion: APP_VERSION,
       pluginService: openVettaPluginService,
-      openFolder: async (folder) => {
-        await mkdir(folder, { recursive: true }).catch(() => {});
-        const error = await shell.openPath(folder);
-        if (error) throw new Error(error);
-      },
+      copyText: (text) => clipboard.writeText(text),
     },
+  });
+  const syncDshBridge = (): void => {
+    const current = agents.status();
+    if (current.enabled && current.linkedAdapterId === "deepseek-harness") dshBridge.start();
+    else dshBridge.stop();
+  };
+  const applyAgentSettings = async (): Promise<void> => {
+    await agents.applySettings();
+    syncDshBridge();
+  };
+  const agentPluginLifecycle = new AgentPluginLifecycle({
+    definitions: () => agents.pluginDefinitions(),
+    store: agentPluginStore,
+    linkedId: () => settings.all().agents?.linkedAdapterId,
+    enabled: () => settings.all().agents?.enabled === true,
+    setLink: (id) => settings.setAgentLink(id),
+    apply: applyAgentSettings,
   });
 
   /**
@@ -376,6 +530,7 @@ function boot(): void {
       plugins: await buildAgentPlugins({
         agents: base,
         definitions: agents.pluginDefinitions(),
+        isPluginInstalled: (id) => agentPluginLifecycle.isInstalled(id),
       }),
     };
   };
@@ -395,7 +550,9 @@ function boot(): void {
       if (Notification.isSupported()) new Notification({ title, body }).show();
       panel?.toast(`${title}：${body}`);
     },
-    onBeforeInstall: () => settings.flush(),
+    onBeforeInstall: async () => {
+      await settings.flush();
+    },
     directDownloader: (version, onProgress) =>
       downloadDirectUpdate({
         repo: "Bsheepcoder/lingwu",
@@ -429,7 +586,7 @@ function boot(): void {
         restorePos = undefined;
         settings.setScale(patch.scale);
       }
-      if (typeof patch.autostart === "boolean") settings.setAutostart(patch.autostart);
+      if (typeof patch.autostart === "boolean") applyAutostart(patch.autostart);
       if (typeof patch.showPet === "boolean") settings.setShowPet(patch.showPet);
       pet?.send({ type: "set-theme", theme: settings.all().theme });
       pet?.send({ type: "set-scale", maxEdge: settings.edge() });
@@ -442,6 +599,7 @@ function boot(): void {
       if (!next) return false;
       host.setCharacter(next);
       settings.setCharacterId(next.view.id);
+      await characterUpdates.invalidatePending(next.view.id);
       await panel?.pushStatus();
       return true;
     },
@@ -454,6 +612,34 @@ function boot(): void {
       return buildExportPack(character);
     },
     onChange: () => void panel?.pushStatus(),
+    onRequestEvent: (event) => {
+      if (event.kind === "retry") diagnostics.warn("github-sync-request-retry", { ...event });
+      else diagnostics.error("github-sync-request-failed", undefined, { ...event });
+    },
+    onPersistenceError: (event) => {
+      diagnostics.record(event.recovered ? "warn" : "error", "github-sync-persistence", {
+        data: {
+          ...event,
+          file: path.basename(event.file),
+          ...(event.evidencePath ? { evidencePath: path.basename(event.evidencePath) } : {}),
+        },
+        error: event.error,
+      });
+    },
+    onFailure: (error, failure, snapshot) => {
+      let snapshotFile: string | undefined;
+      if (snapshot) {
+        try {
+          snapshotFile = diagnostics.captureSnapshot("github-sync", failure.file, snapshot);
+        } catch {
+          snapshotFile = undefined;
+        }
+      }
+      diagnostics.error("github-sync-failed", error, {
+        ...failure,
+        ...(snapshotFile ? { snapshotFile: path.basename(snapshotFile) } : {}),
+      });
+    },
   });
 
   /** 按 URL 导入：先下载，再走同一套校验/落盘。 */
@@ -463,6 +649,7 @@ function boot(): void {
       const character = await importPack(bytes, charactersRoot);
       host.setCharacter(character);
       settings.setCharacterId(character.view.id);
+      await characterUpdates.invalidatePending(character.meta.packId ?? character.view.id);
       pet?.send({ type: "set-playback", playing: true });
       panel?.invalidateCharacters();
       await panel?.pushStatus();
@@ -511,6 +698,24 @@ function boot(): void {
     return true;
   };
 
+  /** 回退后角色目录可能随之变化，重新从磁盘加载并同步当前角色偏好。 */
+  const reloadCharacterAfterRollback = async (): Promise<boolean> => {
+    const currentId = host.getView()?.id ?? settings.all().characterId;
+    let next = currentId ? await loadById(currentId) : undefined;
+    if (!next && currentId?.startsWith("hot_")) {
+      next = await loadById(`builtin_${currentId.slice("hot_".length)}`);
+    }
+    if (!next) {
+      next = (await loadInstalled(charactersRoot)) ?? (await loadBuiltinCharacter(builtinRoot));
+    }
+    if (!next) return false;
+    host.setCharacter(next);
+    settings.setCharacterId(next.view.id);
+    panel?.invalidateCharacters();
+    void panel?.pushStatus();
+    return true;
+  };
+
   /** IPC 回来的一律是这一份：宿主的裁决 + 面板的视图与角色清单。 */
   const status = async (): Promise<DebugStatus> => {
     const base = panel
@@ -531,6 +736,7 @@ function boot(): void {
       perception: perception?.snapshot(),
       agents: agentState,
       appUpdate: appUpdate.status(),
+      settingsSaveError: settingsWriteError(),
     };
   };
 
@@ -581,47 +787,72 @@ function boot(): void {
    *  - 动了主进程 → 打包态只能换安装包，开发态 relaunch；
    *  - 新渲染层没通过启动检查 → 回滚，并如实报失败。
    */
-  const applyUpdateFlow = async (): Promise<ApplyResult> => {
-    const r = await updates.apply();
-    if (!r.ok) {
-      await panel?.pushStatus();
-      return r;
-    }
+  const applyUpdateFlow = (): Promise<ApplyResult> =>
+    updates.runFlow(async () => {
+      const r = await updates.apply();
+      if (!r.ok) {
+        await panel?.pushStatus();
+        return r;
+      }
 
-    if (r.phase === "needs-restart") {
-      await settings.flush();
-      app.relaunch();
-      app.exit(0);
-      return { ...r, restarted: true, message: `${r.message}，正在重启` };
-    }
+      if (r.phase === "needs-restart") {
+        await settings.flush();
+        app.relaunch();
+        app.exit(0);
+        return { ...r, restarted: true, message: `${r.message}，正在重启` };
+      }
 
-    const root = await updates.rendererRoot(path.join(appRoot, "src", "renderer"));
-    const healthy = await loadRenderer(root);
+      const root = await updates.rendererRoot(path.join(appRoot, "src", "renderer"));
+      const healthy = await loadRenderer(root);
 
-    if (!healthy) {
-      const back = await updates.rollback("新渲染层未通过启动检查");
-      await loadRenderer(back ?? path.join(appRoot, "src", "renderer"));
+      if (!healthy) {
+        const back = await updates.rollbackWithResult("新渲染层未通过启动检查");
+        if (back.ok && back.restoredMain) {
+          await settings.flush();
+          app.relaunch();
+          app.exit(0);
+          return {
+            ok: false,
+            phase: "error",
+            message: `更新未通过启动检查，已还原主程序到 ${back.version}，正在重启`,
+            restarted: true,
+          };
+        }
+        if (back.ok) await reloadCharacterAfterRollback();
+        await loadRenderer(back.rendererRoot ?? path.join(appRoot, "src", "renderer"));
+        panel?.invalidateCharacters();
+        await panel?.pushStatus();
+        if (!back.ok) {
+          diagnostics.error("update-boot-rollback-failed", new Error(back.message));
+        }
+        return {
+          ok: false,
+          phase: "error",
+          message: back.ok
+            ? `更新未通过启动检查，已回滚到 ${back.version}`
+            : `更新未通过启动检查，且回滚失败：${back.message}`,
+          restarted: false,
+        };
+      }
+
+      // 新渲染层已经真的启动：清除 pendingVerify，之后重启不再回滚。
+      await updates.confirm();
+      await reloadCurrentCharacter();
+
+      // 角色可能被换过，清单缓存必须作废
       panel?.invalidateCharacters();
+      panel?.toast(r.message, "ok");
       await panel?.pushStatus();
-      return { ok: false, phase: "error", message: "更新未通过启动检查，已回滚", restarted: false };
-    }
-
-    // 新渲染层已经真的启动：清除 pendingVerify，之后重启不再回滚。
-    await updates.confirm();
-    await reloadCurrentCharacter();
-
-    // 角色可能被换过，清单缓存必须作废
-    panel?.invalidateCharacters();
-    panel?.toast(r.message, "ok");
-    await panel?.pushStatus();
-    return { ...r, restarted: false };
-  };
+      return { ...r, restarted: false };
+    });
 
   app.whenReady().then(async () => {
+    diagnostics.info("app-ready");
     handleMediaProtocol();
     installAppMenu();
 
     await settings.load();
+    await agentPluginLifecycle.init();
     await updates.init();
     await updates.check();
 
@@ -704,6 +935,7 @@ function boot(): void {
       characterUpdates: () => characterUpdates.status(),
       sync: () => sync.getStatus(),
       importUrl: importFromUrl,
+      onFocus: () => void appUpdate.checkIfStale(),
       versionInfo: () => ({
         appVersion: APP_VERSION,
         effectiveVersion: updates.get().current,
@@ -716,6 +948,7 @@ function boot(): void {
           perception: perception?.snapshot(),
           agents: agentState,
           appUpdate: appUpdate.status(),
+          settingsSaveError: settingsWriteError(),
         };
       },
     });
@@ -741,8 +974,19 @@ function boot(): void {
       ? await panel?.probe(path.join(rendererRoot, "debug", "index.html")) ?? true
       : true;
     if ((!petOk || !panelOk) && updates.needsVerification()) {
-      const back = await updates.rollback("新渲染层未通过启动检查");
-      const fallback = back ?? path.join(appRoot, "src", "renderer");
+      const back = await updates.rollbackWithResult("新渲染层未通过启动检查");
+      if (!back.ok) {
+        diagnostics.error("update-boot-rollback-failed", new Error(back.message));
+        panel?.toast("新版本未通过启动检查，回滚失败，请查看诊断记录", "error");
+      }
+      if (back.ok && back.restoredMain) {
+        await settings.flush();
+        app.relaunch();
+        app.exit(0);
+        return;
+      }
+      if (back.ok) await reloadCharacterAfterRollback();
+      const fallback = back.rendererRoot ?? path.join(appRoot, "src", "renderer");
       await panel?.reload(path.join(fallback, "debug", "index.html"));
       await pet.load(path.join(fallback, "pet", "index.html"));
       panel?.invalidateCharacters();
@@ -752,8 +996,10 @@ function boot(): void {
       await reloadCurrentCharacter();
     } else if (!petOk) {
       console.error("[update] 桌宠页未通过启动检查，但没有可回滚的更新");
+      diagnostics.warn("renderer-boot-unverified", { target: "pet", hasRollback: false });
     } else if (!panelOk) {
       console.error("[update] 面板渲染层未通过启动检查，但没有可回滚的更新");
+      diagnostics.warn("renderer-boot-unverified", { target: "panel", hasRollback: false });
     }
 
     // 比例、位置和当前状态先灌进去，再让首帧上屏
@@ -773,10 +1019,10 @@ function boot(): void {
 
     host.start();
     // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。
-    void agents.start();
-    dshBridge.start();
+    void agents.start().then(syncDshBridge);
     // 只在打包态且开启自动检查时才会真正排期（dev 态空转无害）。
     appUpdate.start();
+    powerMonitor.on("resume", () => void appUpdate.checkIfStale());
 
     await sync.init();
     const startupSync = settings.all().sync;
@@ -788,6 +1034,7 @@ function boot(): void {
       void sync
         .syncNow()
         .then(async () => {
+          await characterUpdates.invalidatePending();
           // 同步可能替换了当前角色的角色包；从磁盘重载一次，别让画面停在旧资源。
           const currentId = host.getView()?.id;
           if (!currentId) return;
@@ -796,7 +1043,10 @@ function boot(): void {
           panel?.invalidateCharacters();
           await panel?.pushStatus();
         })
-        .catch((e) => console.error(`[sync] 启动同步后刷新角色失败：${String(e)}`));
+        .catch((e) => {
+          console.error(`[sync] 启动同步后刷新角色失败：${String(e)}`);
+          diagnostics.error("startup-sync-refresh-failed", e);
+        });
     }
     if (settings.all().updateCheck) characterUpdates.start();
 
@@ -848,6 +1098,10 @@ function boot(): void {
         apply: applyUpdateFlow,
       });
     }
+  }).catch((error) => {
+    diagnostics.error("startup-failed", error);
+    showFatal("灵坞启动失败", error);
+    app.exit(1);
   });
 
   // ── IPC：状态入口（面板 + 将来的适配器共用） ──────────────
@@ -864,7 +1118,12 @@ function boot(): void {
 
   ipcMain.handle("debug:status", () => status());
 
-  ipcMain.handle("debug:import", async () => panel?.pickAndImport() ?? { ok: false, message: "面板未就绪" });
+  ipcMain.handle("debug:import", async () => {
+    if (!panel) return { ok: false, message: "面板未就绪" };
+    const r = await panel.pickAndImport();
+    if (r.ok) await characterUpdates.invalidatePending(r.meta?.id ?? r.meta?.packId);
+    return r;
+  });
 
   // ── IPC：面板视图与设置 ──────────────────────────────
   ipcMain.handle("panel:view", async (_e, view: unknown) => {
@@ -914,11 +1173,7 @@ function boot(): void {
 
   ipcMain.handle("settings:autostart", async (_e, on: unknown) => {
     if (typeof on === "boolean") {
-      settings.setAutostart(on);
-      // 开发态没有真正的 exe，写了也是错的，干脆不写
-      if (app.isPackaged) {
-        app.setLoginItemSettings({ openAtLogin: on, openAsHidden: true });
-      }
+      applyAutostart(on);
     }
     await panel?.pushStatus();
     return status();
@@ -946,6 +1201,12 @@ function boot(): void {
 
   ipcMain.handle("settings:preview-collapsed", async (_e, on: unknown) => {
     if (typeof on === "boolean") settings.setPreviewCollapsed(on);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:retry-save", async () => {
+    await settings.flush();
     await panel?.pushStatus();
     return status();
   });
@@ -1007,6 +1268,7 @@ function boot(): void {
       }
     }
     settings.setCharacterUpdateSource(summary.meta.packId ?? summary.id, raw);
+    await characterUpdates.invalidatePending(summary.id);
     panel?.invalidateCharacters();
     await panel?.pushStatus();
     return status();
@@ -1026,6 +1288,7 @@ function boot(): void {
       message: "面板未就绪",
       warnings: [],
     };
+    if (r.ok) await characterUpdates.invalidatePending(id);
     panel?.invalidateCharacters();
     await panel?.pushStatus();
     return r;
@@ -1054,6 +1317,7 @@ function boot(): void {
         host.setCharacter(restored);
         settings.setCharacterId(restored.view.id);
       }
+      await characterUpdates.invalidatePending(id);
       panel?.invalidateCharacters();
       await panel?.pushStatus();
       return {
@@ -1234,12 +1498,18 @@ function boot(): void {
   });
   ipcMain.handle("sync:config", async (_e, cfg: unknown) => {
     const parsed = syncConfigOf(cfg);
-    if (parsed) await sync.configure(parsed);
+    if (!parsed) {
+      panel?.toast("仓库地址或分支不合法，未保存同步配置", "error");
+      await panel?.pushStatus();
+      return status();
+    }
+    await sync.configure(parsed);
     await panel?.pushStatus();
     return status();
   });
   ipcMain.handle("sync:now", async () => {
     const s = await sync.syncNow();
+    await characterUpdates.invalidatePending();
     // 同步可能更新了当前角色的包：从磁盘重载一次，避免画面还停在旧资源
     const current = host.getView();
     if (current) {
@@ -1271,6 +1541,7 @@ function boot(): void {
         pet?.send({ type: "set-playback", playing: true });
       } else {
         console.error(`[pack] 切换角色失败：${id}`);
+        diagnostics.warn("character-use-failed", { id });
         panel?.toast(`「${id}」加载失败，还在用上一只`, "error");
       }
     }
@@ -1284,16 +1555,19 @@ function boot(): void {
   ipcMain.handle("agents:set-enabled", async (_e, on: unknown) => {
     if (typeof on === "boolean") {
       settings.setAgentsEnabled(on);
-      await agents.applySettings();
+      await applyAgentSettings();
     }
     await panel?.pushStatus();
     return status();
   });
 
   ipcMain.handle("agents:set-link", async (_e, adapterId: unknown) => {
-    if (adapterId === null || typeof adapterId === "string") {
-      settings.setAgentLink(adapterId === null ? null : adapterId);
-      await agents.applySettings();
+    if (adapterId === null) {
+      settings.setAgentLink(null);
+      await applyAgentSettings();
+    } else if (typeof adapterId === "string" && adapterId.trim()) {
+      const result = await agentPluginLifecycle.connect(adapterId.trim());
+      if (!result.ok) throw new Error(result.message);
     }
     await panel?.pushStatus();
     return status();
@@ -1301,8 +1575,13 @@ function boot(): void {
 
   ipcMain.handle("agents:adapter-enabled", async (_e, id: unknown, on: unknown) => {
     if (typeof id === "string" && typeof on === "boolean") {
-      settings.setAgentAdapterEnabled(id, on);
-      await agents.applySettings();
+      if (on) {
+        const result = await agentPluginLifecycle.connect(id);
+        if (!result.ok) throw new Error(result.message);
+      } else if (settings.all().agents?.linkedAdapterId === id) {
+        settings.setAgentLink(null);
+        await applyAgentSettings();
+      }
     }
     await panel?.pushStatus();
     return status();
@@ -1314,12 +1593,17 @@ function boot(): void {
       if (typeof id !== "string" || !isAgentPluginActionId(action)) {
         return { ok: false, message: "插件或动作参数不合法" };
       }
-      const result = await dispatchAgentPluginAction(
-        agents.pluginDefinitions(),
-        id,
-        action,
-        payload && typeof payload === "object" ? (payload as AgentPluginActionPayload) : undefined,
-      );
+      const result =
+        action === "uninstall"
+          ? await agentPluginLifecycle.uninstall(id)
+          : await dispatchAgentPluginAction(
+              agents.pluginDefinitions(),
+              id,
+              action,
+              payload && typeof payload === "object"
+                ? (payload as AgentPluginActionPayload)
+                : undefined,
+            );
       await panel?.pushStatus();
       return result;
     },
@@ -1357,11 +1641,13 @@ function boot(): void {
     return status();
   });
 
-  ipcMain.handle("update:check", async () => {
-    await updates.check();
-    await panel?.pushStatus();
-    return status();
-  });
+  ipcMain.handle("update:check", () =>
+    updates.runFlow(async () => {
+      await updates.check();
+      await panel?.pushStatus();
+      return status();
+    }),
+  );
 
   /**
    * 应用更新。这是"不关程序"的实现点：
@@ -1372,6 +1658,53 @@ function boot(): void {
 
   ipcMain.on("update:open-folder", () => {
     void shell.openPath(updates.get().inboxDir);
+  });
+  ipcMain.on("diagnostics:open-folder", () => {
+    diagnostics.info("diagnostics-open-requested");
+    void shell.openPath(diagnostics.directory);
+  });
+  ipcMain.handle("diagnostics:export", async (): Promise<DiagnosticsExportResult> => {
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const options = {
+        title: "导出诊断包",
+        defaultPath: path.join(app.getPath("downloads"), `lingwu-diagnostics-${stamp}.zip`),
+        filters: [{ name: "诊断包", extensions: ["zip"] }],
+      };
+      const focused = BrowserWindow.getFocusedWindow();
+      const picked = focused
+        ? await dialog.showSaveDialog(focused, options)
+        : await dialog.showSaveDialog(options);
+      if (picked.canceled || !picked.filePath) {
+        diagnostics.info("diagnostics-export-cancelled");
+        return { ok: false, cancelled: true, message: "已取消导出" };
+      }
+      const target = /\.zip$/i.test(picked.filePath) ? picked.filePath : `${picked.filePath}.zip`;
+      const bundle = diagnostics.exportZip(target, {
+        appVersion: APP_VERSION,
+        effectiveVersion: updates.get().current,
+        packaged: app.isPackaged,
+        platform: process.platform,
+        arch: process.arch,
+        electron: process.versions.electron,
+        node: process.versions.node,
+      });
+      const fileName = path.basename(target);
+      diagnostics.info("diagnostics-exported", {
+        fileName,
+        bytes: bundle.bytes,
+        entries: bundle.entries,
+      });
+      return {
+        ok: true,
+        fileName,
+        bytes: bundle.bytes,
+        message: `已导出 ${fileName}`,
+      };
+    } catch (error) {
+      diagnostics.error("diagnostics-export-failed", error);
+      return { ok: false, error: describeDiagnosticError(error).message };
+    }
   });
 
   ipcMain.on("shell:open-external", (_e, url: unknown) => {
@@ -1384,27 +1717,28 @@ function boot(): void {
    * 渲染层路径变了，已加载的页面不会自己换，所以这里必须重启——是全面板
    * 唯一一个“点了就得重启”的操作，文案要说清楚。
    */
-  ipcMain.handle("update:rollback", async (): Promise<ApplyResult> => {
-    const prev = updates.get().previous;
-    if (!prev) {
-      return { ok: false, phase: "idle", message: "没有可回退的上一版", restarted: false };
-    }
-    const back = await updates.rollback(`手动回退到 ${prev.version}`);
-    if (back === undefined && updates.get().phase === "error") {
-      const msg = updates.get().error ?? "回滚失败";
-      await panel?.pushStatus();
-      return { ok: false, phase: "error", message: msg, restarted: false };
-    }
-    await settings.flush();
-    app.relaunch();
-    app.exit(0);
-    return {
-      ok: true,
-      phase: "applied",
-      message: `已回退到 ${prev.version}，正在重启`,
-      restarted: true,
-    };
-  });
+  ipcMain.handle("update:rollback", (): Promise<ApplyResult> =>
+    updates.runFlow(async () => {
+      const prev = updates.get().previous;
+      if (!prev) {
+        return { ok: false, phase: "idle", message: "没有可回退的上一版", restarted: false };
+      }
+      const back = await updates.rollbackWithResult(`手动回退到 ${prev.version}`);
+      if (!back.ok) {
+        await panel?.pushStatus();
+        return { ok: false, phase: "error", message: back.message, restarted: false };
+      }
+      await settings.flush();
+      app.relaunch();
+      app.exit(0);
+      return {
+        ok: true,
+        phase: "applied",
+        message: `已回退到 ${back.version}，正在重启`,
+        restarted: true,
+      };
+    }),
+  );
 
   ipcMain.on("panel:minimize", () => panel?.minimize());
   ipcMain.on("panel:close", () => panel?.close());
@@ -1460,6 +1794,7 @@ function boot(): void {
             if (!p) return;
             const r = await p.pickAndImport();
             if (r.message === "已取消") return;
+            if (r.ok) await characterUpdates.invalidatePending(r.meta?.id ?? r.meta?.packId);
             p.open("library");
             p.toast(r.message, r.ok ? "ok" : "error");
           })();
@@ -1490,7 +1825,10 @@ function boot(): void {
   function applyTray(): void {
     if (!tray) return;
     if (settings.all().tray) {
-      if (!tray.create()) console.warn("[tray] 创建失败，已跳过");
+      if (!tray.create()) {
+        console.warn("[tray] 创建失败，已跳过");
+        diagnostics.warn("tray-create-failed");
+      }
     } else {
       tray.destroy();
     }

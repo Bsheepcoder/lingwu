@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 
 import { unzipSync, zipSync } from "fflate";
 
+import { removeTestDir } from "./test-cleanup.mjs";
 import { APP_VERSION } from "../dist/main/update.js";
 
 const require = createRequire(import.meta.url);
@@ -104,7 +105,7 @@ async function packBad(inbox) {
 }
 
 async function main() {
-  await rm(work, { recursive: true, force: true });
+  await removeTestDir(work);
   await mkdir(work, { recursive: true });
 
   const goodUser = path.join(work, "good", "userdata");

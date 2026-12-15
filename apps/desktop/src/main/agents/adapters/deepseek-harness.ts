@@ -4,7 +4,8 @@
  * 只做一件事：把 dsh 的 `session_projcache` 快照翻译成统一的 AgentEvent。
  * 复用 L2 的 JsonSnapshotWatcher，本身不写任何 dsh 文件（纯只读观察）。
  *
- * 之所以能"零配置"接入：dsh 自带明文状态快照，不需要在 Harness 里装插件或配钩子。
+ * 连接时按需安装灵坞本机观察插件；dsh 自带明文状态快照，不需要在 Harness 里
+ * 改配置或加钩子。
  */
 
 import { existsSync, statSync } from "node:fs";
@@ -13,6 +14,7 @@ import path from "node:path";
 
 import { AGENT_SCHEMA, type UnifiedState } from "@desktop-pet/core";
 
+import { DEEPSEEK_HARNESS_ICON } from "../../../shared/agent-icons";
 import { deriveHarnessState, type HarnessRows } from "./deepseek-harness.derive";
 import type { DshBridgeClient } from "../dsh-bridge";
 import type { DshPluginService } from "../dsh-plugin";
@@ -65,6 +67,7 @@ export interface DeepSeekHarnessAdapterOptions {
 export class DeepSeekHarnessAdapter implements AgentAdapter {
   readonly id = "deepseek-harness";
   readonly displayName = "DeepSeek Harness";
+  readonly icon = DEEPSEEK_HARNESS_ICON;
   readonly pluginConnection: AgentConnectionPlugin;
 
   private watcher: JsonSnapshotWatcher<ProjCache> | undefined;

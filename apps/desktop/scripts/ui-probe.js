@@ -94,6 +94,12 @@ const label = (el) => {
 const active = [...document.querySelectorAll(".view")].find((v) => !v.hidden);
 OUT.viewport = { w: innerWidth, h: innerHeight };
 OUT.activeView = active ? active.dataset.view : null;
+const currentNav = [...document.querySelectorAll(".primary-nav-item[aria-current='page']")];
+OUT.primaryNav = {
+  count: currentNav.length,
+  active: currentNav[0]?.dataset.primaryNav ?? null,
+  expected: OUT.activeView === "tree" ? "library" : OUT.activeView,
+};
 
 // ── 2. 活动视图是否溢出 / 是否被裁 ──────────────────────
 
@@ -226,6 +232,32 @@ if (video) {
     paused: video.paused,
     time: Math.round(video.currentTime * 100) / 100,
     error: video.error ? video.error.code : null,
+  };
+}
+
+const titleUpdate = document.getElementById("tb-update");
+const titleMeta = document.querySelector(".titlebar-meta");
+const windowControls = document.querySelector(".window-controls");
+if (titleUpdate && titleMeta && windowControls) {
+  const updateRect = titleUpdate.getBoundingClientRect();
+  const metaRect = titleMeta.getBoundingClientRect();
+  const controlsRect = windowControls.getBoundingClientRect();
+  OUT.titlebar = {
+    update: {
+      hidden: titleUpdate.hidden,
+      disabled: titleUpdate.disabled,
+      appRegion: getComputedStyle(titleUpdate).getPropertyValue("-webkit-app-region").trim(),
+      left: Math.round(updateRect.left),
+      right: Math.round(updateRect.right),
+      width: Math.round(updateRect.width),
+      height: Math.round(updateRect.height),
+    },
+    meta: {
+      appRegion: getComputedStyle(titleMeta).getPropertyValue("-webkit-app-region").trim(),
+      left: Math.round(metaRect.left),
+      right: Math.round(metaRect.right),
+    },
+    controls: { left: Math.round(controlsRect.left) },
   };
 }
 

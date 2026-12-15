@@ -18,6 +18,7 @@ import type {
   CharacterUpdateStatus,
   DebugBridge,
   DebugStatus,
+  DiagnosticsExportResult,
   ExportResult,
   GitHubSyncConfig,
   GitHubSyncTestInput,
@@ -55,6 +56,8 @@ const bridge: DebugBridge = {
   setTray: (on: boolean) => ipcRenderer.invoke("settings:tray", on) as Promise<DebugStatus>,
   setPreviewCollapsed: (on: boolean) =>
     ipcRenderer.invoke("settings:preview-collapsed", on) as Promise<DebugStatus>,
+  retrySaveSettings: () =>
+    ipcRenderer.invoke("settings:retry-save") as Promise<DebugStatus>,
   setAutoPlay: (on: boolean) => ipcRenderer.invoke("settings:auto-play", on) as Promise<DebugStatus>,
   useCharacter: (id: string) => ipcRenderer.invoke("characters:use", id) as Promise<DebugStatus>,
   importPack: () => ipcRenderer.invoke("debug:import") as Promise<ImportResult>,
@@ -63,6 +66,9 @@ const bridge: DebugBridge = {
   checkUpdate: () => ipcRenderer.invoke("update:check") as Promise<DebugStatus>,
   applyUpdate: () => ipcRenderer.invoke("update:apply") as Promise<ApplyResult>,
   openUpdateFolder: () => ipcRenderer.send("update:open-folder"),
+  openDiagnosticsFolder: () => ipcRenderer.send("diagnostics:open-folder"),
+  exportDiagnostics: () =>
+    ipcRenderer.invoke("diagnostics:export") as Promise<DiagnosticsExportResult>,
   openExternal: (url: string) => ipcRenderer.send("shell:open-external", url),
   rollbackUpdate: () => ipcRenderer.invoke("update:rollback") as Promise<ApplyResult>,
   checkCharacterUpdates: () =>

@@ -5,17 +5,19 @@
 ## 一次发布
 
 ```bash
-# 1. 改版本（两处要一致）
+# 1. 改版本（三处要一致）
 #    apps/desktop/package.json 的 version
 #    apps/desktop/src/main/update.ts 的 APP_VERSION
-vim apps/desktop/package.json apps/desktop/src/main/update.ts
+#    package-lock.json 的 apps/desktop.version
+vim apps/desktop/package.json apps/desktop/src/main/update.ts package-lock.json
 
 # 2. 本地验一遍
-npm run typecheck && npm test
+npm run typecheck && npm test && npm run verify:app-update:ui
 
 # 3. 打 tag 并推
-git commit -am "release: v0.2.0"
-git tag v0.2.0
+git commit -sam "release: v0.3.5"
+git tag v0.3.5
+git push origin main --follow-tags
 git push github main --follow-tags
 ```
 
@@ -40,15 +42,16 @@ publish job     → 合并产物 → 创建 Release → 附上下载表与 mac �
 electron-builder 改写 `.exe` 的版本信息需要 wine，而它自带的 wine 4.0.1 只有 x86 版本，
 在 Apple Silicon 上跑不了。让 `windows-latest` 打 Windows 包更简单，也更接近用户实际环境。
 
-## 版本号有两个地方
+## 版本号有三个地方
 
 | 位置 | 作用 |
 |---|---|
 | `apps/desktop/package.json` → `version` | 产物文件名、安装包元数据 |
 | `apps/desktop/src/main/update.ts` → `APP_VERSION` | 热更新的版本基准，`compareVersion` 拿它比 |
+| `package-lock.json` → `packages["apps/desktop"].version` | workspace 锁文件版本 |
 
-**两处必须一致**，否则用户装了 0.2.0 的包，热更新却按 0.1.0 判定，会出现"更新到更旧的版本也不提示"。
-CI 只校验 `package.json` 与 tag 一致，第二处靠人核对——这是当前已知的薄弱点。
+**三处必须一致**，否则用户装新包后，热更新或应用更新仍可能按旧版本判断。
+单测会核对三处一致，Release 工作流还会核对 `package.json` 与 tag、`APP_VERSION` 以及更新清单中的版本。
 
 ## macOS 签名
 
@@ -84,8 +87,9 @@ Lingwu-${version}-${os}-${arch}.${ext}
   → Lingwu-0.2.0-mac-x64.zip
 ```
 
-`latest.yml` / `latest-mac.yml` / `*.blockmap` 是给将来接 `electron-updater` 用的，现在一并发布，
-省得到时候回头补历史版本。
+`latest.yml` / `latest-mac.yml` 是 `electron-updater` 的更新源；Windows 当前禁用差分下载，
+始终下载完整安装包并校验 sha512，避免差分回退导致的进度重置。打包后 `verify:release`
+会逐个核对清单版本、文件名、大小与 sha512。
 
 ## 包里带了什么
 
@@ -116,11 +120,13 @@ CI 的 upload-artifact 路径必须写成 `apps/desktop/release/*`，写成仓�
 - [ ] 根脚本的 `dist:*` 结尾保留 `--`：没有它，`-- --publish never` 里的
       `--publish` 会被内层 npm 吃掉，只剩 `never`，报 `Unknown argument: never`
 - [ ] `npm run typecheck && npm test` 全绿
+- [ ] `npm run verify:app-update:ui` 通过；Release 工作流的 Windows job 也会执行
+- [ ] `npm run verify:release` 在正式打包后通过
 - [ ] 本机跑过一次 `npm run dist:mac`，安装包能打开（未签名时记得 `xattr`）
 - [ ] Release 说明里的下载表与实际文件名对得上
 
 发布后：
 
-- [ ] 在 Windows 上真机装一次（**每次发版都做**，这是唯一能证明 Windows 没坏的证据）
+- [ ] 在 Windows 上从上一版本真实升级一次：确认标题栏下载后进入“重启安装”，点击后旧进程退出、新版自动启动且设置保留
 - [ ] 在 macOS 上装一次，确认 Gatekeeper 文案与说明一致
 - [ ] 面板 → 设置 → 更新目录，路径存在且可写

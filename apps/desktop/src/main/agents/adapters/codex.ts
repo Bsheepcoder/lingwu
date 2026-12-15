@@ -1,8 +1,8 @@
 /**
  * Codex 适配器（L3）：只读观察 Codex 的会话日志（`~/.codex/sessions` 下的 rollout-*.jsonl）。
  *
- * 不需要插件、不需要钩子、不需要改 Codex 配置——会话日志是 Codex 自己的恢复功能，
- * 我们只是跟着读。这也是"装完就动"那条底线在这家 Agent 上的落点。
+ * 不需要在 Codex 侧装插件、加钩子或改配置——会话日志是 Codex 自己的恢复功能，
+ * 灵坞只在用户连接时按需安装本机只读观察插件，然后跟着日志读。
  *
  * 状态精度：`thinking` / `working` 来自日志里的 reasoning 与 tool 记录，属于
  * `observed`；但"等你批准"这类事件日志里没有，所以不会伪装成 `waiting`。
@@ -14,6 +14,7 @@ import path from "node:path";
 
 import { AGENT_SCHEMA } from "@desktop-pet/core";
 
+import { CODEX_ICON } from "../../../shared/agent-icons";
 import { deriveCodexLine, sessionIdFromFile, type CodexLine } from "./codex.derive";
 import { JsonlTail } from "../transports/jsonl-tail";
 import { createObserverPlugin } from "../plugins/observer";
@@ -44,6 +45,7 @@ export interface CodexAdapterOptions {
 export class CodexAdapter implements AgentAdapter {
   readonly id = "codex";
   readonly displayName = "Codex";
+  readonly icon = CODEX_ICON;
   readonly pluginConnection: AgentConnectionPlugin;
 
   private tail: JsonlTail<CodexLine> | undefined;
@@ -58,7 +60,7 @@ export class CodexAdapter implements AgentAdapter {
       opts.plugin ??
       createObserverPlugin({
         summary:
-          "只读观察 Codex 的会话日志（rollout-*.jsonl），不需要安装插件或修改 Codex 配置。",
+          "连接时按需安装本机观察插件，只读 Codex 的会话日志（rollout-*.jsonl），不修改 Codex 配置。",
         observePath: "~/.codex/sessions",
       });
   }

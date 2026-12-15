@@ -1,0 +1,2335 @@
+/**
+ * 面板全功能 mock 自动化回归。
+ *
+ * 用真实 debug/index.html + debug.js，配一份内存中的可控 DebugBridge，
+ * 不访问网络、不读写用户目录，串起六个视图与跨视图动作：
+ *  - 面板：角色状态、位置感知、预览收起、标题栏窗口按钮与应用更新弹窗
+ *  - 设置：分类 Tab、外观、同步配置/错误回执/刷新/断开、热更新与回退
+ *  - 角色库：导出包、角色独立更新通道、更新/回退、创作台、导入
+ *  - 状态树与场景动作：状态归属、分支展开、试播动作
+ *  - Agent 接入：每插件自己的图标/会话/审批/提示词/连接与错误回执
+ *
+ * 运行前需已构建 desktop（npm run build）；由 npm run verify:mock:ui 负责。
+ */
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  CODEX_ICON,
+  DEEPSEEK_HARNESS_ICON,
+  OPEN_VETTA_ICON,
+} from "../dist/shared/agent-icons.js";
+import { removeTestDir, stopTestProcess } from "./test-cleanup.mjs";
+
+const require = createRequire(import.meta.url);
+const electron = require("electron");
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(here, "..");
+const keepArtifacts = process.argv.includes("--keep");
+const NOW = Date.now();
+const PORTRAIT =
+  "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2216%22%20fill%3D%22%232b3548%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%2218%22%20fill%3D%22%2347d7a8%22%2F%3E%3C%2Fsvg%3E";
+
+function actionsOf(group) {
+  const fallback = {
+    idle: { id: "idle-1", name: "东张西望", loop: true, autoDuration: [6000, 10000] },
+    work: { id: "work-1", name: "放大镜", loop: true, autoDuration: [8000, 12000] },
+    rest: { id: "rest-1", name: "打盹", loop: true },
+    alert: { id: "alert-1", name: "跳跳举手", loop: false },
+  };
+  return { ...fallback[group], group, url: "" };
+}
+
+function scenesWith(prefix) {
+  return [
+    {
+      key: "idle",
+      label: "待机",
+      group: "idle",
+      required: true,
+      actions: [{ ...actionsOf("idle"), id: `${prefix}-idle-1` }],
+    },
+    {
+      key: "working",
+      label: "工作",
+      group: "work",
+      required: true,
+      actions: [{ ...actionsOf("work"), id: `${prefix}-work-1`, states: ["working", "thinking"] }],
+    },
+    {
+      key: "resting",
+      label: "休息",
+      group: "rest",
+      required: true,
+      actions: [{ ...actionsOf("rest"), id: `${prefix}-rest-1` }],
+    },
+    {
+      key: "feedback",
+      label: "反馈",
+      group: "alert",
+      required: true,
+      actions: [{ ...actionsOf("alert"), id: `${prefix}-alert-1` }],
+    },
+    {
+      key: "greet",
+      label: "打招呼",
+      group: "greet",
+      required: false,
+      binds: ["done"],
+      actions: [
+        {
+          id: `${prefix}-greet-1`,
+          name: "挥挥手",
+          group: "greet",
+          url: "",
+          loop: false,
+          states: ["done"],
+        },
+      ],
+    },
+  ];
+}
+
+const dafiyuScenes = scenesWith("dafiyu");
+const catScenes = scenesWith("cat");
+const dafiyuActions = dafiyuScenes.flatMap((scene) => scene.actions);
+const catActions = catScenes.flatMap((scene) => scene.actions);
+
+const dafiyuView = {
+  id: "dafiyu",
+  name: "大肥鱼",
+  description: "一条住在桌面右下角的大肥鱼。",
+  groups: ["alert", "idle", "rest", "work"],
+  scenes: dafiyuScenes,
+  actions: dafiyuActions,
+  portrait: PORTRAIT,
+  actionFile: "放大镜",
+  actionId: "dafiyu-work-1",
+};
+
+const catView = {
+  id: "custom-cat",
+  name: "云朵猫",
+  description: "用户自己制作的一只小猫。",
+  groups: ["alert", "idle", "rest", "work"],
+  scenes: catScenes,
+  actions: catActions,
+  portrait: PORTRAIT,
+  actionFile: "东张西望",
+  actionId: "cat-idle-1",
+};
+
+const characterViews = {
+  dafiyu: dafiyuView,
+  "custom-cat": catView,
+};
+
+const dafiyuSummary = {
+  id: "dafiyu",
+  name: "大肥鱼",
+  groups: dafiyuView.groups,
+  sceneCount: dafiyuScenes.length,
+  actions: dafiyuActions.length,
+  builtin: true,
+  active: true,
+  portrait: PORTRAIT,
+  meta: {
+    id: "dafiyu",
+    packId: "dafiyu",
+    version: "1.1.0",
+    source: "builtin",
+    updateUrl: "https://example.invalid/dafiyu.update.json",
+    license: "CC-BY-NC-4.0",
+    legacy: false,
+  },
+  updateSource: "https://example.invalid/dafiyu.update.json",
+  canRollback: false,
+};
+
+const catSummary = {
+  id: "custom-cat",
+  name: "云朵猫",
+  groups: catView.groups,
+  sceneCount: catScenes.length,
+  actions: catActions.length,
+  builtin: false,
+  active: false,
+  portrait: PORTRAIT,
+  meta: {
+    id: "custom-cat",
+    packId: "cat",
+    version: "2.0.0",
+    source: "imported",
+    legacy: false,
+  },
+  canRollback: true,
+};
+
+const initialStatus = {
+  view: "panel",
+  state: "working",
+  pending: undefined,
+  group: "work",
+  actionFile: "放大镜",
+  actionId: "dafiyu-work-1",
+  tried: ["work", "idle"],
+  character: dafiyuView,
+  settings: {
+    theme: "auto",
+    scale: 50,
+    autostart: false,
+    showPet: true,
+    tray: true,
+    previewCollapsed: false,
+    updateCheck: true,
+    updateBehavior: "download",
+    deviceId: "mock-device",
+    autoPlay: true,
+    appAutoUpdate: true,
+  },
+  autostartEffective: true,
+  update: {
+    phase: "available",
+    blocked: false,
+    version: "0.3.7",
+    current: "0.3.6",
+    releasedAt: "2026-12-15T00:00:00.000Z",
+    notes: ["模拟热更新包", "用于覆盖设置页更新与回退"],
+    requiresRestart: false,
+    changes: { renderer: 2, characters: 0, main: 0, preload: 0 },
+    previous: undefined,
+    appliedAt: undefined,
+    error: undefined,
+    inboxDir: "C:\\Users\\Mock\\AppData\\Roaming\\Lingwu\\updates",
+    stage: undefined,
+    stageStartedAt: undefined,
+    stuck: false,
+  },
+  bubble: {
+    id: "mock-bubble-1",
+    state: "working",
+    title: "正在干活",
+    detail: "niop-atsp-doc · 工具 x1",
+    tone: "accent",
+    autoHideMs: 60000,
+  },
+  log: [
+    { at: NOW - 2000, from: "idle", to: "thinking", reason: "mock" },
+    { at: NOW - 1000, from: "thinking", to: "working", reason: "mock" },
+  ],
+  characters: [dafiyuSummary, catSummary],
+  settingsSaveError: undefined,
+  perception: {
+    schema: 1,
+    seq: 3,
+    at: NOW,
+    stale: false,
+    pet: {
+      bounds: { x: 1590, y: 730, width: 320, height: 320 },
+      body: { x: 52, y: 0, width: 216, height: 320 },
+      displayId: 1,
+      normalized: { x: 0.92, y: 0.89 },
+      margins: { left: 1590, right: 10, top: 730, bottom: 30 },
+      edges: { horizontal: "right", vertical: "bottom" },
+      corner: "br",
+      visibleRatio: 1,
+      dragging: false,
+      space: { left: 1590, right: 10, top: 730, bottom: 30 },
+    },
+    displays: [
+      {
+        id: 1,
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+        scaleFactor: 1.25,
+        rotation: 0,
+        primary: true,
+        label: "主屏",
+      },
+    ],
+    system: {
+      platform: process.platform === "darwin" ? "darwin" : "win32",
+      idleSeconds: 0,
+      onBattery: undefined,
+      darkMode: true,
+      locale: "zh-CN",
+      timezone: "Asia/Shanghai",
+    },
+    agents: [],
+  },
+  treeCharacterId: undefined,
+  appVersion: "0.3.6",
+  effectiveVersion: "0.3.6",
+  characterUpdates: {
+    enabled: true,
+    behavior: "download",
+    lastCheckAt: undefined,
+    entries: [
+      {
+        id: "dafiyu",
+        name: "大肥鱼",
+        currentVersion: "1.1.0",
+        version: "1.2.0",
+        phase: "available",
+        notes: ["新增打招呼动作"],
+        sourceUrl: "https://example.invalid/dafiyu.update.json",
+      },
+    ],
+  },
+  sync: { configured: false, connected: false, syncing: false },
+  agents: {
+    enabled: true,
+    linkedAdapterId: "deepseek-harness",
+    focusKey: "deepseek-harness:s1",
+    adapters: [
+      {
+        id: "deepseek-harness",
+        displayName: "DeepSeek Harness",
+        enabled: true,
+        available: true,
+        running: true,
+        detail: "只读观察 · 最近事件 2s 前",
+      },
+      {
+        id: "codex",
+        displayName: "Codex",
+        enabled: false,
+        available: true,
+        running: false,
+        detail: "插件尚未安装",
+      },
+      {
+        id: "open-vetta",
+        displayName: "open-vetta",
+        enabled: false,
+        available: true,
+        running: false,
+        detail: "等待主动上报插件连接",
+      },
+    ],
+    sessions: [
+      {
+        key: "deepseek-harness:s1",
+        adapterId: "deepseek-harness",
+        label: "niop-atsp-doc",
+        cwd: "D:\\Code\\niop\\niop-atsp-doc",
+        state: "working",
+        confidence: "observed",
+        updatedAt: NOW,
+        evidence: "工具 x1",
+        evidenceKind: "plugin",
+        evidenceSource: "dsh-plugin",
+        active: true,
+      },
+      {
+        key: "open-vetta:v1",
+        adapterId: "open-vetta",
+        label: "vetta-demo",
+        cwd: "/work/vetta-demo",
+        state: "thinking",
+        confidence: "observed",
+        updatedAt: NOW - 4000,
+        evidence: "主动上报",
+        evidenceKind: "plugin",
+        evidenceSource: "open-vetta",
+        active: true,
+      },
+    ],
+    plugins: [
+      {
+        id: "deepseek-harness",
+        name: "DeepSeek Harness",
+        icon: DEEPSEEK_HARNESS_ICON,
+        kind: "observer",
+        summary: "连接时按需安装本机观察插件，只读会话投影；可另装桥接插件读取审批与过程。",
+        location: "~/.dsh/storages/session_projcache/sessions",
+        install: { type: "local" },
+        installed: true,
+        connected: true,
+        linked: true,
+        available: true,
+        running: true,
+        status: "只读观察 · 最近事件 2s 前 · 桥接插件 v0.1.0（有更新 v0.1.1）",
+        version: "0.1.0",
+        latestVersion: "0.1.1",
+        updateAvailable: true,
+        actions: ["link", "unlink", "uninstall", "check", "install", "open", "cancel-session"],
+        actionLabels: {
+          check: "检查插件更新",
+          install: "安装桥接插件",
+          open: "打开 DeepSeek Harness",
+        },
+        approvals: [
+          {
+            id: "ap-1",
+            sessionId: "s1",
+            toolName: "bash",
+            detail: "npm test",
+            reason: "需要在工作区外执行命令",
+            askedAt: NOW - 1000,
+          },
+        ],
+        canCancelSessions: true,
+        sessions: [
+          {
+            key: "deepseek-harness:s1",
+            adapterId: "deepseek-harness",
+            label: "niop-atsp-doc",
+            cwd: "D:\\Code\\niop\\niop-atsp-doc",
+            state: "working",
+            confidence: "observed",
+            updatedAt: NOW,
+            evidence: "工具 x1",
+            evidenceKind: "plugin",
+            evidenceSource: "dsh-plugin",
+            active: true,
+          },
+        ],
+      },
+      {
+        id: "codex",
+        name: "Codex",
+        icon: CODEX_ICON,
+        kind: "observer",
+        summary: "连接时按需安装本机观察插件，只读 Codex 的会话日志，不修改 Codex 配置。",
+        location: "~/.codex/sessions",
+        install: { type: "local" },
+        installed: false,
+        connected: false,
+        linked: false,
+        available: true,
+        running: false,
+        status: "连接插件尚未安装 · 连接时按需准备",
+        actions: ["link", "unlink", "uninstall"],
+        sessions: [],
+      },
+      {
+        id: "open-vetta",
+        name: "open-vetta",
+        icon: OPEN_VETTA_ICON,
+        kind: "reporter",
+        summary: "由 open-vetta Agent 安装 lingwu-plugin-vetta 并主动上报；灵坞只提供安装提示词。",
+        install: {
+          type: "prompt",
+          steps: [
+            "复制安装提示词交给 open-vetta Agent",
+            "由 Agent 安装并授权 lingwu-plugin-vetta",
+            "插件握手成功后自动连接",
+          ],
+          prompt:
+            "请为本机灵坞安装 open-vetta 主动上报插件 lingwu-plugin-vetta，并按仓库说明完成授权。",
+        },
+        installed: false,
+        connected: false,
+        linked: false,
+        available: true,
+        running: false,
+        status: "尚未启用 · 复制安装提示词交给 open-vetta Agent 安装插件",
+        actions: ["link", "unlink", "check", "copy-prompt"],
+        actionLabels: {
+          check: "检查插件更新",
+          "copy-prompt": "复制安装提示词",
+        },
+        sessions: [
+          {
+            key: "open-vetta:v1",
+            adapterId: "open-vetta",
+            label: "vetta-demo",
+            cwd: "/work/vetta-demo",
+            state: "thinking",
+            confidence: "observed",
+            updatedAt: NOW - 4000,
+            evidence: "主动上报",
+            evidenceKind: "plugin",
+            evidenceSource: "open-vetta",
+            active: true,
+          },
+        ],
+      },
+    ],
+  },
+  appUpdate: {
+    enabled: true,
+    currentVersion: "0.3.6",
+    latestVersion: "0.3.7",
+    phase: "available",
+    canInstall: true,
+    releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+    releaseName: "灵坞 v0.3.7",
+    releaseDate: "2026-12-15T00:00:00.000Z",
+    releaseNotes: "## 灵坞 v0.3.7\n\n- 全功能 mock 自动化回归\n- 点击更新先确认更新内容",
+  },
+};
+
+const preloadSource = `
+const initial = ${JSON.stringify(initialStatus)};
+const characterViews = ${JSON.stringify(characterViews)};
+const clone = (value) => structuredClone(value);
+const merge = (base, patch) => {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
+  const out = { ...(base && typeof base === "object" ? base : {}) };
+  for (const [key, value] of Object.entries(patch)) out[key] = merge(out[key], value);
+  return out;
+};
+
+let status = clone(initial);
+let behavior = {};
+const calls = [];
+const statusListeners = [];
+const toastListeners = [];
+const runtimeErrors = [];
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const snapshot = () => clone(status);
+const emit = () => {
+  const next = snapshot();
+  queueMicrotask(() => {
+    for (const listener of statusListeners) listener(next);
+  });
+};
+const record = (method, args = []) => calls.push({ method, args: clone(args) });
+const update = (patch) => {
+  status = merge(status, patch);
+  emit();
+  return snapshot();
+};
+
+window.addEventListener("error", (event) => {
+  if (event.error) runtimeErrors.push(String(event.error.stack || event.message));
+});
+window.addEventListener("unhandledrejection", (event) => {
+  runtimeErrors.push(String(event.reason?.stack || event.reason));
+});
+
+const bridge = new Proxy({
+  setState(state) {
+    record("setState", [state]);
+    update({ state });
+  },
+  async playAction(actionId) {
+    record("playAction", [actionId]);
+    const hit = status.character?.actions.find((action) => action.id === actionId);
+    if (hit && status.character) {
+      status = {
+        ...status,
+        actionId: hit.id,
+        actionFile: hit.name,
+        group: hit.group,
+        character: { ...status.character, actionId: hit.id, actionFile: hit.name },
+      };
+      emit();
+    }
+    return snapshot();
+  },
+  flood(count) {
+    record("flood", [count]);
+  },
+  async getStatus() {
+    return snapshot();
+  },
+  onStatus(cb) {
+    statusListeners.push(cb);
+  },
+  onToast(cb) {
+    toastListeners.push(cb);
+  },
+  async navigate(view) {
+    record("navigate", [view]);
+    return update({ view });
+  },
+  async loadCharacterDetail(id) {
+    record("loadCharacterDetail", [id]);
+    return characterViews[id] ? clone(characterViews[id]) : undefined;
+  },
+  async openCharacterTree(id) {
+    record("openCharacterTree", [id]);
+    return update({ view: "tree", treeCharacterId: id });
+  },
+  async setTheme(theme) {
+    record("setTheme", [theme]);
+    return update({ settings: { theme } });
+  },
+  async setScale(scale) {
+    record("setScale", [scale]);
+    return update({ settings: { scale } });
+  },
+  async setAutostart(on) {
+    record("setAutostart", [on]);
+    return update({ settings: { autostart: on } });
+  },
+  async setShowPet(on) {
+    record("setShowPet", [on]);
+    return update({ settings: { showPet: on } });
+  },
+  async setTray(on) {
+    record("setTray", [on]);
+    return update({ settings: { tray: on } });
+  },
+  async setPreviewCollapsed(on) {
+    record("setPreviewCollapsed", [on]);
+    return update({ settings: { previewCollapsed: on } });
+  },
+  async retrySaveSettings() {
+    record("retrySaveSettings");
+    await wait(20);
+    status = { ...status, settingsSaveError: behavior.settingsSaveRetryError };
+    emit();
+    return snapshot();
+  },
+  async setAutoPlay(on) {
+    record("setAutoPlay", [on]);
+    return update({ settings: { autoPlay: on } });
+  },
+  async setAgentsEnabled(on) {
+    record("setAgentsEnabled", [on]);
+    return update({ agents: { enabled: on } });
+  },
+  async setAgentLink(adapterId) {
+    record("setAgentLink", [adapterId]);
+    if (behavior.agentLinkError) throw new Error(behavior.agentLinkError);
+    const agents = status.agents;
+    if (agents) {
+      const nextPlugins = agents.plugins.map((plugin) => {
+        const linked = plugin.id === adapterId;
+        if (plugin.kind === "reporter") {
+          return {
+            ...plugin,
+            linked,
+            running: linked,
+            connected: false,
+            installed: false,
+            status: linked
+              ? "等待 open-vetta Agent 安装并连接 lingwu-plugin-vetta 插件"
+              : "尚未启用 · 复制安装提示词交给 open-vetta Agent 安装插件",
+          };
+        }
+        return {
+          ...plugin,
+          linked,
+          running: linked,
+          installed: linked ? true : plugin.installed,
+          connected: linked,
+          status: linked ? "只读观察 · 已连接" : "连接插件尚未安装 · 连接时按需准备",
+        };
+      });
+      const sessions = [...agents.sessions];
+      if (adapterId === "codex" && !sessions.some((item) => item.key.startsWith("codex:"))) {
+        sessions.push({
+          key: "codex:c1",
+          adapterId: "codex",
+          label: "codex-mock",
+          cwd: "D:\\\\Code\\\\mock\\\\codex",
+          state: "working",
+          confidence: "observed",
+          updatedAt: Date.now(),
+          evidence: "只读会话日志",
+          evidenceKind: "jsonl",
+          evidenceSource: "codex-session",
+          active: true,
+        });
+        const codex = nextPlugins.find((plugin) => plugin.id === "codex");
+        if (codex) codex.sessions = sessions.filter((item) => item.adapterId === "codex");
+      }
+      status = {
+        ...status,
+        agents: {
+          ...agents,
+          linkedAdapterId: adapterId,
+          focusKey: adapterId ? sessions.find((item) => item.adapterId === adapterId)?.key : undefined,
+          adapters: agents.adapters.map((adapter) => ({
+            ...adapter,
+            enabled: adapter.id === adapterId,
+            running: adapter.id === adapterId,
+          })),
+          plugins: nextPlugins,
+          sessions,
+        },
+      };
+      emit();
+    }
+    return snapshot();
+  },
+  async setAgentAdapterEnabled(id, on) {
+    return bridge.setAgentLink(on ? id : status.agents?.linkedAdapterId === id ? null : status.agents?.linkedAdapterId ?? null);
+  },
+  async runAgentPluginAction(pluginId, action, payload) {
+    record("runAgentPluginAction", [pluginId, action, ...(payload ? [payload] : [])]);
+    await wait(20);
+    if (behavior.pluginError?.action === action) {
+      return { ok: false, message: behavior.pluginError.message };
+    }
+    if (action === "copy-prompt") {
+      const plugin = status.agents?.plugins.find((item) => item.id === pluginId);
+      return { ok: true, message: plugin?.updateAvailable ? "已复制更新提示词" : "已复制安装提示词" };
+    }
+    if (action === "cancel-session") return { ok: true, message: "已终止会话" };
+    if (action === "open") return { ok: true, message: "已打开对应 Agent" };
+    if (action === "install") {
+      const agents = status.agents;
+      if (agents) {
+        status = {
+          ...status,
+          agents: {
+            ...agents,
+            plugins: agents.plugins.map((plugin) =>
+              plugin.id === pluginId
+                ? {
+                    ...plugin,
+                    version: plugin.latestVersion || plugin.version,
+                    latestVersion: plugin.latestVersion || plugin.version,
+                    updateAvailable: false,
+                  }
+                : plugin,
+            ),
+          },
+        };
+        emit();
+      }
+      return { ok: true, message: "插件已更新" };
+    }
+    if (action === "uninstall") {
+      const agents = status.agents;
+      if (agents) {
+        const wasLinked = agents.linkedAdapterId === pluginId;
+        status = {
+          ...status,
+          agents: {
+            ...agents,
+            linkedAdapterId: wasLinked ? null : agents.linkedAdapterId,
+            focusKey: wasLinked ? undefined : agents.focusKey,
+            adapters: agents.adapters.map((adapter) =>
+              adapter.id === pluginId
+                ? { ...adapter, enabled: false, running: false }
+                : adapter,
+            ),
+            plugins: agents.plugins.map((plugin) =>
+              plugin.id === pluginId
+                ? { ...plugin, installed: false, connected: false, linked: false, running: false }
+                : plugin,
+            ),
+            sessions: agents.sessions.filter((session) => session.adapterId !== pluginId),
+          },
+        };
+        emit();
+      }
+      return { ok: true, message: "插件已卸载" };
+    }
+    if (action === "check") return { ok: true, message: "检查完成，发现 1 个更新" };
+    if (action === "open-folder") return { ok: true, message: "已打开所在文件夹" };
+    return { ok: false, message: \`不支持动作：\${action}\` };
+  },
+  async useCharacter(id) {
+    record("useCharacter", [id]);
+    const view = characterViews[id];
+    if (!view) return snapshot();
+    status = {
+      ...status,
+      character: clone(view),
+      characters: status.characters.map((summary) => ({ ...summary, active: summary.id === id })),
+      settings: { ...status.settings, characterId: id },
+    };
+    emit();
+    return snapshot();
+  },
+  async importPack() {
+    record("importPack");
+    if (behavior.importError) {
+      return { ok: false, code: "MOCK", message: behavior.importError, warnings: [] };
+    }
+    return { ok: true, code: "OK", message: "已导入角色包", warnings: [] };
+  },
+  async importPackFromUrl(url) {
+    record("importPackFromUrl", [url]);
+    return { ok: false, code: "MOCK", message: "mock 不访问网络", warnings: [] };
+  },
+  async exportCharacter(id) {
+    record("exportCharacter", [id]);
+    if (behavior.exportError) {
+      return { ok: false, message: behavior.exportError, warnings: [] };
+    }
+    return {
+      ok: true,
+      message: "已导出角色包：mock-export.petpkg",
+      path: "C:\\\\Users\\\\Mock\\\\mock-export.petpkg",
+      warnings: [],
+    };
+  },
+  async setCharacterUpdateSource(id, url) {
+    record("setCharacterUpdateSource", [id, url]);
+    status = {
+      ...status,
+      characters: status.characters.map((summary) =>
+        summary.id === id
+          ? {
+              ...summary,
+              updateSource: url || summary.meta.updateUrl,
+              updateSourceOverride: Boolean(url),
+            }
+          : summary,
+      ),
+    };
+    emit();
+    return snapshot();
+  },
+  async checkCharacterUpdates() {
+    record("checkCharacterUpdates");
+    const entry = {
+      id: "dafiyu",
+      name: "大肥鱼",
+      currentVersion: "1.1.0",
+      version: "1.2.0",
+      phase: "available",
+      notes: ["新增打招呼动作"],
+      sourceUrl: status.characters.find((item) => item.id === "dafiyu")?.updateSource,
+    };
+    return update({
+      characterUpdates: {
+        lastCheckAt: Date.now(),
+        entries: [entry],
+      },
+    }).characterUpdates;
+  },
+  async checkCharacterUpdate(id) {
+    record("checkCharacterUpdate", [id]);
+    if (behavior.characterUpdateError) {
+      const errorEntry = {
+        id,
+        name: status.characters.find((item) => item.id === id)?.name || id,
+        currentVersion: undefined,
+        version: "",
+        phase: "error",
+        notes: [],
+        error: behavior.characterUpdateError,
+      };
+      return update({ characterUpdates: { entries: [errorEntry] } }).characterUpdates;
+    }
+    const entry = {
+      id,
+      name: status.characters.find((item) => item.id === id)?.name || id,
+      currentVersion: "1.1.0",
+      version: "1.2.0",
+      phase: "ready",
+      notes: ["新增打招呼动作"],
+    };
+    return update({ characterUpdates: { entries: [entry] } }).characterUpdates;
+  },
+  async applyCharacterUpdate(id) {
+    record("applyCharacterUpdate", [id]);
+    await wait(20);
+    if (behavior.characterApplyError) {
+      return { ok: false, code: "MOCK", message: behavior.characterApplyError, warnings: [] };
+    }
+    return { ok: true, code: "OK", message: "角色更新已安装", warnings: [], updated: true };
+  },
+  async importCharacterUpdate(id) {
+    record("importCharacterUpdate", [id]);
+    if (behavior.characterImportError) {
+      return { ok: false, code: "MOCK", message: behavior.characterImportError, warnings: [] };
+    }
+    return { ok: true, code: "OK", message: "已手动导入角色更新", warnings: [], updated: true };
+  },
+  async rollbackCharacter(id) {
+    record("rollbackCharacter", [id]);
+    if (behavior.characterRollbackError) {
+      return { ok: false, code: "MOCK", message: behavior.characterRollbackError, warnings: [] };
+    }
+    return { ok: true, code: "OK", message: "已回到上一版角色", warnings: [] };
+  },
+  async setUpdatePrefs(patch) {
+    record("setUpdatePrefs", [patch]);
+    return update({
+      settings: patch,
+      characterUpdates: {
+        ...(patch.updateCheck !== undefined ? { enabled: patch.updateCheck } : {}),
+        ...(patch.updateBehavior !== undefined ? { behavior: patch.updateBehavior } : {}),
+      },
+    });
+  },
+  async getCharacterSkill() {
+    record("getCharacterSkill");
+    return {
+      name: "lingwu-character",
+      version: "1.0.0",
+      packFormat: "homeport-pack/2",
+      content: "# mock skill",
+      sha256: "0".repeat(64),
+    };
+  },
+  async copyCharacterSkill(targetId) {
+    record("copyCharacterSkill", [targetId]);
+    return { ok: true, chars: 500, message: "已复制完整规则（500 字）" };
+  },
+  async createCharacterScaffold(input) {
+    record("createCharacterScaffold", [input]);
+    await wait(20);
+    return {
+      ok: true,
+      message: input.kind === "repo" ? "已生成角色 Git 仓库" : "已生成标准角色包",
+      dir:
+        input.kind === "repo"
+          ? "C:\\\\Users\\\\Mock\\\\repo"
+          : "C:\\\\Users\\\\Mock\\\\my-character",
+      packPath:
+        input.kind === "repo"
+          ? undefined
+          : "C:\\\\Users\\\\Mock\\\\my-character\\\\my-character.petpkg",
+      warnings: [],
+    };
+  },
+  async createCharacterRepoFrom(id) {
+    record("createCharacterRepoFrom", [id]);
+    return {
+      ok: true,
+      message: "已生成角色 Git 仓库",
+      dir: "C:\\\\Users\\\\Mock\\\\repo",
+      warnings: [],
+    };
+  },
+  showCharacterFolder(id) {
+    record("showCharacterFolder", [id]);
+  },
+  async syncConnect() {
+    record("syncConnect");
+    return clone(status.sync);
+  },
+  async syncTest(input) {
+    record("syncTest", [input]);
+    await wait(25);
+    if (behavior.syncTestError) {
+      status = {
+        ...status,
+        sync: {
+          configured: true,
+          connected: false,
+          syncing: false,
+          error: behavior.syncTestError,
+        },
+      };
+      emit();
+      return clone(status.sync);
+    }
+    const match = String(input.repoUrl).match(/github\\.com[/:]([^/]+)\\/([^/#]+?)(?:\\.git)?$/);
+    const owner = match?.[1] || "tester";
+    const repo = match?.[2] || "lingwu-sync";
+    status = {
+      ...status,
+      settings: {
+        ...status.settings,
+        sync: {
+          ...(status.settings.sync || {
+            syncSettings: true,
+            syncCharacters: true,
+          }),
+          enabled: true,
+          owner,
+          repo,
+          branch: input.branch || "main",
+        },
+      },
+      sync: {
+        configured: true,
+        connected: true,
+        user: "mock-user",
+        syncing: false,
+        summary: "连接正常，配置已保存",
+      },
+    };
+    emit();
+    return clone(status.sync);
+  },
+  async syncSetToken(token) {
+    record("syncSetToken", [token]);
+    return clone(status.sync);
+  },
+  async syncPoll() {
+    record("syncPoll");
+    return clone(status.sync);
+  },
+  async setSyncConfig(config) {
+    record("setSyncConfig", [config]);
+    const enabled = Boolean(config.enabled);
+    const hasRepo = Boolean(config.owner && config.repo);
+    status = {
+      ...status,
+      settings: { ...status.settings, sync: clone(config) },
+      sync: {
+        ...status.sync,
+        configured: hasRepo,
+        connected: enabled && hasRepo && status.sync.connected,
+        syncing: false,
+      },
+    };
+    emit();
+    return snapshot();
+  },
+  async syncNow() {
+    record("syncNow");
+    await wait(25);
+    if (behavior.syncNowError) {
+      const failed = {
+        ...status.sync,
+        configured: true,
+        syncing: false,
+        error: behavior.syncNowError,
+      };
+      status = { ...status, sync: failed };
+      emit();
+      return clone(failed);
+    }
+    const connected = {
+      ...status.sync,
+      configured: true,
+      connected: true,
+      syncing: false,
+      lastSyncAt: Date.now(),
+      summary: "已同步设置与角色库",
+      error: undefined,
+    };
+    status = { ...status, sync: connected };
+    emit();
+    return clone(connected);
+  },
+  async syncDisconnect() {
+    record("syncDisconnect");
+    status = {
+      ...status,
+      settings: { ...status.settings, sync: undefined },
+      sync: { configured: false, connected: false, syncing: false },
+    };
+    emit();
+    return snapshot();
+  },
+  async checkUpdate() {
+    record("checkUpdate");
+    if (behavior.updateCheckError) {
+      status = {
+        ...status,
+        update: {
+          ...status.update,
+          phase: "error",
+          blocked: false,
+          error: behavior.updateCheckError,
+        },
+      };
+      emit();
+    }
+    return snapshot();
+  },
+  async applyUpdate() {
+    record("applyUpdate");
+    await wait(20);
+    const previous =
+      status.update.current !== status.update.version
+        ? { version: status.update.current, appliedAt: Date.now() }
+        : status.update.previous;
+    status = {
+      ...status,
+      update: {
+        ...status.update,
+        phase: "applied",
+        current: status.update.version,
+        previous,
+        appliedAt: Date.now(),
+      },
+    };
+    emit();
+    return {
+      ok: true,
+      phase: "applied",
+      message: \`\${status.update.version} 已生效\`,
+      restarted: false,
+    };
+  },
+  openUpdateFolder() {
+    record("openUpdateFolder");
+  },
+  openDiagnosticsFolder() {
+    record("openDiagnosticsFolder");
+  },
+  async exportDiagnostics() {
+    record("exportDiagnostics");
+    await wait(20);
+    if (behavior.diagnosticsExportError) {
+      return { ok: false, error: behavior.diagnosticsExportError };
+    }
+    if (behavior.diagnosticsExportCancelled) {
+      return { ok: false, cancelled: true, message: "已取消导出" };
+    }
+    return {
+      ok: true,
+      fileName: "lingwu-diagnostics-mock.zip",
+      bytes: 2048,
+      message: "已导出 lingwu-diagnostics-mock.zip",
+    };
+  },
+  async rollbackUpdate() {
+    record("rollbackUpdate");
+    await wait(20);
+    const previous = status.update.previous;
+    status = {
+      ...status,
+      update: {
+        ...status.update,
+        phase: "idle",
+        current: previous?.version || status.update.current,
+        previous: undefined,
+      },
+    };
+    emit();
+    return { ok: true, phase: "idle", message: "已回到上一版", restarted: false };
+  },
+  openExternal(url) {
+    record("openExternal", [url]);
+  },
+  async checkAppUpdate() {
+    record("checkAppUpdate");
+    status = {
+      ...status,
+      appUpdate: {
+        ...status.appUpdate,
+        phase: "not-available",
+        error: undefined,
+      },
+    };
+    emit();
+    return clone(status.appUpdate);
+  },
+  async downloadAppUpdate() {
+    record("downloadAppUpdate");
+    await wait(20);
+    status = {
+      ...status,
+      appUpdate: { ...status.appUpdate, phase: "ready", progress: 100 },
+    };
+    emit();
+    return clone(status.appUpdate);
+  },
+  async installAppUpdate() {
+    record("installAppUpdate");
+    return false;
+  },
+  openAppRelease() {
+    record("openAppRelease");
+  },
+  async setAppAutoUpdate(on) {
+    record("setAppAutoUpdate", [on]);
+    return update({ settings: { appAutoUpdate: on }, appUpdate: { enabled: on } });
+  },
+  minimizePanel() {
+    record("minimizePanel");
+  },
+  closePanel() {
+    record("closePanel");
+  },
+  quit() {
+    record("quit");
+  },
+}, {
+  get(target, prop) {
+    if (prop in target) return target[prop];
+    return () => undefined;
+  },
+});
+
+window.debug = bridge;
+window.__mock = {
+  calls: () => clone(calls),
+  clearCalls: () => {
+    calls.length = 0;
+  },
+  status: () => snapshot(),
+  errors: () => clone(runtimeErrors),
+  setBehavior: (patch) => {
+    behavior = { ...behavior, ...patch };
+    return clone(behavior);
+  },
+  pushStatus: (patch) => update(patch),
+  toast: (text, kind = "ok") => {
+    queueMicrotask(() => {
+      for (const listener of toastListeners) listener({ text, kind });
+    });
+  },
+};
+`;
+
+const mainSource = `
+const { app, BrowserWindow } = require("electron");
+const path = require("node:path");
+app.setPath("userData", path.join(__dirname, "userdata"));
+app.commandLine.appendSwitch("disable-gpu");
+app.whenReady().then(async () => {
+  const win = new BrowserWindow({
+    show: false,
+    width: 1000,
+    height: 640,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: false,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false,
+    },
+  });
+  await win.loadFile(path.join(${JSON.stringify(root)}, "src", "renderer", "debug", "index.html"));
+});
+app.on("window-all-closed", () => app.quit());
+`;
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+const work = await mkdtemp(path.join(os.tmpdir(), "lingwu-mock-ui-"));
+const PORT = await freePort();
+await mkdir(path.join(work, "userdata"), { recursive: true });
+await writeFile(path.join(work, "package.json"), JSON.stringify({ name: "lingwu-mock-ui", main: "main.cjs" }));
+await writeFile(path.join(work, "main.cjs"), mainSource, "utf8");
+await writeFile(path.join(work, "preload.cjs"), preloadSource, "utf8");
+
+const child = spawn(electron, [work, `--remote-debugging-port=${PORT}`], {
+  cwd: root,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let log = "";
+for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (log += data.toString()));
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function connect(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let id = 0;
+    const waiters = new Map();
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (!msg.id || !waiters.has(msg.id)) return;
+      const { res, rej } = waiters.get(msg.id);
+      waiters.delete(msg.id);
+      if (msg.error) rej(new Error(JSON.stringify(msg.error)));
+      else res(msg.result);
+    };
+    ws.onclose = () => {
+      for (const { rej } of waiters.values()) rej(new Error("CDP 连接已关闭"));
+      waiters.clear();
+    };
+    ws.onerror = reject;
+    ws.onopen = () =>
+      resolve({
+        send(method, params = {}) {
+          const mid = ++id;
+          return new Promise((res, rej) => {
+            const timer = setTimeout(() => {
+              waiters.delete(mid);
+              rej(new Error(`CDP 超时：${method}`));
+            }, 15000);
+            waiters.set(mid, {
+              res: (value) => {
+                clearTimeout(timer);
+                res(value);
+              },
+              rej: (error) => {
+                clearTimeout(timer);
+                rej(error);
+              },
+            });
+            ws.send(JSON.stringify({ id: mid, method, params }));
+          });
+        },
+        close: () => ws.close(),
+      });
+  });
+}
+
+async function pageTarget() {
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+      const page = list.find((item) => item.type === "page" && item.url.includes("debug/index.html"));
+      if (page) return page;
+    } catch {
+      /* Electron 还没启动完成 */
+    }
+    await wait(150);
+  }
+  throw new Error("面板页没有启动");
+}
+
+const passed = [];
+let cdp;
+let failed = false;
+
+try {
+  const page = await pageTarget();
+  cdp = await connect(page.webSocketDebuggerUrl);
+  await cdp.send("Runtime.enable");
+
+  const evalJs = async (expression) => {
+    const result = await cdp.send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+    return result.result.value;
+  };
+  const waitFor = async (expression, timeout = 6000) => {
+    const started = Date.now();
+    while (Date.now() - started < timeout) {
+      try {
+        if (await evalJs(expression)) return;
+      } catch {
+        /* 页面刷新或重绘期间可以重试 */
+      }
+      await wait(40);
+    }
+    const context = await evalJs(`({
+      toast: document.getElementById("toast")?.textContent,
+      errors: window.__mock?.errors?.() ?? [],
+      calls: window.__mock?.calls?.().slice(-5) ?? [],
+    })`).catch(() => undefined);
+    throw new Error(
+      `等待超时：${expression}${context ? `；现场：${JSON.stringify(context)}` : ""}`,
+    );
+  };
+  const calls = () => evalJs("window.__mock.calls()");
+  const callsOf = async (method) => (await calls()).filter((item) => item.method === method);
+  const waitCall = (method, count = 1) =>
+    waitFor(
+      `window.__mock.calls().filter((item) => item.method === ${JSON.stringify(method)}).length >= ${count}`,
+    );
+  const clickText = (scope, text) =>
+    evalJs(`(() => {
+      const root = document.querySelector(${JSON.stringify(scope)});
+      if (!root) throw new Error("找不到范围 ${scope}");
+      const button = [...root.querySelectorAll("button")].find(
+        (item) => item.textContent.trim().includes(${JSON.stringify(text)}),
+      );
+      if (!button) throw new Error("找不到按钮「${text}」");
+      button.click();
+      return true;
+    })()`);
+  const clickCardButton = (cardText, buttonText) =>
+    evalJs(`(() => {
+      const card = [...document.querySelectorAll(".character-card")].find(
+        (item) => item.textContent.includes(${JSON.stringify(cardText)}),
+      );
+      if (!card) throw new Error("找不到角色卡「${cardText}」");
+      const button = [...card.querySelectorAll("button")].find(
+        (item) => item.textContent.trim() === ${JSON.stringify(buttonText)},
+      );
+      if (!button) throw new Error("找不到卡片按钮「${buttonText}」");
+      button.click();
+      return true;
+    })()`);
+  const clickPluginButton = (pluginText, buttonText) =>
+    evalJs(`(() => {
+      const card = [...document.querySelectorAll(".agent-link-card")].find(
+        (item) => item.textContent.includes(${JSON.stringify(pluginText)}),
+      );
+      if (!card) throw new Error("找不到插件卡「${pluginText}」");
+      const button = [...card.querySelectorAll("button")].find(
+        (item) => item.textContent.trim().includes(${JSON.stringify(buttonText)}),
+      );
+      if (!button) throw new Error("找不到插件按钮「${buttonText}」");
+      button.click();
+      return true;
+    })()`);
+  const step = async (name, fn) => {
+    await fn();
+    passed.push(name);
+    console.log(`[verify-mock-ui] ✓ ${name}`);
+  };
+
+  await waitFor("window.__PANEL_BOOTED__ === true");
+
+  await step("面板：角色状态、位置感知、预览收起与窗口控制", async () => {
+    const view = await evalJs(`({
+      active: document.querySelector(".view:not([hidden])")?.dataset.view,
+      name: document.getElementById("stage-name")?.textContent,
+      state: document.getElementById("p-state")?.textContent,
+      whereHidden: document.querySelector(".place-card")?.hidden,
+      where: document.querySelector(".place-card")?.textContent,
+      now: document.getElementById("p-now")?.textContent,
+      bubble: document.getElementById("stage-bubble")?.dataset.show,
+      navItems: document.querySelectorAll(".primary-nav-item").length,
+      activeNav: document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav,
+      legacyNav: document.querySelectorAll(".nav-grid").length,
+      nextTitle: document.getElementById("p-next-title")?.textContent,
+      nextAction: document.getElementById("p-next-action")?.textContent,
+    })`);
+    assert.equal(view.active, "panel");
+    assert.equal(view.name, "大肥鱼");
+    assert.equal(view.state, "干活");
+    assert.equal(view.whereHidden, false);
+    assert.match(view.where, /主屏/);
+    assert.match(view.where, /右下/);
+    assert.match(view.where, /x 1590/);
+    assert.equal(view.now, "放大镜");
+    assert.equal(view.bubble, "1");
+    assert.equal(view.navItems, 5);
+    assert.equal(view.activeNav, "panel");
+    assert.equal(view.legacyNav, 0, "首页不应继续保留重复的四宫格入口");
+    assert.match(view.nextTitle, /角色正在响应/);
+    assert.match(view.nextAction, /查看场景动作/);
+
+    await evalJs(`document.getElementById("preview-toggle").click()`);
+    await waitFor(`document.querySelector(".app-shell").classList.contains("preview-collapsed")`);
+    assert.deepEqual((await callsOf("setPreviewCollapsed")).slice(-1)[0].args, [true]);
+    const collapsed = await evalJs(`({
+      pressed: document.getElementById("preview-toggle").getAttribute("aria-pressed"),
+      label: document.getElementById("preview-toggle-label").textContent,
+      stageW: document.querySelector(".stage").getBoundingClientRect().width,
+    })`);
+    assert.equal(collapsed.pressed, "true");
+    assert.match(collapsed.label, /展开/);
+    assert.ok(collapsed.stageW < 20, "收起后左侧预览不应继续占宽");
+
+    await evalJs(`document.getElementById("preview-toggle").click()`);
+    await waitFor(`!document.querySelector(".app-shell").classList.contains("preview-collapsed")`);
+    assert.deepEqual((await callsOf("setPreviewCollapsed")).slice(-1)[0].args, [false]);
+
+    await evalJs(`document.getElementById("win-minimize").click(), document.getElementById("win-close").click()`);
+    assert.equal((await callsOf("minimizePanel")).length, 1);
+    assert.equal((await callsOf("closePanel")).length, 1);
+  });
+
+  await step("应用更新：标题栏先看说明再确认，取消不下载", async () => {
+    const before = await evalJs(`({
+      label: document.getElementById("tb-update-label")?.textContent,
+      hidden: document.getElementById("tb-update")?.hidden,
+      version: document.getElementById("tb-version")?.textContent,
+    })`);
+    assert.equal(before.hidden, false);
+    assert.match(before.label, /更新 v0\.3\.7/);
+    assert.equal(before.version, "v0.3.6");
+
+    await evalJs(`document.getElementById("tb-update").click()`);
+    await waitFor(`document.getElementById("app-update-layer").hidden === false`);
+    const dialog = await evalJs(`({
+      title: document.getElementById("app-update-title")?.textContent,
+      notes: document.getElementById("app-update-notes")?.textContent,
+      confirm: document.getElementById("app-update-confirm")?.textContent,
+      expanded: document.getElementById("tb-update")?.getAttribute("aria-expanded"),
+    })`);
+    assert.match(dialog.title, /发现新版本 v0\.3\.7/);
+    assert.match(dialog.notes, /全功能 mock 自动化回归/);
+    assert.equal(dialog.confirm, "下载更新");
+    assert.equal(dialog.expanded, "true");
+    assert.equal((await callsOf("downloadAppUpdate")).length, 0);
+
+    await evalJs(`document.getElementById("app-update-cancel").click()`);
+    await waitFor(`document.getElementById("app-update-layer").hidden === true`);
+    assert.equal((await callsOf("downloadAppUpdate")).length, 0);
+  });
+
+  await step("设置：侧边栏 Tab 键盘切换、外观项与保存回执", async () => {
+    await evalJs(`document.querySelector('.primary-nav [data-go="settings"]').click()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+    assert.equal(
+      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
+      "settings",
+    );
+    await evalJs(`document.querySelector('[data-primary-nav="settings"]').focus()`);
+    await evalJs(`document.querySelector('[data-primary-nav="settings"]').dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true })
+    )`);
+    assert.equal(
+      await evalJs(`document.activeElement?.dataset.primaryNav`),
+      "plugins",
+      "主导航应支持方向键移动焦点",
+    );
+
+    await evalJs(`document.getElementById("settings-tab-appearance").focus()`);
+    await evalJs(`document.getElementById("settings-tab-appearance").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })
+    )`);
+    await waitFor(`document.getElementById("settings-tab-sync").getAttribute("aria-selected") === "true"`);
+    assert.equal(await evalJs(`document.activeElement.id`), "settings-tab-sync");
+    assert.equal(await evalJs(`document.getElementById("settings-panel-sync").hidden`), false);
+    await evalJs(`document.getElementById("settings-tab-sync").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })
+    )`);
+    await waitFor(`document.getElementById("settings-tab-appearance").getAttribute("aria-selected") === "true"`);
+
+    await clickText("#s-theme", "暗");
+    await waitFor(`window.__mock.status().settings.theme === "dark"`);
+    assert.equal(await evalJs(`document.documentElement.classList.contains("light")`), false);
+
+    await evalJs(`(() => {
+      const input = document.getElementById("s-scale");
+      input.value = "75";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    assert.ok((await callsOf("setScale")).some((item) => item.args[0] === 75));
+
+    for (const [id, method, expected] of [
+      ["s-show-pet", "setShowPet", false],
+      ["s-auto-play", "setAutoPlay", false],
+      ["s-tray", "setTray", false],
+      ["s-autostart", "setAutostart", true],
+    ]) {
+      await evalJs(`document.getElementById(${JSON.stringify(id)}).click()`);
+      await waitCall(method);
+      assert.deepEqual((await callsOf(method)).slice(-1)[0].args, [expected]);
+    }
+    await waitFor(`document.getElementById("stage-meta").textContent.includes("桌面已隐藏")`);
+  });
+
+  await step("多设备同步：独立勾选、异常弹出、连接测试、刷新与断开", async () => {
+    await evalJs(`document.getElementById("settings-tab-sync").click()`);
+    await waitFor(`document.getElementById("settings-panel-sync").hidden === false`);
+
+    const initial = await evalJs(`({
+      enabled: document.getElementById("s-sync-enabled").getAttribute("aria-checked"),
+      settings: document.getElementById("s-sync-settings").getAttribute("aria-checked"),
+      chars: document.getElementById("s-sync-characters").getAttribute("aria-checked"),
+      refreshDisabled: document.getElementById("s-sync-now").disabled,
+    })`);
+    assert.equal(initial.enabled, "false");
+    assert.equal(initial.settings, "true");
+    assert.equal(initial.chars, "true");
+    assert.equal(initial.refreshDisabled, true);
+
+    const syncSavesBeforeInvalid = (await callsOf("setSyncConfig")).length;
+    await evalJs(`(() => {
+      const repo = document.getElementById("s-sync-repo-url");
+      repo.value = "not-a-repo";
+      repo.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("s-sync-settings").click();
+    })()`);
+    await waitFor(`document.getElementById("toast").textContent.includes("仓库地址应形如")`);
+    assert.equal((await callsOf("setSyncConfig")).length, syncSavesBeforeInvalid);
+    assert.equal(await evalJs(`document.activeElement?.id`), "s-sync-repo-url");
+    assert.equal(
+      await evalJs(`document.getElementById("s-sync-settings").getAttribute("aria-checked")`),
+      "true",
+    );
+    await evalJs(`(() => {
+      const repo = document.getElementById("s-sync-repo-url");
+      repo.value = "";
+      repo.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+
+    await evalJs(`document.getElementById("s-sync-test").click()`);
+    await waitFor(`document.getElementById("toast").textContent.includes("请填写仓库地址")`);
+
+    await evalJs(`(() => {
+      const repo = document.getElementById("s-sync-repo-url");
+      repo.value = "not-a-repo";
+      repo.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("s-sync-token").value = "ghp_mock_token";
+      document.getElementById("s-sync-test").click();
+    })()`);
+    await waitFor(`document.getElementById("toast").textContent.includes("仓库地址应形如")`);
+    assert.equal((await callsOf("syncTest")).length, 0);
+
+    await evalJs(`(() => {
+      document.getElementById("s-sync-token").value = "";
+      const set = (id, value) => {
+        const input = document.getElementById(id);
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      set("s-sync-repo-url", "https://github.com/tester/lingwu-sync");
+      document.getElementById("s-sync-test").click();
+    })()`);
+    await waitFor(`document.getElementById("toast").textContent.includes("先填写 GitHub Token")`);
+    assert.equal((await callsOf("syncTest")).length, 0);
+
+    await evalJs(`(() => {
+      const set = (id, value) => {
+        const input = document.getElementById(id);
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      set("s-sync-repo-url", "https://github.com/tester/lingwu-sync");
+      set("s-sync-branch", "sync-test");
+      set("s-sync-token", "ghp_mock_token");
+    })()`);
+    await evalJs(
+      `document.getElementById("s-sync-enabled").click(), document.getElementById("s-sync-characters").click(),
+       document.getElementById("s-sync-settings").click()`,
+    );
+    await waitFor(`(() => {
+      const config = window.__mock.status().settings.sync;
+      return Boolean(config && config.enabled && !config.syncSettings && !config.syncCharacters);
+    })()`);
+    await waitFor(`!document.querySelector(".sync-selection-hint").hidden`);
+
+    const saved = (await callsOf("setSyncConfig")).map((item) => item.args[0]);
+    assert.ok(saved.some((item) => item.enabled && item.syncSettings && !item.syncCharacters));
+    assert.ok(saved.some((item) => item.enabled && !item.syncSettings && !item.syncCharacters));
+
+    await evalJs(
+      `document.getElementById("s-sync-settings").click(), document.getElementById("s-sync-characters").click()`,
+    );
+    await waitFor(`(() => {
+      const config = window.__mock.status().settings.sync;
+      return Boolean(config && config.syncSettings && config.syncCharacters);
+    })()`);
+
+    await evalJs(`window.__mock.setBehavior({ syncTestError: "仓库无权访问（模拟 403）" })`);
+    await evalJs(`document.getElementById("s-sync-test").click()`);
+    await waitCall("syncTest");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟 403")`);
+    await waitFor(`document.getElementById("s-sync-status").textContent.includes("连接失败")`);
+
+    await evalJs(`window.__mock.setBehavior({ syncTestError: undefined })`);
+    await evalJs(`document.getElementById("s-sync-test").click()`);
+    await waitCall("syncTest", 2);
+    await waitFor(`document.getElementById("s-sync-status").textContent.includes("已连接 mock-user")`);
+    assert.equal(await evalJs(`document.getElementById("s-sync-token").value`), "");
+    assert.equal(await evalJs(`document.getElementById("s-sync-now").disabled`), false);
+
+    await evalJs(`window.__mock.setBehavior({ syncNowError: "模拟同步冲突" })`);
+    await evalJs(`document.getElementById("s-sync-now").click()`);
+    await waitCall("syncNow");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟同步冲突")`);
+    await evalJs(`window.__mock.setBehavior({ syncNowError: undefined })`);
+
+    await evalJs(`document.getElementById("s-sync-now").click()`);
+    await waitCall("syncNow", 2);
+    await waitFor(`document.getElementById("toast").textContent.includes("已同步设置与角色库")`);
+    await waitFor(`document.getElementById("s-sync-off").hidden === false`);
+
+    await evalJs(`document.getElementById("s-sync-off").click()`);
+    await waitCall("syncDisconnect");
+    await waitFor(`document.getElementById("s-sync-status").textContent.includes("未连接 GitHub")`);
+    await waitFor(`document.getElementById("s-sync-enabled").getAttribute("aria-checked") === "false"`);
+  });
+
+  await step("设置写盘失败：持久提示、草稿保留与重试恢复", async () => {
+    await evalJs(`(() => {
+      const set = (id, value) => {
+        const input = document.getElementById(id);
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      set("s-sync-repo-url", "https://github.com/tester/settings-draft");
+      set("s-sync-branch", "draft-branch");
+      set("s-sync-token", "ghp_draft_token");
+    })()`);
+    const saveError = "EACCES: permission denied, open '[home]/settings.json'";
+    await evalJs(`window.__mock.pushStatus({ settingsSaveError: ${JSON.stringify(saveError)} })`);
+    await waitFor(`!document.getElementById("s-save-error").hidden`);
+    const alert = await evalJs(`({
+      text: document.getElementById("s-save-error").textContent,
+      detail: document.getElementById("s-save-error-detail").textContent,
+    })`);
+    assert.match(alert.text, /设置尚未写入磁盘/);
+    assert.match(alert.detail, /permission denied/);
+    assert.match(alert.detail, /仍保留在当前会话/);
+    const errorLayout = await evalJs(`(() => {
+      const rect = document.getElementById("s-save-error").getBoundingClientRect();
+      return {
+        overflowX: document.documentElement.scrollWidth > innerWidth + 1,
+        left: rect.left,
+        right: rect.right,
+        height: rect.height,
+      };
+    })()`);
+    assert.equal(errorLayout.overflowX, false);
+    assert.ok(errorLayout.left >= 0 && errorLayout.right <= 1000 + 1);
+    assert.ok(errorLayout.height >= 48);
+
+    await evalJs(`document.getElementById("settings-tab-appearance").click()`);
+    await waitFor(`document.getElementById("settings-panel-appearance").hidden === false`);
+    await evalJs(`window.__mock.pushStatus({ settingsSaveError: ${JSON.stringify(saveError)} })`);
+    await waitFor(`document.getElementById("s-save-error").hidden === false`);
+    await evalJs(`document.getElementById("settings-tab-sync").click()`);
+    await waitFor(`document.getElementById("settings-panel-sync").hidden === false`);
+    const drafts = await evalJs(`({
+      repo: document.getElementById("s-sync-repo-url").value,
+      branch: document.getElementById("s-sync-branch").value,
+      token: document.getElementById("s-sync-token").value,
+    })`);
+    assert.equal(drafts.repo, "https://github.com/tester/settings-draft");
+    assert.equal(drafts.branch, "draft-branch");
+    assert.equal(drafts.token, "ghp_draft_token");
+    assert.equal(await evalJs(`document.getElementById("s-save-error").hidden`), false);
+
+    await evalJs(`window.__mock.setBehavior({ settingsSaveRetryError: "EACCES: 磁盘仍然不可写" })`);
+    await evalJs(`document.getElementById("s-save-retry").click()`);
+    await waitCall("retrySaveSettings");
+    await waitFor(`document.getElementById("s-save-error-detail").textContent.includes("磁盘仍然不可写")`);
+    await waitFor(`document.getElementById("toast").textContent.includes("设置仍未保存")`);
+    assert.equal(await evalJs(`document.getElementById("s-save-error").hidden`), false);
+    assert.equal(await evalJs(`document.getElementById("s-save-retry").disabled`), false);
+    assert.equal(
+      await evalJs(`document.getElementById("s-save-retry").textContent.trim()`),
+      "重试保存",
+    );
+
+    await evalJs(`window.__mock.setBehavior({ settingsSaveRetryError: undefined })`);
+    await evalJs(`document.getElementById("s-save-retry").click()`);
+    await waitCall("retrySaveSettings", 2);
+    await waitFor(`document.getElementById("s-save-error").hidden === true`);
+    await waitFor(`document.getElementById("toast").textContent.includes("设置已保存")`);
+    assert.equal(
+      await evalJs(`document.getElementById("s-sync-repo-url").value`),
+      "https://github.com/tester/settings-draft",
+    );
+    assert.equal(await evalJs(`document.getElementById("s-sync-branch").value`), "draft-branch");
+    assert.equal(await evalJs(`document.getElementById("s-sync-token").value`), "ghp_draft_token");
+  });
+
+  await step("设置更新：热更新、回到上一版与自动检查开关", async () => {
+    await evalJs(`document.getElementById("settings-tab-update").click()`);
+    await waitFor(`document.getElementById("settings-panel-update").hidden === false`);
+    const before = await evalJs(`({
+      label: document.getElementById("s-update-action-label").textContent,
+      phase: document.getElementById("s-update-action").dataset.phase,
+      dirTitle: document.getElementById("s-update-dir").title,
+    })`);
+    assert.equal(before.label, "立即更新");
+    assert.equal(before.phase, "available");
+    assert.match(before.dirTitle, /updates$/);
+
+    await evalJs(`document.getElementById("s-update-action").click()`);
+    await waitCall("applyUpdate");
+    await waitFor(`document.getElementById("s-update-action-label").textContent === "已生效"`);
+    await waitFor(`document.getElementById("s-rollback").hidden === false`);
+    assert.equal((await callsOf("openUpdateFolder")).length, 0);
+    assert.match(
+      await evalJs(`document.getElementById("s-rollback").title`),
+      /上一版 v0\.3\.6/,
+    );
+
+    await evalJs(`document.getElementById("s-rollback").click()`);
+    await waitCall("rollbackUpdate");
+    await waitFor(`window.__mock.status().update.current === "0.3.6"`);
+
+    await evalJs(`document.getElementById("s-app-auto-update").click()`);
+    await waitCall("setAppAutoUpdate");
+    assert.deepEqual((await callsOf("setAppAutoUpdate")).slice(-1)[0].args, [false]);
+  });
+
+  await step("设置关于：版本展示、诊断目录与退出回执", async () => {
+    await evalJs(`document.getElementById("settings-tab-about").click()`);
+    await waitFor(`document.getElementById("settings-panel-about").hidden === false`);
+    assert.match(await evalJs(`document.getElementById("version").textContent`), /v0\.3\.6/);
+    await evalJs(`document.getElementById("s-diagnostics").click()`);
+    await waitCall("openDiagnosticsFolder");
+
+    await evalJs(`window.__mock.setBehavior({ diagnosticsExportCancelled: true })`);
+    await evalJs(`document.getElementById("s-diagnostics-export").click()`);
+    await waitCall("exportDiagnostics");
+    await waitFor(`document.getElementById("s-diagnostics-feedback").textContent.includes("已取消导出诊断包")`);
+    assert.equal(await evalJs(`document.getElementById("s-diagnostics-export").disabled`), false);
+
+    await evalJs(
+      `window.__mock.setBehavior({ diagnosticsExportCancelled: false, diagnosticsExportError: "模拟目标目录不可写" })`,
+    );
+    await evalJs(`document.getElementById("s-diagnostics-export").click()`);
+    await waitCall("exportDiagnostics", 2);
+    await waitFor(`document.getElementById("s-diagnostics-feedback").textContent.includes("模拟目标目录不可写")`);
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟目标目录不可写")`);
+    await evalJs(`window.__mock.pushStatus({})`);
+    await waitFor(`document.getElementById("s-diagnostics-feedback").textContent.includes("导出失败")`);
+
+    await evalJs(
+      `window.__mock.setBehavior({ diagnosticsExportError: undefined, diagnosticsExportCancelled: false })`,
+    );
+    await evalJs(`document.getElementById("s-diagnostics-export").click()`);
+    await waitCall("exportDiagnostics", 3);
+    await waitFor(
+      `document.getElementById("s-diagnostics-feedback").textContent.includes("lingwu-diagnostics-mock.zip")`,
+    );
+    await waitFor(`document.getElementById("toast").textContent.includes("已导出 lingwu-diagnostics-mock.zip")`);
+    const exported = await evalJs(`({
+      text: document.getElementById("s-diagnostics-feedback").textContent,
+      button: document.getElementById("s-diagnostics-export").textContent.trim(),
+      disabled: document.getElementById("s-diagnostics-export").disabled,
+    })`);
+    assert.match(exported.text, /2 KB/);
+    assert.equal(exported.button, "导出诊断包");
+    assert.equal(exported.disabled, false);
+    const aboutLayout = await evalJs(`(() => {
+      const body = document.querySelector(".settings-body");
+      const feedback = document.getElementById("s-diagnostics-feedback").getBoundingClientRect();
+      return {
+        overflowX: document.documentElement.scrollWidth > innerWidth + 1,
+        bodyOverflowX: body.scrollWidth > body.clientWidth + 1,
+        right: feedback.right,
+      };
+    })()`);
+    assert.equal(aboutLayout.overflowX, false);
+    assert.equal(aboutLayout.bodyOverflowX, false);
+    assert.ok(aboutLayout.right <= 1000 + 1);
+
+    await evalJs(`document.getElementById("s-quit").click()`);
+    assert.equal((await callsOf("quit")).length, 1);
+  });
+
+  await step("角色库：筛选更新偏好、导出角色包与创作台", async () => {
+    await evalJs(`document.querySelector('.primary-nav [data-go="panel"]').click()`);
+    await waitFor(`document.querySelector(".view-panel:not([hidden])")`);
+    await evalJs(`document.querySelector('.primary-nav [data-go="library"]').click()`);
+    await waitFor(`document.querySelector(".view-library:not([hidden])")`);
+    await waitFor(`document.querySelectorAll(".character-card").length === 2`);
+
+    await evalJs(`document.getElementById("l-char-check").click()`);
+    await waitCall("setUpdatePrefs");
+    assert.equal((await callsOf("setUpdatePrefs")).slice(-1)[0].args[0].updateCheck, false);
+    await clickText(".library-prefs-card", "仅提醒");
+    assert.ok(
+      (await callsOf("setUpdatePrefs")).some((item) => item.args[0].updateBehavior === "notify"),
+    );
+
+    await clickCardButton("云朵猫", "使用");
+    await waitCall("useCharacter");
+    assert.deepEqual((await callsOf("useCharacter")).slice(-1)[0].args, ["custom-cat"]);
+    await waitFor(
+      `window.__mock.status().character?.id === "custom-cat" &&
+       document.getElementById("stage-name").textContent === "云朵猫"`,
+    );
+    await clickCardButton("大肥鱼", "使用");
+    await waitFor(`window.__mock.status().character?.id === "dafiyu"`);
+
+    await evalJs(`document.getElementById("l-check-updates").click()`);
+    await waitCall("checkCharacterUpdates");
+    await waitFor(`document.getElementById("toast").textContent.includes("发现 1 个角色更新")`);
+
+    await evalJs(`window.__mock.setBehavior({ exportError: "模拟磁盘空间不足" })`);
+    await clickCardButton("大肥鱼", "导出");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟磁盘空间不足")`);
+    await evalJs(`window.__mock.setBehavior({ exportError: undefined })`);
+
+    await clickCardButton("大肥鱼", "导出");
+    await waitCall("exportCharacter", 2);
+    assert.deepEqual((await callsOf("exportCharacter")).slice(-1)[0].args, ["dafiyu"]);
+    await waitFor(`document.getElementById("toast").textContent.includes("mock-export.petpkg")`);
+
+    await clickText(".library-creator-card", "复制完整 Skill 规则");
+    await waitCall("copyCharacterSkill");
+    await waitFor(`document.getElementById("toast").textContent.includes("已复制完整规则")`);
+
+    await clickText(".library-creator-card", "新建角色");
+    await waitFor(`document.querySelector(".creator-form").hidden === false`);
+    await evalJs(`(() => {
+      const inputs = document.querySelectorAll(".creator-form input");
+      inputs[0].value = "mock-builder";
+      inputs[1].value = "Mock Builder";
+      inputs[0].dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await clickText(".creator-form", "生成");
+    await waitCall("createCharacterScaffold");
+    const scaffold = (await callsOf("createCharacterScaffold")).slice(-1)[0].args[0];
+    assert.equal(scaffold.id, "mock-builder");
+    assert.equal(scaffold.kind, "pack");
+    await waitFor(`document.querySelector(".creator-result").hidden === false`);
+    await waitFor(`document.getElementById("toast").textContent.includes("已生成标准角色包")`);
+
+    await clickText(".creator-form", "角色 Git 仓库");
+    await evalJs(`(() => {
+      const inputs = document.querySelectorAll(".creator-form input");
+      inputs[0].value = "mock-repo-builder";
+      inputs[5].value = "tester/mock-repo-builder";
+      inputs[0].dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await clickText(".creator-form", "生成");
+    await waitCall("createCharacterScaffold", 2);
+    const repoScaffold = (await callsOf("createCharacterScaffold")).slice(-1)[0].args[0];
+    assert.equal(repoScaffold.id, "mock-repo-builder");
+    assert.equal(repoScaffold.kind, "repo");
+    assert.equal(repoScaffold.repo, "tester/mock-repo-builder");
+    await waitFor(`document.getElementById("toast").textContent.includes("已生成角色 Git 仓库")`);
+    await clickText(".creator-form", "取消");
+    await waitFor(`document.querySelector(".creator-form").hidden === true`);
+
+    await evalJs(`window.__mock.setBehavior({ importError: "模拟角色包损坏" })`);
+    await evalJs(`document.querySelector(".entry-import").click()`);
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟角色包损坏")`);
+    await evalJs(`window.__mock.setBehavior({ importError: undefined })`);
+    await evalJs(`document.querySelector(".entry-import").click()`);
+    await waitCall("importPack");
+    await waitFor(`document.getElementById("toast").textContent.includes("已导入角色包")`);
+  });
+
+  await step("角色独立更新通道：保存地址、检查、安装、手动导入与回退", async () => {
+    await clickCardButton("大肥鱼", "更新");
+    await waitFor(`document.getElementById("l-char-source-dafiyu")?.closest(".character-update-panel")?.hidden === false`);
+    await evalJs(`(() => {
+      const input = document.getElementById("l-char-source-dafiyu");
+      input.value = "https://example.invalid/custom-dafiyu.json";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await clickCardButton("大肥鱼", "保存地址");
+    await waitCall("setCharacterUpdateSource");
+    assert.deepEqual((await callsOf("setCharacterUpdateSource")).slice(-1)[0].args, [
+      "dafiyu",
+      "https://example.invalid/custom-dafiyu.json",
+    ]);
+    await waitFor(`document.getElementById("toast").textContent.includes("已保存这个角色的更新地址")`);
+
+    await evalJs(`window.__mock.setBehavior({ characterUpdateError: "模拟清单 404" })`);
+    await clickCardButton("大肥鱼", "检查更新");
+    await waitCall("checkCharacterUpdate");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟清单 404")`);
+    await evalJs(`window.__mock.setBehavior({ characterUpdateError: undefined })`);
+
+    await clickCardButton("大肥鱼", "检查更新");
+    await waitCall("checkCharacterUpdate", 2);
+    await waitFor(`document.getElementById("toast").textContent.includes("发现 大肥鱼")`);
+
+    await evalJs(`window.__mock.setBehavior({ characterApplyError: "模拟更新包校验失败" })`);
+    await clickCardButton("大肥鱼", "安装");
+    await waitCall("applyCharacterUpdate");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟更新包校验失败")`);
+    await evalJs(`window.__mock.setBehavior({ characterApplyError: undefined })`);
+
+    await clickCardButton("大肥鱼", "安装");
+    await waitCall("applyCharacterUpdate", 2);
+    await waitFor(`document.getElementById("toast").textContent.includes("角色更新已安装")`);
+
+    await evalJs(`window.__mock.setBehavior({ characterImportError: "模拟导入包损坏" })`);
+    await clickCardButton("大肥鱼", "手动导入");
+    await waitCall("importCharacterUpdate");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟导入包损坏")`);
+    await evalJs(`window.__mock.setBehavior({ characterImportError: undefined })`);
+
+    await clickCardButton("大肥鱼", "手动导入");
+    await waitCall("importCharacterUpdate", 2);
+    await waitFor(`document.getElementById("toast").textContent.includes("已手动导入角色更新")`);
+
+    await clickCardButton("云朵猫", "更新");
+    await waitFor(`document.getElementById("l-char-source-custom-cat")?.closest(".character-update-panel")?.hidden === false`);
+    await clickCardButton("云朵猫", "复制规则");
+    await waitFor(
+      `window.__mock.calls().some((item) => item.method === "copyCharacterSkill" && item.args[0] === "custom-cat")`,
+    );
+    await clickCardButton("云朵猫", "生成 Git 仓库");
+    await waitFor(
+      `window.__mock.calls().some((item) => item.method === "createCharacterRepoFrom" && item.args[0] === "custom-cat")`,
+    );
+    await waitFor(`document.getElementById("toast").textContent.includes("已生成角色 Git 仓库")`);
+    await evalJs(`window.__mock.setBehavior({ characterRollbackError: "模拟没有可回退版本" })`);
+    await clickCardButton("云朵猫", "回退上一版");
+    await waitCall("rollbackCharacter");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟没有可回退版本")`);
+    await evalJs(`window.__mock.setBehavior({ characterRollbackError: undefined })`);
+
+    await clickCardButton("云朵猫", "回退上一版");
+    await waitCall("rollbackCharacter", 2);
+    assert.deepEqual((await callsOf("rollbackCharacter")).slice(-1)[0].args, ["custom-cat"]);
+    await waitFor(`document.getElementById("toast").textContent.includes("已回到上一版角色")`);
+  });
+
+  await step("状态树：当前状态、拥有状态、展开回落链与试播", async () => {
+    await evalJs(`[...document.querySelectorAll(".character-card")].find((card) =>
+      card.textContent.includes("大肥鱼")).querySelector(".character-main").click()`);
+    await waitCall("openCharacterTree");
+    await waitFor(`document.querySelector(".view-tree:not([hidden])")`);
+    await waitFor(`document.querySelector(".tree-root")`);
+    assert.equal(
+      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
+      "library",
+      "进入状态树后主导航应继续高亮角色库",
+    );
+    assert.equal(
+      await evalJs(`document.querySelector(".view-tree .page-back")?.textContent`),
+      "角色库",
+      "深层页应保留上下文返回",
+    );
+
+    const tree = await evalJs(`({
+      root: document.querySelector(".tree-root").textContent,
+      current: document.querySelectorAll(".tree-branch.current").length,
+      now: document.querySelector(".tree-now")?.textContent,
+      leaves: document.querySelectorAll(".tree-leaf").length,
+    })`);
+    assert.match(tree.root, /拥有 \d+\/8 个状态/);
+    assert.ok(tree.current >= 1);
+    assert.equal(tree.now, "现在");
+    assert.ok(tree.leaves >= 4);
+
+    await evalJs(`document.querySelector(".tree-branch.current .tree-branch-row").click()`);
+    await waitFor(`document.querySelector(".tree-branch-detail")`);
+    const detail = await evalJs(`document.querySelector(".tree-branch-detail").textContent`);
+    assert.match(detail, /work/);
+    assert.match(detail, /回落|命中/);
+    await evalJs(`document.querySelector(".tree-action").click()`);
+    await waitCall("playAction");
+    assert.equal((await callsOf("playAction")).slice(-1)[0].args[0], "dafiyu-work-1");
+  });
+
+  await step("场景动作：展示四基础场景并试播", async () => {
+    await evalJs(`document.querySelector('.primary-nav [data-go="scenes"]').click()`);
+    await waitFor(`document.querySelector(".view-scenes:not([hidden])")`);
+    assert.equal(
+      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
+      "scenes",
+    );
+    const scenes = await evalJs(`({
+      required: document.querySelectorAll(".scene-card:not(.custom)").length,
+      custom: document.querySelectorAll(".scene-card.custom").length,
+      actions: document.querySelectorAll(".scene-action").length,
+      text: document.getElementById("sc-list").textContent,
+    })`);
+    assert.equal(scenes.required, 4);
+    assert.equal(scenes.custom, 1);
+    assert.ok(scenes.actions >= 5);
+    assert.match(scenes.text, /打招呼/);
+    await evalJs(`document.querySelector(".scene-action").click()`);
+    await waitCall("playAction", 2);
+    assert.equal((await callsOf("playAction")).slice(-1)[0].args[0], "dafiyu-idle-1");
+  });
+
+  await step("Agent 接入：专属图标、会话隔离、审批与插件动作", async () => {
+    await evalJs(`document.querySelector('.primary-nav [data-go="plugins"]').click()`);
+    await waitFor(`document.querySelector(".view-plugins:not([hidden])")`);
+    assert.equal(
+      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
+      "plugins",
+    );
+    await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
+    await waitFor(
+      `[...document.querySelectorAll(".agent-icon-image")].length === 3 &&
+       [...document.querySelectorAll(".agent-icon-image")].every((img) => img.complete && img.naturalWidth > 0)`,
+    );
+    const list = await evalJs(`({
+      text: document.querySelector(".plugin-body").textContent,
+      icons: [...document.querySelectorAll(".agent-icon-image")].map((img) => img.src),
+      cards: document.querySelectorAll(".agent-link-card").length,
+      clipped: [...document.querySelectorAll(".agent-link-state")].filter(
+        (el) => el.scrollWidth > el.clientWidth + 1 || getComputedStyle(el).whiteSpace === "nowrap",
+      ).length,
+      overflow: document.querySelector(".plugin-body").scrollWidth >
+        document.querySelector(".plugin-body").clientWidth + 1,
+    })`);
+    assert.equal(list.cards, 3);
+    assert.equal(new Set(list.icons).size, 3);
+    assert.equal(list.clipped, 0, "插件状态说明应自然换行，不截断关键信息");
+    assert.equal(list.overflow, false, "插件列表不应产生横向滚动");
+    assert.match(list.text, /观察者插件/);
+    assert.match(list.text, /主动上报插件/);
+    assert.match(list.text, /DeepSeek Harness/);
+    assert.match(list.text, /Codex/);
+    assert.match(list.text, /open-vetta/);
+    assert.doesNotMatch(list.text, /最近会话/);
+    assert.doesNotMatch(list.text, /niop-atsp-doc/);
+    assert.doesNotMatch(list.text, /vetta-demo/);
+
+    await clickPluginButton("DeepSeek Harness", "详情");
+    await waitFor(`document.querySelector(".agent-detail-head")`);
+    const dshDetail = await evalJs(`({
+      text: document.querySelector(".plugin-body").textContent,
+      sessions: document.querySelectorAll(".agent-session-card").length,
+      facts: [...document.querySelectorAll(".agent-session-card .agent-fact dt")].map((item) => item.textContent),
+      overflow: document.querySelector(".plugin-body").scrollWidth >
+        document.querySelector(".plugin-body").clientWidth + 1,
+      lefts: [
+        ".agent-detail-back",
+        ".agent-detail-head",
+        ".agent-overview",
+        ".agent-session-card",
+        ".plugin-actions",
+      ].map((selector) => Math.round(document.querySelector(selector).getBoundingClientRect().left)),
+    })`);
+    assert.match(dshDetail.text, /bash/);
+    assert.match(dshDetail.text, /niop-atsp-doc/);
+    assert.doesNotMatch(dshDetail.text, /vetta-demo/);
+    assert.match(dshDetail.text, /会话解析 · 1/);
+    assert.match(dshDetail.text, /解析依据/);
+    assert.match(dshDetail.text, /工具 x1/);
+    assert.match(dshDetail.text, /直接观测/);
+    assert.match(dshDetail.text, /插件上报 · dsh-plugin/);
+    assert.equal(dshDetail.sessions, 1);
+    assert.deepEqual(dshDetail.facts, ["解析来源", "最近更新", "工作目录"]);
+    assert.equal(dshDetail.overflow, false, "插件详情不应产生横向滚动");
+    assert.equal(
+      Math.max(...dshDetail.lefts) - Math.min(...dshDetail.lefts),
+      0,
+      "详情头部、卡片与操作区应共用同一左边基线",
+    );
+
+    await clickText(".plugin-body", "终止");
+    await waitCall("runAgentPluginAction");
+    const cancelCall = (await callsOf("runAgentPluginAction")).find(
+      (item) => item.args[1] === "cancel-session",
+    );
+    assert.deepEqual(cancelCall.args, ["deepseek-harness", "cancel-session", { sessionId: "s1" }]);
+    await waitFor(`document.getElementById("toast").textContent.includes("已终止会话")`);
+
+    await evalJs(`(() => {
+      const button = [...document.querySelectorAll(".plugin-body button")].find(
+        (item) => item.textContent.trim() === "打开",
+      );
+      button.click();
+    })()`);
+    await waitFor(
+      `window.__mock.calls().some((item) => item.method === "runAgentPluginAction" && item.args[1] === "open")`,
+    );
+
+    await clickText(".plugin-body", "去处理");
+    await waitFor(
+      `window.__mock.calls().filter((item) => item.method === "runAgentPluginAction" && item.args[1] === "open").length >= 2`,
+    );
+    await waitFor(`document.getElementById("toast").textContent.includes("已打开对应 Agent")`);
+
+    await clickText(".plugin-body", "更新到 v0.1.1");
+    await waitFor(
+      `window.__mock.calls().some((item) => item.method === "runAgentPluginAction" && item.args[1] === "install")`,
+    );
+    await waitFor(`document.getElementById("toast").textContent.includes("插件已更新")`);
+    await waitFor(`document.querySelector(".plugin-body").textContent.includes("0.1.1")`);
+
+    await evalJs(`window.__mock.setBehavior({ pluginError: { action: "check", message: "模拟插件检查失败" } })`);
+    await clickText(".plugin-body", "检查插件更新");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟插件检查失败")`);
+    await evalJs(`window.__mock.setBehavior({ pluginError: undefined })`);
+
+    await clickText(".plugin-body", "断开并卸载");
+    await waitFor(
+      `window.__mock.calls().some((item) => item.method === "runAgentPluginAction" && item.args[1] === "uninstall")`,
+    );
+    await waitFor(`document.getElementById("toast").textContent.includes("插件已卸载")`);
+    await waitFor(`window.__mock.status().agents.plugins.find((item) => item.id === "deepseek-harness")?.installed === false`);
+
+    await clickText(".plugin-body", "返回插件列表");
+    await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
+    await clickPluginButton("open-vetta", "详情");
+    await waitFor(`document.querySelector(".agent-detail-head")`);
+    const vettaDetail = await evalJs(`({
+      text: document.querySelector(".plugin-body").textContent,
+      prompts: document.querySelectorAll(".plugin-prompt").length,
+      sessions: document.querySelectorAll(".agent-session-card").length,
+    })`);
+    assert.match(vettaDetail.text, /lingwu-plugin-vetta/);
+    assert.match(vettaDetail.text, /vetta-demo/);
+    assert.doesNotMatch(vettaDetail.text, /niop-atsp-doc/);
+    assert.match(vettaDetail.text, /会话解析 · 1/);
+    assert.match(vettaDetail.text, /解析依据/);
+    assert.match(vettaDetail.text, /插件上报 · open-vetta/);
+    assert.equal(vettaDetail.prompts, 1);
+    assert.equal(vettaDetail.sessions, 1);
+    assert.equal(
+      await evalJs(`document.querySelector(".plugin-body").scrollWidth >
+        document.querySelector(".plugin-body").clientWidth + 1`),
+      false,
+      "open-vetta 详情不应产生横向滚动",
+    );
+
+    await clickText(".plugin-body", "复制安装提示词");
+    await waitFor(
+      `window.__mock.calls().some((item) => item.method === "runAgentPluginAction" && item.args[1] === "copy-prompt")`,
+    );
+    await waitFor(`document.getElementById("toast").textContent.includes("已复制安装提示词")`);
+  });
+
+  await step("Agent 连接：本地插件按需安装连接，上报插件启用并复制提示词，总闸可暂停", async () => {
+    await clickText(".plugin-body", "返回插件列表");
+    await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
+
+    await evalJs(`window.__mock.setBehavior({ agentLinkError: "模拟插件安装失败" })`);
+    await clickPluginButton("Codex", "连接并安装");
+    await waitCall("setAgentLink");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟插件安装失败")`);
+    assert.notEqual(await evalJs(`window.__mock.status().agents.linkedAdapterId`), "codex");
+    await evalJs(`window.__mock.setBehavior({ agentLinkError: undefined })`);
+
+    await clickPluginButton("Codex", "连接并安装");
+    await waitCall("setAgentLink", 2);
+    await waitFor(`window.__mock.status().agents.linkedAdapterId === "codex"`);
+    await waitFor(`document.getElementById("toast").textContent.includes("Codex")`);
+    await waitFor(
+      `[...document.querySelectorAll(".agent-link-card")].find((card) =>
+        card.textContent.includes("Codex"))?.classList.contains("active")`,
+    );
+    await clickPluginButton("Codex", "详情");
+    await waitFor(`document.querySelector(".agent-detail-head")`);
+    const codexDetail = await evalJs(`({
+      text: document.querySelector(".plugin-body").textContent,
+      sessions: document.querySelectorAll(".agent-session-card").length,
+      overflow: document.querySelector(".plugin-body").scrollWidth >
+        document.querySelector(".plugin-body").clientWidth + 1,
+    })`);
+    assert.match(codexDetail.text, /codex-mock/);
+    assert.match(codexDetail.text, /会话日志 · codex-session/);
+    assert.match(codexDetail.text, /会话解析 · 1/);
+    assert.doesNotMatch(codexDetail.text, /niop-atsp-doc/);
+    assert.doesNotMatch(codexDetail.text, /vetta-demo/);
+    assert.equal(codexDetail.sessions, 1);
+    assert.equal(codexDetail.overflow, false);
+    await clickText(".plugin-body", "返回插件列表");
+    await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
+
+    await clickPluginButton("open-vetta", "启用并复制提示词");
+    await waitFor(
+      `window.__mock.calls().filter((item) => item.method === "setAgentLink").length >= 3`,
+    );
+    await waitFor(
+      `window.__mock.calls().some((item) => item.method === "runAgentPluginAction" && item.args[1] === "copy-prompt")`,
+    );
+    await waitFor(`window.__mock.status().agents.linkedAdapterId === "open-vetta"`);
+    await waitFor(`document.getElementById("toast").textContent.includes("已启用 open-vetta 接入")`);
+
+    await evalJs(`(() => {
+      const status = window.__mock.status();
+      const plugins = status.agents.plugins.map((plugin) =>
+        plugin.id === "open-vetta"
+          ? {
+              ...plugin,
+              installed: true,
+              connected: true,
+              running: true,
+              linked: true,
+              version: "0.6.53",
+              latestVersion: "0.6.54",
+              updateAvailable: true,
+              status: "已连接 · 插件 v0.6.53 · 可更新 v0.6.54",
+              actions: ["unlink", "check", "copy-prompt"],
+            }
+          : plugin,
+      );
+      window.__mock.pushStatus({ agents: { ...status.agents, plugins } });
+    })()`);
+    await waitFor(
+      `document.querySelector(".agent-link-card.active")?.textContent.includes("可更新 v0.6.54")`,
+    );
+    await clickPluginButton("open-vetta", "详情");
+    await waitFor(`document.querySelector(".agent-detail-head")`);
+    const connectedVetta = await evalJs(`({
+      text: document.querySelector(".plugin-body").textContent,
+      prompts: document.querySelectorAll(".plugin-prompt").length,
+      overflow: document.querySelector(".plugin-body").scrollWidth >
+        document.querySelector(".plugin-body").clientWidth + 1,
+    })`);
+    assert.match(connectedVetta.text, /插件维护/);
+    assert.match(connectedVetta.text, /0\.6\.53/);
+    assert.match(connectedVetta.text, /复制更新提示词/);
+    assert.equal(connectedVetta.prompts, 0, "已连接的上报插件不应继续展示安装提示词");
+    assert.equal(connectedVetta.overflow, false);
+    const copyBefore = (
+      await callsOf("runAgentPluginAction")
+    ).filter((item) => item.args[1] === "copy-prompt").length;
+    await clickText(".plugin-body", "复制更新提示词");
+    await waitFor(
+      `window.__mock.calls().filter((item) =>
+        item.method === "runAgentPluginAction" && item.args[1] === "copy-prompt").length >= ${copyBefore + 1}`,
+    );
+    await waitFor(`document.getElementById("toast").textContent.includes("已复制更新提示词")`);
+    await clickText(".plugin-body", "返回插件列表");
+    await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
+
+    await evalJs(`document.querySelector(".agent-hero .switch").click()`);
+    await waitCall("setAgentsEnabled");
+    await waitFor(`window.__mock.status().agents.enabled === false`);
+    await waitFor(`document.querySelector(".plugin-body").textContent.includes("总闸已关闭")`);
+  });
+
+  await step("设置更新状态：needs-install 引导打开目录、needs-restart 走应用更新", async () => {
+    await evalJs(`document.querySelector('.primary-nav [data-go="settings"]').click()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+    await evalJs(`document.getElementById("settings-tab-update").click()`);
+    await waitFor(`document.getElementById("settings-panel-update").hidden === false`);
+
+    await evalJs(`window.__mock.pushStatus({ update: { phase: "applying" } })`);
+    await waitFor(`document.getElementById("s-update-action-label").textContent === "更新中"`);
+    assert.equal(await evalJs(`document.getElementById("s-update-action").disabled`), true);
+    assert.match(await evalJs(`document.getElementById("update-text").textContent`), /正在更新/);
+
+    await evalJs(`window.__mock.pushStatus({
+      update: { phase: "error", error: "模拟写入失败" },
+    })`);
+    await waitFor(`document.getElementById("s-update-action-label").textContent === "重试"`);
+    assert.equal(await evalJs(`document.getElementById("s-update-action").disabled`), false);
+    assert.match(await evalJs(`document.getElementById("update-text").textContent`), /模拟写入失败/);
+
+    await evalJs(`window.__mock.setBehavior({ updateCheckError: "模拟检查包失败" })`);
+    const applyBeforeCheckError = (await callsOf("applyUpdate")).length;
+    await evalJs(`document.getElementById("s-update-action").click()`);
+    await waitCall("checkUpdate");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟检查包失败")`);
+    assert.equal((await callsOf("applyUpdate")).length, applyBeforeCheckError);
+    assert.match(
+      await evalJs(`document.getElementById("update-text").textContent`),
+      /模拟检查包失败/,
+    );
+    await evalJs(`window.__mock.setBehavior({ updateCheckError: undefined })`);
+
+    await evalJs(`window.__mock.pushStatus({
+      update: {
+        phase: "error",
+        blocked: true,
+        error: "上次更新事务尚未恢复，已保留现场",
+      },
+    })`);
+    await waitFor(`document.getElementById("s-update-action-label").textContent === "已阻断"`);
+    assert.equal(await evalJs(`document.getElementById("s-update-action").disabled`), true);
+    assert.match(
+      await evalJs(`document.getElementById("s-update-dir").textContent`),
+      /尚未恢复，已保留现场/,
+    );
+    assert.match(await evalJs(`document.getElementById("update-text").textContent`), /更新已暂停/);
+    const blockedApplyBefore = (await callsOf("applyUpdate")).length;
+    await evalJs(`document.getElementById("s-update-action").click()`);
+    assert.equal((await callsOf("applyUpdate")).length, blockedApplyBefore);
+
+    await evalJs(`window.__mock.pushStatus({
+      update: {
+        phase: "needs-install",
+        blocked: false,
+        version: "0.3.7",
+        current: "0.3.6",
+        requiresRestart: true,
+        error: undefined,
+        changes: { renderer: 0, characters: 0, main: 1, preload: 0 },
+      },
+    })`);
+    await waitFor(`document.getElementById("s-update-action-label").textContent === "打开目录"`);
+    assert.equal(await evalJs(`document.getElementById("s-update-action").dataset.phase`), "needs-install");
+    const openFolderBefore = (await callsOf("openUpdateFolder")).length;
+    const applyUpdateBefore = (await callsOf("applyUpdate")).length;
+    await evalJs(`document.getElementById("s-update-action").click()`);
+    await waitCall("openUpdateFolder", openFolderBefore + 1);
+    assert.equal((await callsOf("applyUpdate")).length, applyUpdateBefore);
+
+    await evalJs(`window.__mock.pushStatus({
+      update: {
+        phase: "needs-restart",
+        blocked: false,
+        version: "0.3.7",
+        current: "0.3.6",
+        requiresRestart: true,
+        changes: { renderer: 0, characters: 0, main: 1, preload: 0 },
+      },
+    })`);
+    await waitFor(`document.getElementById("s-update-action-label").textContent === "重启"`);
+    await evalJs(`document.getElementById("s-update-action").click()`);
+    await waitCall("applyUpdate");
+    await waitFor(`document.getElementById("toast").textContent.includes("已生效")`);
+  });
+
+  await step("全程无脚本异常或未处理 Promise", async () => {
+    const errors = await evalJs(`window.__mock.errors()`);
+    assert.deepEqual(errors, []);
+  });
+
+  console.log(`\n[verify-mock-ui] 通过：${passed.length} 组场景`);
+} catch (error) {
+  failed = true;
+  console.error(`[verify-mock-ui] 失败：${error instanceof Error ? error.stack || error.message : error}`);
+  console.error(log.slice(-4000));
+  process.exitCode = 1;
+} finally {
+  cdp?.close();
+  await stopTestProcess(child);
+  if (!keepArtifacts || !failed) await removeTestDir(work);
+  else console.error(`[verify-mock-ui] 临时现场保留在 ${work}`);
+}

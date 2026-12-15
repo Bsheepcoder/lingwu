@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -7,9 +9,11 @@ import { test } from "node:test";
 import {
   DSH_PLUGIN_FILES,
   DSH_PLUGIN_NAME,
+  DSH_PLUGIN_TRANSACTION_FILE,
   DshPluginService,
   installPluginIntoProfile,
   readLocalPlugin,
+  recoverPluginTransaction,
 } from "../dist/main/agents/dsh-plugin.js";
 
 async function withTmp(fn) {
@@ -49,6 +53,25 @@ function fakeResponse(text, status = 200) {
     json: async () => JSON.parse(text),
     text: async () => text,
   };
+}
+
+function pluginFiles(version) {
+  return {
+    "package.json": JSON.stringify({ name: DSH_PLUGIN_NAME, version }),
+    "cordis.patch.yml": "- insert: []\n",
+    "lib/index.js": `// ${version}\nexport const name = "${DSH_PLUGIN_NAME}";\n`,
+  };
+}
+
+const shaText = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+const shaBytes = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+async function writeDirFiles(root, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(root, rel);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, content);
+  }
 }
 
 /** 按 URL 返回插件仓库的 main 版本与 v<version> 文件。 */
@@ -211,5 +234,150 @@ test("DshPluginService：网络失败与未初始化 profile 都返回 ok=false 
     const result = await missing.install();
     assert.equal(result.ok, false);
     assert.match(result.message, /desktop profile/);
+  });
+});
+
+test("插件事务恢复：新目录已换入但未提交时回滚到旧版并清理备份", async () => {
+  await withTmp(async (dir) => {
+    const profileDir = path.join(dir, "desktop");
+    await makeProfile(profileDir);
+    await installPluginIntoProfile(profileDir, "0.1.0", pluginFiles("0.1.0"));
+    const oldProfile = await readFile(path.join(profileDir, "package.json"), "utf8");
+    const nodeDir = path.join(profileDir, "node_modules", DSH_PLUGIN_NAME);
+    const sourceDir = path.join(profileDir, "plugins", DSH_PLUGIN_NAME);
+    const oldNodeManifest = await readFile(path.join(nodeDir, "package.json"));
+    const oldSourceManifest = await readFile(path.join(sourceDir, "package.json"));
+    const id = "11111111-1111-4111-8111-111111111111";
+    const nodeStage = path.join(profileDir, "node_modules", `.${DSH_PLUGIN_NAME}.staging-${id}`);
+    const nodePrevious = path.join(profileDir, "node_modules", `.${DSH_PLUGIN_NAME}.previous-${id}`);
+    const sourceStage = path.join(profileDir, "plugins", `.${DSH_PLUGIN_NAME}.staging-${id}`);
+    const sourcePrevious = path.join(profileDir, "plugins", `.${DSH_PLUGIN_NAME}.previous-${id}`);
+    const backup = path.join(profileDir, `.${DSH_PLUGIN_NAME}.profile-${id}.json`);
+    await writeDirFiles(nodeStage, pluginFiles("0.2.0"));
+    await writeDirFiles(sourceStage, pluginFiles("0.2.0"));
+    await rename(nodeDir, nodePrevious);
+    await rename(sourceDir, sourcePrevious);
+    await rename(nodeStage, nodeDir);
+    await rename(sourceStage, sourceDir);
+    await writeFile(backup, oldProfile, "utf8");
+    await writeFile(
+      path.join(profileDir, DSH_PLUGIN_TRANSACTION_FILE),
+      JSON.stringify({
+        version: 1,
+        id,
+        startedAt: Date.now(),
+        hadDest: true,
+        hadSourceDest: true,
+        previousVersion: "0.1.0",
+        previousSourceVersion: "0.1.0",
+        previousDestManifestSha256: shaBytes(oldNodeManifest),
+        previousSourceManifestSha256: shaBytes(oldSourceManifest),
+        previousProfileSha256: shaText(oldProfile),
+        nextProfileSha256: shaText(oldProfile),
+        nextPackageSha256: shaText(pluginFiles("0.2.0")["package.json"]),
+        nextVersion: "0.2.0",
+      }),
+      "utf8",
+    );
+
+    await recoverPluginTransaction(profileDir);
+    const restored = await readLocalPlugin(profileDir);
+    assert.equal(restored.installedVersion, "0.1.0");
+    assert.equal(await readFile(path.join(profileDir, "package.json"), "utf8"), oldProfile);
+    assert.equal(shaBytes(await readFile(path.join(nodeDir, "package.json"))), shaBytes(oldNodeManifest));
+    assert.equal(shaBytes(await readFile(path.join(sourceDir, "package.json"))), shaBytes(oldSourceManifest));
+    for (const leftover of [
+      nodeStage,
+      nodePrevious,
+      sourceStage,
+      sourcePrevious,
+      backup,
+      path.join(profileDir, DSH_PLUGIN_TRANSACTION_FILE),
+    ]) {
+      assert.equal(existsSync(leftover), false, `恢复后不应残留 ${leftover}`);
+    }
+  });
+});
+
+test("插件事务恢复：提交标记存在时保留新版并清理旧备份", async () => {
+  await withTmp(async (dir) => {
+    const profileDir = path.join(dir, "desktop");
+    await makeProfile(profileDir);
+    await installPluginIntoProfile(profileDir, "0.1.0", pluginFiles("0.1.0"));
+    const profileRaw = await readFile(path.join(profileDir, "package.json"), "utf8");
+    const nodeDir = path.join(profileDir, "node_modules", DSH_PLUGIN_NAME);
+    const sourceDir = path.join(profileDir, "plugins", DSH_PLUGIN_NAME);
+    const oldNodeManifest = await readFile(path.join(nodeDir, "package.json"));
+    const oldSourceManifest = await readFile(path.join(sourceDir, "package.json"));
+    const id = "22222222-2222-4222-8222-222222222222";
+    const nodeStage = path.join(profileDir, "node_modules", `.${DSH_PLUGIN_NAME}.staging-${id}`);
+    const nodePrevious = path.join(profileDir, "node_modules", `.${DSH_PLUGIN_NAME}.previous-${id}`);
+    const sourceStage = path.join(profileDir, "plugins", `.${DSH_PLUGIN_NAME}.staging-${id}`);
+    const sourcePrevious = path.join(profileDir, "plugins", `.${DSH_PLUGIN_NAME}.previous-${id}`);
+    const backup = path.join(profileDir, `.${DSH_PLUGIN_NAME}.profile-${id}.json`);
+    await writeDirFiles(nodeStage, pluginFiles("0.2.0"));
+    await writeDirFiles(sourceStage, pluginFiles("0.2.0"));
+    await rename(nodeDir, nodePrevious);
+    await rename(sourceDir, sourcePrevious);
+    await rename(nodeStage, nodeDir);
+    await rename(sourceStage, sourceDir);
+    await writeFile(backup, profileRaw, "utf8");
+    await writeFile(
+      path.join(profileDir, DSH_PLUGIN_TRANSACTION_FILE),
+      JSON.stringify({
+        version: 1,
+        id,
+        startedAt: Date.now(),
+        committed: true,
+        hadDest: true,
+        hadSourceDest: true,
+        previousVersion: "0.1.0",
+        previousSourceVersion: "0.1.0",
+        previousDestManifestSha256: shaBytes(oldNodeManifest),
+        previousSourceManifestSha256: shaBytes(oldSourceManifest),
+        previousProfileSha256: shaText(profileRaw),
+        nextProfileSha256: shaText(profileRaw),
+        nextPackageSha256: shaText(pluginFiles("0.2.0")["package.json"]),
+        nextVersion: "0.2.0",
+      }),
+      "utf8",
+    );
+
+    await recoverPluginTransaction(profileDir);
+    assert.equal((await readLocalPlugin(profileDir)).installedVersion, "0.2.0");
+    for (const leftover of [
+      nodeStage,
+      nodePrevious,
+      sourceStage,
+      sourcePrevious,
+      backup,
+      path.join(profileDir, DSH_PLUGIN_TRANSACTION_FILE),
+    ]) {
+      assert.equal(existsSync(leftover), false, `提交恢复后不应残留 ${leftover}`);
+    }
+    const code = await readFile(path.join(nodeDir, "lib/index.js"), "utf8");
+    assert.match(code, /\/\/ 0\.2\.0/);
+  });
+});
+
+test("插件事务日志损坏时 fail-closed，状态暴露错误且不覆盖现场", async () => {
+  await withTmp(async (dir) => {
+    const profileDir = path.join(dir, "desktop");
+    await makeProfile(profileDir);
+    const journalPath = path.join(profileDir, DSH_PLUGIN_TRANSACTION_FILE);
+    await writeFile(journalPath, "{ broken", "utf8");
+    await assert.rejects(recoverPluginTransaction(profileDir), /事务日志损坏/);
+    const service = new DshPluginService({
+      fetchImpl: makeFetch({ latest: "0.1.0" }),
+      profileDir: () => profileDir,
+    });
+    const status = await service.status();
+    assert.match(status.error ?? "", /恢复插件安装事务失败/);
+    assert.equal(await readFile(journalPath, "utf8"), "{ broken");
+    await assert.rejects(
+      installPluginIntoProfile(profileDir, "0.1.0", pluginFiles("0.1.0")),
+      /事务日志损坏/,
+    );
+    assert.equal(await readFile(journalPath, "utf8"), "{ broken");
   });
 });

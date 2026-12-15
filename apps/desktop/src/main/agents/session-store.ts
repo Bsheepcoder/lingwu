@@ -19,6 +19,8 @@ export interface SessionRecord {
   updatedAt: number;
   seq?: number;
   evidence?: string;
+  evidenceKind?: string;
+  evidenceSource?: string;
 }
 
 export class SessionStore {

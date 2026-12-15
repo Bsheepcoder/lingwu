@@ -50,20 +50,36 @@ jobs:
         shell: bash
         run: |
           PKG=$(node -p "require('./apps/desktop/package.json').version")
+          APP_VERSION=$(node -e "const fs=require('fs');const s=fs.readFileSync('apps/desktop/src/main/update.ts','utf8');const m=s.match(/export const APP_VERSION = \"([^\"]+)\"/);process.stdout.write(m?.[1]??'')")
           TAG="${GITHUB_REF_NAME#v}"
-          echo "package.json=$PKG  tag=$TAG"
+          echo "package.json=$PKG  APP_VERSION=$APP_VERSION  tag=$TAG"
+          if [ -z "$APP_VERSION" ] || [ "$PKG" != "$APP_VERSION" ]; then
+            echo "::error::apps/desktop/src/main/update.ts 的 APP_VERSION ($APP_VERSION) 与 package.json ($PKG) 不一致"
+            exit 1
+          fi
           # 手动触发时没有 tag，跳过比对
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$PKG" != "$TAG" ]; then
             echo "::error::apps/desktop/package.json 的版本 ($PKG) 与 tag ($TAG) 不一致，先改版本再打 tag"
             exit 1
           fi
 
-      - name: 单测（打包前最后一道闸）
-        run: npm test
+      - name: 类型检查与单测（打包前最后一道闸）
+        run: npm run typecheck && npm test
+
+      - name: 应用更新标题栏交互冒烟（Windows）
+        if: matrix.name == 'windows-x64'
+        run: npm run verify:app-update:ui
 
       - name: 打包
         shell: bash
         run: npm run ${{ matrix.script }} -- --publish never
+
+      - name: 校验更新清单与安装包一致
+        run: npm run verify:release -w @desktop-pet/desktop
+
+      - name: 安装器文件占用保护冒烟（Windows）
+        if: matrix.name == 'windows-x64'
+        run: npm run verify:installer:win
 
       - name: 产物清单
         shell: bash
@@ -91,6 +107,8 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -103,36 +121,49 @@ jobs:
           # blockmap 是增量更新用的，体积小，一起发
           echo "文件数：$(ls artifacts | wc -l)"
 
+      - name: 生成 Release 正文
+        shell: bash
+        run: |
+          {
+            cat apps/desktop/build/release-notes.md
+            cat <<'EOF'
+
+          ## 下载
+
+          | 平台 | 文件 |
+          |---|---|
+          | Windows 64 位 | `Lingwu-*-win-x64.exe` |
+          | macOS Apple Silicon | `Lingwu-*-mac-arm64.dmg` |
+          | macOS Intel | `Lingwu-*-mac-x64.dmg` |
+
+          ## 关于 macOS 签名
+
+          当前版本**未签名、未公证**（没有 Apple Developer ID）。首次打开会被 Gatekeeper 拦下，
+          提示"无法验证开发者"或"已损坏"。这不是文件坏了，是签名缺失。
+
+          放行方式（任意一种）：
+
+          ```bash
+          # 1) 移除隔离属性（推荐，一次就好）
+          xattr -dr com.apple.quarantine /Applications/Lingwu.app
+
+          # 2) 右键点图标 → 打开 → 再点"打开"
+          ```
+
+          ## 更新方式
+
+          Windows 版会在标题栏检查更新。点击后会先展示更新内容并请求确认，确认后才开始下载；
+          下载完成后再次确认，才会退出并静默安装、自动启动新版本。
+
+          v0.3.5 及以后版本支持自动重启；若从更早版本升级后没有自动启动，请手动运行本次下载的安装包一次。
+          macOS 未签名，暂不支持应用内自动安装；确认后会打开安装包，按 DMG 提示拖入“应用程序”。
+          EOF
+          } > release-body.md
+
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
-          body: |
-            ## 下载
-
-            | 平台 | 文件 |
-            |---|---|
-            | Windows 64 位 | `Lingwu-*-win-x64.exe` |
-            | macOS Apple Silicon | `Lingwu-*-mac-arm64.dmg` |
-            | macOS Intel | `Lingwu-*-mac-x64.dmg` |
-
-            ## 关于 macOS 签名
-
-            当前版本**未签名、未公证**（没有 Apple Developer ID）。首次打开会被 Gatekeeper 拦下，
-            提示"无法验证开发者"或"已损坏"。这不是文件坏了，是签名缺失。
-
-            放行方式（任意一种）：
-
-            ```bash
-            # 1) 移除隔离属性（推荐，一次就好）
-            xattr -dr com.apple.quarantine /Applications/Lingwu.app
-
-            # 2) 右键点图标 → 打开 → 再点"打开"
-            ```
-
-            ## 更新方式
-
-            安装一次之后，渲染层与角色包的更新会走应用内的本地通道
-            （面板 → 设置 → 更新目录），主程序更新请下载新安装包覆盖安装。
+          body_path: release-body.md

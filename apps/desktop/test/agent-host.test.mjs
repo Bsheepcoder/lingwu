@@ -84,6 +84,24 @@ test("ingest → 按焦点喂给 StateHost，并打开衰减（只接受链接�
   assert.equal(sink.last().source, "agent:dsh");
 });
 
+test("会话摘要保留解析证据类型与采集来源", () => {
+  const sink = makeSink();
+  const host = new AgentHost({
+    sink,
+    settings: () => settingsFor("dsh"),
+    now: () => 1000,
+    sweepMs: 1e9,
+  });
+  host.ingest({
+    ...evt("dsh", "s1", "working", 1000),
+    evidence: { kind: "jsonl", raw: "工具 x2", src: "codex-session" },
+  });
+  const session = host.status().sessions.find((s) => s.key === "dsh:s1");
+  assert.equal(session.evidence, "工具 x2");
+  assert.equal(session.evidenceKind, "jsonl");
+  assert.equal(session.evidenceSource, "codex-session");
+});
+
 test("未链接的适配器事件被忽略", () => {
   const sink = makeSink();
   const host = new AgentHost({
@@ -316,4 +334,63 @@ test("sweep 后焦点丢失会调用 resetAgent（不卡 waiting）", async () =
   // 调用 stop 触发焦点丢失复位
   await host.stop();
   assert.ok(sink.resets > before);
+});
+
+test("首次连接失败后按退避自动重试，成功即停止重试", async () => {
+  const sink = makeSink();
+  let probes = 0;
+  const adapter = fakeAdapter("open-vetta");
+  adapter.probe = async () => {
+    probes += 1;
+    return probes < 3
+      ? { available: false, reason: "端口暂不可用" }
+      : { available: true };
+  };
+  const host = new AgentHost({
+    sink,
+    settings: () => settingsFor("open-vetta"),
+    reconnectBaseMs: 5,
+    reconnectMaxMs: 20,
+    sweepMs: 1e9,
+  });
+  host.register(adapter);
+  try {
+    await host.start();
+    assert.equal(adapter.running, false);
+    const deadline = Date.now() + 2000;
+    while (!(adapter.running && probes >= 3) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(probes, 3);
+    assert.equal(adapter.running, true);
+    assert.equal(host.status().adapters[0].lastError, undefined);
+    const settled = probes;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(probes, settled);
+  } finally {
+    await host.stop();
+  }
+});
+
+test("stop 会取消已排队的自动重连", async () => {
+  const sink = makeSink();
+  let probes = 0;
+  const adapter = fakeAdapter("dsh");
+  adapter.probe = async () => {
+    probes += 1;
+    return { available: false, reason: "未就绪" };
+  };
+  const host = new AgentHost({
+    sink,
+    settings: () => settingsFor("dsh"),
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 10,
+    sweepMs: 1e9,
+  });
+  host.register(adapter);
+  await host.start();
+  assert.equal(probes, 1);
+  await host.stop();
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(probes, 1);
 });

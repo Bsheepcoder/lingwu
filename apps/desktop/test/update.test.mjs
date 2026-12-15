@@ -352,6 +352,62 @@ test("rollback 回到上一版，previous 清空", async () => {
   });
 });
 
+test("rollbackWithResult 能识别回退到安装版本为成功", async () => {
+  await withTmp(async (dir) => {
+    const s = service(dir);
+    await s.init();
+    await drop(dir, NEXT, required("1"));
+    await s.check();
+    assert.equal((await s.apply()).ok, true);
+
+    const result = await s.rollbackWithResult("手动回退到安装版");
+    assert.equal(result.ok, true);
+    assert.equal(result.version, APP_VERSION);
+    assert.equal(result.rendererRoot, undefined);
+    assert.equal(s.get().current, APP_VERSION);
+    assert.equal(existsSync(path.join(dir, "update", "state.json")), false);
+  });
+});
+
+test("rollbackWithResult 对真正的恢复阻断返回失败", async () => {
+  await withTmp(async (dir) => {
+    await mkdir(path.join(dir, "update"), { recursive: true });
+    await writeFile(path.join(dir, "update", "transaction.json"), "{ 坏日志", "utf8");
+    const s = service(dir);
+    await s.init();
+
+    const result = await s.rollbackWithResult("应被阻断的回退");
+    assert.equal(result.ok, false);
+    assert.equal(result.rendererRoot, undefined);
+    assert.match(result.message, /回滚失败/);
+    assert.equal(result.version, APP_VERSION);
+  });
+});
+
+test("rollback 会把失败原因与恢复版本上报给诊断回调", async () => {
+  await withTmp(async (dir) => {
+    const events = [];
+    const s = service(dir, {
+      onDiagnostic: (level, event, data, error) => events.push({ level, event, data, error }),
+    });
+    await s.init();
+    await drop(dir, NEXT, required("1"));
+    await s.check();
+    await s.apply();
+    await drop(dir, NEXT2, required("2"));
+    await s.check();
+    await s.apply();
+
+    await s.rollback("新渲染层启动检查失败");
+    const event = events.find((item) => item.event === "update-rolled-back");
+    assert.ok(event, "应上报回滚事件");
+    assert.equal(event.level, "warn");
+    assert.equal(event.data.reason, "新渲染层启动检查失败");
+    assert.equal(event.data.restoredVersion, NEXT);
+    assert.ok(event.data.brokenDir);
+  });
+});
+
 test("pendingVerify 首次启动不回滚：先给新版本一次启动机会", async () => {
   await withTmp(async (dir) => {
     const s = service(dir);

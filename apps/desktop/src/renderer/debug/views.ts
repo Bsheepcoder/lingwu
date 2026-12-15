@@ -41,7 +41,6 @@ import {
   h,
   icon,
   linkRow,
-  navTile,
   pageHeader,
   rowButton,
   sectionLabel,
@@ -705,42 +704,31 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   const where = placeCard();
   body.append(where.el);
 
-  const nav = h("nav", { class: "nav-grid", ariaLabel: "面板入口" });
-  const library = navTile({
-    view: "library",
-    icon: "library",
-    label: "角色库",
-    note: "1 个角色",
-    noteId: "p-count",
-    dotId: "p-library-update-dot",
-    onClick: () => ctx.go("library"),
+  const next = h("section", { class: "next-step" });
+  const nextCopy = h("div", { class: "next-step-copy" });
+  const nextTitle = h("p", { id: "p-next-title", class: "next-step-title", text: "接入 Agent" });
+  const nextNote = h("p", {
+    id: "p-next-note",
+    class: "next-step-note",
+    text: "接入后，角色会跟着会话状态自动切换动作。",
   });
-  const scenes = navTile({
-    view: "scenes",
-    icon: "scene",
-    label: "场景动作",
-    note: "—",
-    noteId: "p-scenes",
-    onClick: () => ctx.go("scenes"),
+  nextCopy.append(
+    h("p", { class: "next-step-label", text: "下一步" }),
+    nextTitle,
+    nextNote,
+  );
+  let nextTarget: PanelView = "plugins";
+  const nextBtn = button({
+    id: "p-next-action",
+    label: "接入 Agent",
+    variant: "primary",
+    extra: icon("right", 14),
+    onClick: () => ctx.go(nextTarget),
   });
-  const plugins = navTile({
-    view: "plugins",
-    icon: "puzzle",
-    label: "Agent",
-    note: "接入 Agent",
-    onClick: () => ctx.go("plugins"),
-  });
-  const settingsTile = navTile({
-    view: "settings",
-    icon: "sliders",
-    label: "设置",
-    note: "外观、同步与更新",
-    noteId: "p-settings-note",
-    dotId: "p-update-dot",
-    onClick: () => ctx.go("settings"),
-  });
-  nav.append(library.el, scenes.el, plugins.el, settingsTile.el);
-  body.append(nav);
+  const nextBtnLabel = nextBtn.querySelector<HTMLSpanElement>("span");
+  if (!nextBtnLabel) throw new Error("缺下一步按钮文案");
+  next.append(nextCopy, nextBtn);
+  body.append(next);
   el.append(body);
 
   return {
@@ -769,13 +757,24 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       $text("p-now", character ? status.actionFile ?? "—" : "—");
       $text("p-now-group", status.group ? groupLabel(status.group) : "");
 
-      library.setNote(`${status.characters.length} 个角色`);
-      library.setDot(status.characterUpdates.entries.length > 0);
-      scenes.setNote(character ? `${character.scenes.length} 个场景` : "先导入角色");
       where.update(status);
-      const hasUpdate = status.update.phase === "available";
-      settingsTile.setNote(hasUpdate ? "有更新" : "外观、同步与更新");
-      settingsTile.setDot(hasUpdate);
+      const linkedAgent = status.agents?.linkedAdapterId;
+      if (!linkedAgent) {
+        nextTitle.textContent = "连接一个 Agent";
+        nextNote.textContent = "接入后，角色会跟着会话状态自动切换动作。";
+        nextBtnLabel.textContent = "接入 Agent";
+        nextTarget = "plugins";
+      } else if (status.state === "offline") {
+        nextTitle.textContent = "Agent 连接待确认";
+        nextNote.textContent = "当前没有活动会话；检查连接，或直接查看场景动作。";
+        nextBtnLabel.textContent = "检查连接";
+        nextTarget = "plugins";
+      } else {
+        nextTitle.textContent = `角色正在响应「${label.name}」`;
+        nextNote.textContent = `当前动作 ${status.actionFile ?? "—"}，也可以去场景里手动试播。`;
+        nextBtnLabel.textContent = "查看场景动作";
+        nextTarget = "scenes";
+      }
     },
   };
 }
@@ -826,8 +825,6 @@ export function createLibraryView(ctx: ViewContext): ViewInstance {
   const header = pageHeader({
     title: "角色库",
     note: "—",
-    backLabel: "面板",
-    onBack: () => ctx.go("panel"),
     actions: checkBtn,
   });
 
@@ -967,7 +964,7 @@ export function createLibraryView(ctx: ViewContext): ViewInstance {
     "settings-group library-creator-card",
     settingRow({
       title: "角色创作台",
-      sub: "把完整规则复制给编码 Agent，或从模板生成标准角色包 / Git 仓库",
+      sub: "复制规则给编码 Agent，或生成标准角色包 / Git 仓库",
       control: creatorTools,
     }),
     creatorForm,
@@ -1349,8 +1346,6 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
   const header = pageHeader({
     title: "场景动作",
     note: "—",
-    backLabel: "面板",
-    onBack: () => ctx.go("panel"),
   });
   const list = h("div", { id: "sc-list", class: "view-scroll scene-list" });
   const foot = h("p", {
@@ -1389,17 +1384,15 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
 /**
  * Agent 接入：统一列表 + 插件详情。
  *
- * 列表按「观察者插件 / 主动上报插件」分组：前者是灵坞内置的只读观察方案，
- * 后者是某个 Agent 自己的桥接插件（例如 open-vetta 的 lingwu-plugin-vetta）。
- * 每个 Agent 自己声明连接方式与动作，灵坞用同一份接口展示和执行。
+ * 列表按「观察者插件 / 主动上报插件」分组：前者在连接时按需安装到灵坞，
+ * 后者由某个 Agent 自己的桥接插件主动上报（例如 open-vetta）。
+ * 每个 Agent 自己声明安装、连接方式与动作，灵坞用同一份接口展示和执行。
  */
 export function createPluginsView(ctx: ViewContext): ViewInstance {
   const el = makeView("plugins");
   const header = pageHeader({
     title: "Agent 接入",
     note: "同一时间只链接一个 Agent",
-    backLabel: "面板",
-    onBack: () => ctx.go("panel"),
   });
   const body = h("div", { class: "view-scroll plugin-body" });
   el.append(header.el, body);
@@ -1407,10 +1400,104 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   let selected: string | undefined;
   let sig = "";
   let current: DebugStatus | undefined;
-  const autoChecked = new Set<string>();
 
-  const clip = (text: string, max: number): string =>
-    text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  const runPluginAction = (
+    p: AgentPluginView,
+    action: AgentPluginActionId,
+    label: string,
+    trigger: HTMLButtonElement,
+  ): void => {
+    trigger.disabled = true;
+    void ctx.bridge
+      .runAgentPluginAction(p.id, action)
+      .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
+      .catch((error) => ctx.toast(pluginErrorText(error, `执行「${label}」失败`), "error"))
+      .finally(() => {
+        trigger.disabled = false;
+      });
+  };
+
+  const copyPromptButton = (
+    p: AgentPluginView,
+    variant: "primary" | "field" | "ghost",
+  ): HTMLButtonElement => {
+    const label = pluginActionLabel(p, "copy-prompt");
+    let copy: HTMLButtonElement;
+    copy = button({
+      label,
+      variant,
+      icon: "copy",
+      onClick: () => runPluginAction(p, "copy-prompt", label, copy),
+    });
+    return copy;
+  };
+
+  const startConnect = (p: AgentPluginView, trigger: HTMLButtonElement): void => {
+    trigger.disabled = true;
+    if (p.install.type === "prompt") {
+      void ctx.bridge
+        .setAgentLink(p.id)
+        .then(async () => {
+          if (!p.actions.includes("copy-prompt")) {
+            ctx.toast(`已启用 ${p.name} 接入`, "ok");
+            return;
+          }
+          try {
+            const copied = await ctx.bridge.runAgentPluginAction(p.id, "copy-prompt");
+            ctx.toast(
+              copied.ok
+                ? `已启用 ${p.name} 接入，${copied.message}`
+                : `已启用 ${p.name} 接入，但${copied.message}`,
+              copied.ok ? "ok" : "error",
+            );
+          } catch (error) {
+            ctx.toast(
+              `已启用 ${p.name} 接入，但${pluginErrorText(error, "复制安装提示词失败")}`,
+              "error",
+            );
+          }
+        })
+        .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 连接失败`), "error"))
+        .finally(() => {
+          trigger.disabled = false;
+        });
+      return;
+    }
+    void ctx.bridge
+      .setAgentLink(p.id)
+      .then(() =>
+        ctx.toast(
+          p.installed ? `已启用 ${p.name} 接入` : `已安装并启用 ${p.name} 接入`,
+          "ok",
+        ),
+      )
+      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 连接失败`), "error"))
+      .finally(() => {
+        trigger.disabled = false;
+      });
+  };
+
+  const startDisconnect = (p: AgentPluginView, trigger?: HTMLButtonElement): void => {
+    if (trigger) trigger.disabled = true;
+    void ctx.bridge
+      .setAgentLink(null)
+      .then(() => ctx.toast(`已断开 ${p.name}`, "ok"))
+      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 断开失败`), "error"))
+      .finally(() => {
+        if (trigger) trigger.disabled = false;
+      });
+  };
+
+  const startUninstall = (p: AgentPluginView, trigger: HTMLButtonElement): void => {
+    trigger.disabled = true;
+    void ctx.bridge
+      .runAgentPluginAction(p.id, "uninstall")
+      .then((result) => ctx.toast(result.message, result.ok ? "ok" : "error"))
+      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 卸载失败`), "error"))
+      .finally(() => {
+        trigger.disabled = false;
+      });
+  };
 
   const openList = (): void => {
     selected = undefined;
@@ -1470,18 +1557,31 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       },
     });
     master.set(agents.enabled);
+    const installedCount = agents.plugins.filter(
+      (p) => p.install.type === "local" && p.installed,
+    ).length;
     const linkedSummary = !agents.enabled
       ? "总闸已关闭，不会启动任何接入插件"
       : linkedId
         ? `当前链接：${agents.adapters.find((a) => a.id === linkedId)?.displayName ?? linkedId}`
-        : "未链接任何 Agent；桌宠会走自动流转";
+        : installedCount > 0
+          ? `已安装 ${installedCount} 个插件，当前未连接 Agent`
+          : "尚未启用接入插件；连接时按各插件自己的方式准备";
     body.append(
       card("agent-hero", settingRow({ title: "Agent 接入", sub: linkedSummary, control: master.el })),
     );
 
     const groups: { kind: AgentPluginKind; label: string; note: string }[] = [
-      { kind: "observer", label: "观察者插件", note: "随灵坞安装，只读观察，不改 Agent" },
-      { kind: "reporter", label: "主动上报插件", note: "由 Agent 自己的桥接插件主动上报" },
+      {
+        kind: "observer",
+        label: "观察者插件",
+        note: "连接时按需安装到灵坞，只读观察，不改 Agent",
+      },
+      {
+        kind: "reporter",
+        label: "主动上报插件",
+        note: "由对应 Agent 自己的插件主动上报，连接方式由该插件声明",
+      },
     ];
     for (const group of groups) {
       const items = agents.plugins.filter((p) => p.kind === group.kind);
@@ -1492,20 +1592,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       body.append(list);
     }
 
-    if (agents.sessions.length > 0) {
-      body.append(sectionLabel("最近会话"));
-      const box = card("");
-      for (const s of sortSessions(agents.sessions).slice(0, 4)) {
-        const owner = agents.plugins.find((p) => p.id === s.adapterId);
-        box.append(
-          sessionRow(s, agents.focusKey, ctx, clip, {
-            canOpen: owner?.actions.includes("open") === true,
-            canCancel: s.active && owner?.canCancelSessions === true,
-          }),
-        );
-      }
-      body.append(box);
-    }
   };
 
   /** 一行插件：名称 + 类型 + 状态；点整行进详情，行尾只放最常用的动作。 */
@@ -1514,50 +1600,40 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     const row = h("div", { class: `agent-link-card${p.linked ? " active" : ""}` });
     const copy = h("div", { class: "agent-link-copy" });
     const titleRow = h("div", { class: "agent-link-title-row" });
+    const state = pluginStatusState(p, agents.enabled);
     titleRow.append(
       h("span", { class: "agent-link-name", text: p.name }),
       badge(p.kind === "observer" ? "观察者" : "主动上报", p.kind === "observer" ? "muted" : "default"),
-      badge(
-        !agents.enabled
-          ? "已暂停"
-          : !p.available
-            ? "不可用"
-            : p.linked
-              ? "已链接"
-              : p.running
-                ? "运行中"
-                : "可用",
-        p.linked ? "accent" : "muted",
-      ),
+      badge(state.text, state.tone),
     );
     copy.append(titleRow, h("p", { class: "agent-link-state", text: p.status }));
 
     const tail = h("div", { class: "agent-row-actions" });
     if (p.linked && p.actions.includes("unlink")) {
-      tail.append(
-        button({
-          label: "断开",
-          variant: "field",
-          onClick: () => {
-            void ctx.bridge
-              .setAgentLink(null)
-              .then(() => ctx.toast(`已断开 ${p.name}`, "ok"))
-              .catch(() => ctx.toast("断开失败", "error"));
-          },
-        }),
-      );
-    } else if (!p.linked && p.actions.includes("link")) {
-      const link = button({
-        label: "链接",
+      if (p.install.type === "prompt" && p.actions.includes("copy-prompt")) {
+        tail.append(copyPromptButton(p, "primary"));
+      }
+      let disconnect: HTMLButtonElement;
+      disconnect = button({
+        label: "断开",
         variant: "field",
-        onClick: () => {
-          link.disabled = true;
-          void ctx.bridge
-            .setAgentLink(p.id)
-            .then(() => ctx.toast(`已切换为由 ${p.name} 驱动，旧 Agent 已断开`, "ok"))
-            .catch(() => ctx.toast("切换失败", "error"));
-        },
+        onClick: () => startDisconnect(p, disconnect),
       });
+      tail.append(disconnect);
+    } else if (!p.linked && p.actions.includes("link")) {
+      let link: HTMLButtonElement;
+      link = agents.enabled
+        ? button({
+            label: pluginConnectLabel(p),
+            variant: p.installed ? "field" : "primary",
+            onClick: () => startConnect(p, link),
+          })
+        : button({
+            label: "先开启总闸",
+            variant: "field",
+            disabled: true,
+            onClick: () => {},
+          });
       tail.append(link);
     } else if (!agents.enabled) {
       tail.append(button({ label: "先开启总闸", variant: "field", disabled: true, onClick: () => {} }));
@@ -1566,13 +1642,12 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     tail.append(
       button({ label: "详情", variant: "ghost", icon: "right", onClick: () => openDetail(p.id) }),
     );
-
     // 整行可点：把点击从按钮冒泡上去会重复触发，所以只让空白区域进详情。
     row.addEventListener("click", (e) => {
       if ((e.target as HTMLElement).closest("button")) return;
       openDetail(p.id);
     });
-    row.append(copy, tail);
+    row.append(agentBadge(p, "md"), copy, tail);
     return row;
   };
 
@@ -1590,185 +1665,159 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         }),
       ),
     );
-    const head = h("div", { class: "agent-detail-head" });
     const titleRow = h("div", { class: "agent-link-title-row" });
+    const installState = p.installed
+      ? { text: p.install.type === "prompt" ? "Agent 已安装" : "已安装", tone: "muted" as const }
+      : {
+          text: p.install.type === "prompt" ? "待 Agent 安装" : "未安装",
+          tone: p.install.type === "prompt" ? ("default" as const) : ("muted" as const),
+        };
+    const connectionState = pluginConnectionState(p, agents.enabled);
     titleRow.append(
       h("span", { class: "agent-detail-name", text: p.name }),
       badge(p.kind === "observer" ? "观察者插件" : "主动上报插件", p.kind === "observer" ? "muted" : "default"),
-      badge(p.linked ? "已链接" : "未链接", p.linked ? "accent" : "muted"),
+      badge(installState.text, installState.tone),
+      badge(connectionState.text, connectionState.tone),
     );
-    head.append(titleRow, h("p", { class: "agent-detail-summary", text: p.summary }));
+    const head = h(
+      "div",
+      { class: "agent-detail-head" },
+      agentBadge(p, "lg"),
+      h(
+        "div",
+        { class: "agent-detail-main" },
+        titleRow,
+        h("p", { class: "agent-detail-summary", text: p.summary }),
+      ),
+    );
     body.append(head);
 
     if (p.error) {
       body.append(card("plugin-card", h("p", { class: "plugin-error", text: p.error })));
     }
 
-    body.append(
-      card(
-        "",
-        settingRow({ title: "状态", sub: p.status, control: h("span") }),
-        ...(p.version
-          ? [divider(), settingRow({ title: "已装版本", sub: p.version, control: h("span") })]
-          : []),
-        ...(p.location
-          ? [divider(), settingRow({ title: "观察位置", sub: p.location, control: h("span") })]
-          : []),
-        ...(p.updateAvailable && p.latestVersion
-          ? [
-              divider(),
-              settingRow({ title: "可更新", sub: `最新 v${p.latestVersion}`, control: h("span") }),
-            ]
-          : []),
-      ),
-    );
+    body.append(agentOverview(p));
 
-    if (p.install.type === "bridge") {
-      body.append(sectionLabel("安装方式 · Agent 侧桥接插件"));
-      const steps = h("ol", { class: "agent-steps" });
-      for (const step of p.install.steps) steps.append(h("li", { text: step }));
-      body.append(steps);
-      body.append(
-        h("p", {
-          class: "setting-sub plugin-hint",
-          text: "插件由该 Agent 自己维护；灵坞通过统一的接入接口读取它上报的会话与状态。",
-        }),
-      );
-    } else {
+    const appendGuide = (): void => {
+      if (p.install.type === "prompt") {
+        if (!p.connected) {
+          body.append(sectionLabel("安装方式 · 复制提示词交给 Agent"));
+          const steps = h("ol", { class: "agent-steps" });
+          for (const step of p.install.steps) steps.append(h("li", { text: step }));
+          body.append(steps);
+          const prompt = h("pre", { class: "plugin-prompt" });
+          prompt.textContent = p.install.prompt;
+          body.append(prompt);
+          body.append(
+            h("p", {
+              class: "setting-sub plugin-hint",
+              text: "灵坞不会下载或写入插件包。请把提示词粘贴给对应 Agent，由它完成下载、安装与授权；插件握手成功后会自动连接，卸载与更新请在对应 Agent 中管理。",
+            }),
+          );
+          return;
+        }
+        body.append(sectionLabel("插件维护"));
+        body.append(
+          h("p", {
+            class: "setting-sub agent-plugin-guide",
+            text: p.updateAvailable
+              ? "插件已连接。新版本由对应 Agent 侧安装，可点上方「复制更新提示词」交给它处理。"
+              : "插件已连接。安装、更新与卸载均由对应 Agent 自行管理。",
+          }),
+        );
+        return;
+      }
+
       const hasOptionalBridge =
         p.actions.includes("check") || p.actions.includes("install");
       body.append(
-        sectionLabel(hasOptionalBridge ? "连接方式 · 随灵坞只读观察" : "安装方式 · 随灵坞"),
+        sectionLabel(hasOptionalBridge ? "连接方式 · 按需安装只读观察" : "安装方式 · 按需安装到灵坞"),
       );
       body.append(
         h("p", {
-          class: "setting-sub",
+          class: "setting-sub agent-plugin-guide",
           text: hasOptionalBridge
-            ? "默认由灵坞内置只读观察，无需额外安装；下面的桥接插件是可选增强，按需检查或安装即可。"
-            : "这个插件已在灵坞内就绪，不需要往 Agent 里装任何东西。",
+            ? p.installed
+              ? "只读观察插件已安装；桥接插件是可选增强，可按需检查或安装，不会改动 Agent 的会话数据。卸载连接插件不会自动卸载已安装的桥接增强。"
+              : "连接时会先安装只读观察插件到灵坞；桥接插件是可选增强，不会自动安装。"
+            : p.installed
+              ? "只读观察插件已安装，只读取 Agent 的会话状态，不会修改 Agent 配置。"
+              : "连接时会按需安装只读观察插件到灵坞；安装前不会启动观察，也不会修改 Agent 文件。",
         }),
       );
+    };
+
+    const guideFirst =
+      p.install.type === "prompt" ? !p.connected : !p.installed || !p.connected;
+    if (p.sessions.length > 0) {
+      body.append(appendSessionSection(p, agents.focusKey, ctx));
     }
 
     const acts = h("div", { class: "field-row plugin-actions" });
-    actionsFor(p, acts);
+    actionsFor(p, acts, agents.enabled);
     if (acts.childNodes.length) body.append(acts);
 
-    if (p.approvals && p.approvals.length > 0) {
-      body.append(sectionLabel(`待审批 · ${p.approvals.length}`));
-      const approvalBox = card("");
-      for (const ap of p.approvals) {
-        const detailText = clip(ap.detail || ap.toolName, 90);
-        const reason = ap.reason ? clip(ap.reason, 60) : "";
-        const sub = [detailText, reason].filter(Boolean).join(" · ");
-        approvalBox.append(
-          settingRow({
-            title: `等待审批：${ap.toolName}`,
-            sub,
-            control: button({
-              label: "去处理",
-              variant: "field",
-              onClick: () => {
-                void ctx.bridge
-                  .runAgentPluginAction(p.id, "open")
-                  .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
-                  .catch(() => ctx.toast("打开失败", "error"));
-              },
-            }),
-          }),
-        );
-      }
-      body.append(approvalBox);
-    }
-
-    body.append(sectionLabel(`对接到的会话 · ${p.sessions.length}`));
+    if (guideFirst) appendGuide();
     if (p.sessions.length === 0) {
-      body.append(
-        emptyState({
-          icon: "puzzle",
-          title: "还没有会话",
-          note:
-            p.kind === "observer"
-              ? "让 Agent 跑一次任务，这里就会出现它的会话。"
-              : "按上面的方式安装并链接 Agent 桥接插件后，上报的会话会出现在这里。",
-        }),
-      );
-    } else {
-      const box = card("");
-      for (const s of p.sessions) {
-        box.append(
-          sessionRow(s, agents.focusKey, ctx, clip, {
-            canOpen: p.actions.includes("open"),
-            canCancel: s.active && p.canCancelSessions === true,
-          }),
-        );
-      }
-      body.append(box);
+      body.append(appendSessionSection(p, agents.focusKey, ctx));
     }
+    if (!guideFirst) appendGuide();
   };
 
   /** 详情页操作全部由插件描述里的 actions 驱动，渲染层不认识具体 Agent。 */
-  const actionsFor = (p: AgentPluginView, host: HTMLElement): void => {
+  const actionsFor = (p: AgentPluginView, host: HTMLElement, enabled: boolean): void => {
     if (p.actions.includes("link") && !p.linked) {
-      const link = button({
-        label: "链接这个 Agent",
+      let link: HTMLButtonElement;
+      link = button({
+        label: enabled ? pluginConnectLabel(p) : "先开启 Agent 接入",
         variant: "primary",
+        disabled: !enabled,
         onClick: () => {
-          link.disabled = true;
-          void ctx.bridge
-            .setAgentLink(p.id)
-            .then(() => ctx.toast(`已切换为由 ${p.name} 驱动`, "ok"))
-            .catch(() => ctx.toast("切换失败", "error"))
-            .finally(() => {
-              link.disabled = false;
-            });
+          if (enabled) startConnect(p, link);
         },
       });
       host.append(link);
     }
     if (p.actions.includes("unlink") && p.linked) {
-      host.append(
-        button({
-          label: "断开",
-          variant: "field",
-          onClick: () => {
-            void ctx.bridge
-              .setAgentLink(null)
-              .then(() => ctx.toast(`已断开 ${p.name}`, "ok"))
-              .catch(() => ctx.toast("断开失败", "error"));
-          },
-        }),
-      );
+      let disconnect: HTMLButtonElement;
+      disconnect = button({
+        label: "断开",
+        variant: "field",
+        onClick: () => startDisconnect(p, disconnect),
+      });
+      host.append(disconnect);
+    }
+    if (p.actions.includes("uninstall") && p.installed) {
+      let uninstall: HTMLButtonElement;
+      uninstall = button({
+        label: p.linked ? "断开并卸载" : "卸载插件",
+        variant: "ghost",
+        onClick: () => startUninstall(p, uninstall),
+      });
+      host.append(uninstall);
     }
 
-    if (!autoChecked.has(p.id) && p.actions.includes("check")) {
-      autoChecked.add(p.id);
-      void ctx.bridge.runAgentPluginAction(p.id, "check").catch(() => {});
-    }
-
-    for (const action of ["check", "install", "open", "open-folder"] as const) {
+    for (const action of ["check", "install", "copy-prompt", "open", "open-folder"] as const) {
       if (!p.actions.includes(action)) continue;
       const label = pluginActionLabel(p, action);
       const install = action === "install";
-      const btn = button({
+      const copy = action === "copy-prompt";
+      let btn: HTMLButtonElement;
+      btn = button({
         label,
-        variant: install
-          ? p.updateAvailable || !p.version
+        variant: copy
+          ? p.linked && !p.connected
             ? "primary"
             : "field"
           : action === "check"
             ? "field"
-            : "ghost",
-        icon: action === "check" ? "repeat" : action === "install" ? "download" : undefined,
+            : install
+              ? "field"
+              : "ghost",
+        icon:
+          action === "check" ? "repeat" : install ? "download" : copy ? "copy" : undefined,
         onClick: () => {
-          btn.disabled = true;
-          void ctx.bridge
-            .runAgentPluginAction(p.id, action)
-            .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
-            .catch(() => ctx.toast(`执行「${label}」失败`, "error"))
-            .finally(() => {
-              btn.disabled = false;
-            });
+          runPluginAction(p, action, label, btn);
         },
       });
       host.append(btn);
@@ -1778,15 +1827,96 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   return { el, update: (status) => render(status) };
 }
 
-function sortSessions(list: AgentSessionSummary[]): AgentSessionSummary[] {
-  return [...list].sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt);
+type PluginBadgeTone = "default" | "accent" | "muted" | "warning";
+
+function pluginStatusState(
+  p: AgentPluginView,
+  enabled: boolean,
+): { text: string; tone: PluginBadgeTone } {
+  if (!enabled) return { text: "已暂停", tone: "muted" };
+  if (p.install.type === "prompt") {
+    if (p.connected) return { text: "已连接", tone: "accent" };
+    if (p.linked) return { text: "等待连接", tone: "default" };
+    return { text: "待启用", tone: "muted" };
+  }
+  if (!p.installed) return { text: "未安装", tone: "muted" };
+  if (!p.available && !p.connected) return { text: "不可用", tone: "warning" };
+  if (p.linked && p.connected) return { text: "已连接", tone: "accent" };
+  if (p.linked && p.restartRequired) return { text: "待重启", tone: "warning" };
+  if (p.linked) return { text: "等待连接", tone: "default" };
+  if (p.restartRequired) return { text: "待重启", tone: "warning" };
+  return { text: "已安装", tone: "muted" };
+}
+
+function pluginConnectionState(
+  p: AgentPluginView,
+  enabled: boolean,
+): { text: string; tone: PluginBadgeTone } {
+  if (!enabled) return { text: "已暂停", tone: "muted" };
+  if (p.install.type === "prompt") {
+    if (p.connected) return { text: "已连接", tone: "accent" };
+    if (p.linked) return { text: "等待连接", tone: "default" };
+    return { text: "未连接", tone: "muted" };
+  }
+  if (p.linked && !p.available && !p.connected) return { text: "不可用", tone: "warning" };
+  if (p.linked && p.connected) return { text: "已连接", tone: "accent" };
+  if (p.linked && p.restartRequired) return { text: "待重启", tone: "warning" };
+  if (p.linked) return { text: "等待连接", tone: "default" };
+  if (p.restartRequired) return { text: "待重启", tone: "warning" };
+  return { text: "未连接", tone: "muted" };
+}
+
+function pluginConnectLabel(p: AgentPluginView): string {
+  if (p.install.type === "prompt") return "启用并复制提示词";
+  if (p.installed) return "连接";
+  return "连接并安装";
+}
+
+function agentBadge(p: AgentPluginView, size: "md" | "lg"): HTMLElement {
+  const host = h("span", {
+    class: `agent-icon agent-icon-${size}${p.icon ? "" : " fallback"}`,
+  });
+  host.setAttribute("aria-hidden", "true");
+  const glyph = (): Element => icon("puzzle", size === "lg" ? 24 : 16);
+  if (p.icon) {
+    const img = h("img", { class: "agent-icon-image" });
+    img.addEventListener(
+      "error",
+      () => {
+        host.classList.add("fallback");
+        host.replaceChildren(glyph());
+      },
+      { once: true },
+    );
+    img.src = p.icon;
+    img.alt = "";
+    img.draggable = false;
+    host.append(img);
+  } else {
+    host.append(glyph());
+  }
+  return host;
+}
+
+function pluginErrorText(error: unknown, fallback: string): string {
+  const raw =
+    error instanceof Error ? error.message : typeof error === "string" ? error : String(error ?? "");
+  const cleaned = raw
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, "")
+    .replace(/^Error:\s*/, "")
+    .trim();
+  return cleaned || fallback;
 }
 
 function pluginActionLabel(p: AgentPluginView, action: AgentPluginActionId): string {
   const custom = p.actionLabels?.[action];
+  if (action === "copy-prompt") {
+    if (p.updateAvailable && p.latestVersion) return "复制更新提示词";
+    return custom ?? "复制安装提示词";
+  }
   if (action === "install") {
     if (p.updateAvailable && p.latestVersion) {
-      return p.kind === "reporter" ? `下载 v${p.latestVersion}` : `更新到 v${p.latestVersion}`;
+      return `更新到 v${p.latestVersion}`;
     }
     if (p.version && custom) return custom.replace(/^安装/, "重新安装");
     return custom ?? "安装插件";
@@ -1797,48 +1927,185 @@ function pluginActionLabel(p: AgentPluginView, action: AgentPluginActionId): str
   return custom ?? action;
 }
 
-function sessionRow(
+const CONFIDENCE_LABEL: Record<AgentSessionSummary["confidence"], string> = {
+  observed: "直接观测",
+  inferred: "状态推断",
+  presence: "在线信号",
+};
+
+const EVIDENCE_KIND_LABEL: Record<string, string> = {
+  jsonl: "会话日志",
+  snapshot: "会话快照",
+  plugin: "插件上报",
+};
+
+function agentFact(
+  label: string,
+  value: string,
+  opts: { wide?: boolean; mono?: boolean } = {},
+): HTMLElement {
+  return h(
+    "div",
+    { class: `agent-fact${opts.wide ? " wide" : ""}` },
+    h("dt", { text: label }),
+    h("dd", { class: opts.mono ? "agent-fact-mono" : "", text: value }),
+  );
+}
+
+function agentOverview(p: AgentPluginView): HTMLElement {
+  const facts = h("dl", { class: "agent-fact-grid" });
+  facts.append(agentFact("运行状态", p.status, { wide: true }));
+  if (p.version) facts.append(agentFact("已装版本", p.version));
+  if (p.updateAvailable && p.latestVersion) {
+    facts.append(agentFact("可更新版本", `最新 v${p.latestVersion}`));
+  }
+  if (p.location) {
+    facts.append(
+      agentFact(p.kind === "observer" ? "观察位置" : "接入位置", p.location, {
+        wide: true,
+        mono: true,
+      }),
+    );
+  }
+  const next: string[] = [];
+  if (p.install.type === "prompt" && !p.connected) {
+    next.push(
+      p.linked
+        ? "复制安装提示词交给对应 Agent，安装并授权插件后会自动连接。"
+        : "先启用接入，再复制安装提示词交给对应 Agent。",
+    );
+  }
+  if (p.restartRequired) next.push("重启对应 Agent 后插件更新才会生效。");
+  if (next.length) facts.append(agentFact("下一步", next.join(" "), { wide: true }));
+  return card("agent-overview", facts);
+}
+
+function appendSessionSection(
+  p: AgentPluginView,
+  focusKey: string | undefined,
+  ctx: ViewContext,
+): HTMLElement {
+  const section = h("section", { class: "agent-session-section" });
+  section.append(sectionLabel(`会话解析 · ${p.sessions.length}`));
+  const approvals = p.approvals ?? [];
+  const matchedApprovalIds = new Set<string>();
+
+  if (p.sessions.length === 0) {
+    section.append(
+      h("div", {
+        class: "agent-session-empty",
+        text:
+          p.install.type === "prompt"
+            ? p.linked
+              ? "复制安装提示词交给对应 Agent；插件安装并握手后，上报的会话会出现在这里。"
+              : "先启用接入并复制安装提示词，Agent 侧插件连接后会话会出现在这里。"
+            : !p.installed
+              ? "先连接并安装插件，建立连接后再让 Agent 运行任务，会话会出现在这里。"
+              : "让 Agent 跑一次任务，这里就会出现它的会话。",
+      }),
+    );
+  } else {
+    const list = h("div", { class: "agent-session-list" });
+    for (const s of p.sessions) {
+      const related = approvals.filter((ap) => approvalMatchesSession(ap, s));
+      for (const ap of related) matchedApprovalIds.add(ap.id);
+      list.append(sessionCard(p, s, focusKey, ctx, related));
+    }
+    section.append(list);
+  }
+
+  const orphanApprovals = approvals.filter((ap) => !matchedApprovalIds.has(ap.id));
+  if (orphanApprovals.length > 0) {
+    const pending = h("div", { class: "agent-approval-section" });
+    pending.append(sectionLabel(`待审批 · ${orphanApprovals.length}`));
+    const list = h("div", { class: "agent-approval-list" });
+    for (const ap of orphanApprovals) list.append(approvalCard(p, ap, ctx, true));
+    pending.append(list);
+    section.append(pending);
+  }
+  return section;
+}
+
+function sessionIdOf(s: AgentSessionSummary): string {
+  return s.key.startsWith(`${s.adapterId}:`) ? s.key.slice(s.adapterId.length + 1) : s.key;
+}
+
+function shortSessionId(id: string): string {
+  return id.trim().replace(/^session-/, "");
+}
+
+function approvalMatchesSession(
+  ap: NonNullable<AgentPluginView["approvals"]>[number],
+  s: AgentSessionSummary,
+): boolean {
+  if (ap.sessionId === s.key) return true;
+  return shortSessionId(ap.sessionId) === shortSessionId(sessionIdOf(s));
+}
+
+function sessionSourceLabel(s: AgentSessionSummary): string {
+  const kind = s.evidenceKind
+    ? (EVIDENCE_KIND_LABEL[s.evidenceKind] ?? s.evidenceKind)
+    : undefined;
+  return [kind, s.evidenceSource].filter(Boolean).join(" · ") || "Agent 会话摘要";
+}
+
+function sessionCard(
+  p: AgentPluginView,
   s: AgentSessionSummary,
   focusKey: string | undefined,
   ctx: ViewContext,
-  clip: (text: string, max: number) => string,
-  opts: { canOpen: boolean; canCancel: boolean },
+  approvals: NonNullable<AgentPluginView["approvals"]>,
 ): HTMLElement {
-  const tone =
+  const stateTone: PluginBadgeTone =
     s.state === "waiting" || s.state === "error"
       ? "warning"
       : s.state === "working"
         ? "accent"
-        : "muted";
-  const badges = h("span", {}, badge(s.state, tone));
-  if (s.key === focusKey) badges.append(badge("上屏", "accent"));
-  badges.append(badge(s.confidence, "muted"));
-  const actions = h("span", { class: "agent-session-actions" }, badges);
-  if (opts.canOpen) {
+        : s.state === "thinking" || s.state === "done"
+          ? "default"
+          : "muted";
+  const cardEl = h("article", {
+    class: `agent-session-card${s.key === focusKey ? " focused" : ""}`,
+  });
+  const head = h("header", { class: "agent-session-head" });
+  const identity = h("div", { class: "agent-session-identity" });
+  const titleRow = h("div", { class: "agent-session-title-row" });
+  titleRow.append(
+    h("h3", { class: "agent-session-title", text: s.label || s.key }),
+    badge(STATE_LABEL[s.state].name, stateTone),
+  );
+  if (s.key === focusKey) titleRow.append(badge("上屏", "accent"));
+  titleRow.append(badge(CONFIDENCE_LABEL[s.confidence], "muted"));
+  identity.append(titleRow);
+  if (s.label) {
+    identity.append(h("p", { class: "agent-session-key", text: s.key, title: "会话标识" }));
+  }
+  head.append(identity);
+
+  const actions = h("div", { class: "agent-session-actions" });
+  if (p.actions.includes("open")) {
     actions.append(
       button({
         label: "打开",
         variant: "field",
         onClick: () => {
           void ctx.bridge
-            .runAgentPluginAction(s.adapterId, "open")
+            .runAgentPluginAction(p.id, "open")
             .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
             .catch(() => ctx.toast("打开 Agent 失败", "error"));
         },
       }),
     );
   }
-  if (opts.canCancel) {
-    const sid = s.key.startsWith(`${s.adapterId}:`)
-      ? s.key.slice(`${s.adapterId}:`.length)
-      : s.key;
+  if (s.active && p.canCancelSessions === true) {
+    const sid = sessionIdOf(s);
     const cancel = button({
       label: "终止",
       variant: "field",
       onClick: () => {
         cancel.disabled = true;
         void ctx.bridge
-          .runAgentPluginAction(s.adapterId, "cancel-session", { sessionId: sid })
+          .runAgentPluginAction(p.id, "cancel-session", { sessionId: sid })
           .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
           .catch(() => ctx.toast("终止会话失败", "error"))
           .finally(() => {
@@ -1848,9 +2115,71 @@ function sessionRow(
     });
     actions.append(cancel);
   }
-  const project = s.cwd ? s.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
-  const sub = [project, s.evidence].filter(Boolean).join(" · ") || s.adapterId;
-  return settingRow({ title: s.label || s.key, sub: clip(sub, 80), control: actions });
+  if (actions.childNodes.length > 0) head.append(actions);
+  cardEl.append(head);
+
+  if (s.evidence) {
+    const evidence = h("div", { class: "agent-session-evidence" });
+    evidence.append(
+      h("span", { class: "agent-session-eyebrow", text: "解析依据" }),
+      h("p", { class: "agent-session-evidence-text", text: s.evidence }),
+    );
+    cardEl.append(evidence);
+  }
+
+  const facts = h("dl", { class: "agent-fact-grid agent-session-facts" });
+  facts.append(
+    agentFact("解析来源", sessionSourceLabel(s)),
+    agentFact("最近更新", formatTime(s.updatedAt)),
+  );
+  if (s.cwd) {
+    facts.append(agentFact("工作目录", s.cwd, { wide: true, mono: true }));
+  }
+  cardEl.append(facts);
+  for (const ap of approvals) cardEl.append(approvalCard(p, ap, ctx, false));
+  return cardEl;
+}
+
+function approvalCard(
+  p: AgentPluginView,
+  ap: NonNullable<AgentPluginView["approvals"]>[number],
+  ctx: ViewContext,
+  showSession: boolean,
+): HTMLElement {
+  const el = h("div", { class: "agent-approval-card" });
+  const head = h("div", { class: "agent-approval-head" });
+  head.append(
+    h("p", {
+      class: "agent-approval-title",
+      text: ap.title || `等待审批 · ${ap.toolName}`,
+    }),
+  );
+  if (ap.title) head.append(badge(ap.toolName, "warning"));
+  if (p.actions.includes("open")) {
+    head.append(
+      button({
+        label: "去处理",
+        variant: "field",
+        onClick: () => {
+          void ctx.bridge
+            .runAgentPluginAction(p.id, "open")
+            .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
+            .catch(() => ctx.toast("打开失败", "error"));
+        },
+      }),
+    );
+  }
+  el.append(head);
+  if (ap.detail) el.append(h("p", { class: "agent-approval-detail", text: ap.detail }));
+  if (ap.reason) {
+    el.append(h("p", { class: "agent-approval-reason", text: `原因：${ap.reason}` }));
+  }
+  const meta: string[] = [];
+  if (showSession) meta.push(`会话 ${ap.sessionId}`);
+  if (ap.cwd) meta.push(ap.cwd);
+  meta.push(`请求于 ${formatTime(ap.askedAt)}`);
+  el.append(h("p", { class: "agent-approval-meta", text: meta.join(" · ") }));
+  return el;
 }
 
 // ── 设置 ────────────────────────────────────────────────
@@ -1881,10 +2210,66 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const el = makeView("settings");
   const header = pageHeader({
     title: "设置",
-    note: "外观、桌面行为、同步与软件更新",
-    backLabel: "面板",
-    onBack: () => ctx.go("panel"),
+    note: "外观、桌面行为、同步、更新与关于",
   });
+
+  const saveErrorDetail = h("p", {
+    id: "s-save-error-detail",
+    class: "save-error-note",
+    text: "",
+  });
+  const saveErrorCopy = h("div", { class: "save-error-copy" });
+  saveErrorCopy.append(
+    h("p", { class: "save-error-title", text: "设置尚未写入磁盘" }),
+    saveErrorDetail,
+  );
+  const saveRetryLabel = h("span", { text: "重试保存" });
+  let retryingSave = false;
+  const saveRetry = button({
+    id: "s-save-retry",
+    label: "",
+    variant: "field",
+    extra: saveRetryLabel,
+    onClick: () => {
+      if (retryingSave) return;
+      retryingSave = true;
+      saveRetry.disabled = true;
+      saveRetry.setAttribute("aria-busy", "true");
+      saveRetryLabel.textContent = "正在重试…";
+      void ctx.bridge
+        .retrySaveSettings()
+        .then((next) => {
+          renderSaveError(next.settingsSaveError);
+          if (next.settingsSaveError) {
+            ctx.toast("设置仍未保存，请检查磁盘权限或剩余空间", "error");
+          } else {
+            ctx.toast("设置已保存");
+          }
+        })
+        .catch((error) => {
+          ctx.toast(error instanceof Error ? error.message : "重试保存失败", "error");
+        })
+        .finally(() => {
+          retryingSave = false;
+          saveRetry.disabled = false;
+          saveRetry.removeAttribute("aria-busy");
+          saveRetryLabel.textContent = "重试保存";
+        });
+    },
+  });
+  const saveError = h(
+    "div",
+    { id: "s-save-error", class: "save-error", role: "alert", hidden: true },
+    saveErrorCopy,
+    saveRetry,
+  );
+  const renderSaveError = (message: string | undefined): void => {
+    saveError.hidden = !message;
+    saveErrorDetail.textContent = message
+      ? `${message}。本次修改仍保留在当前会话中，重试保存后再关闭应用。`
+      : "";
+  };
+  renderSaveError(undefined);
 
   const theme = segmented<ThemePref>({
     value: "auto",
@@ -2028,20 +2413,28 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     };
     return ref;
   };
-  const saveSyncConfig = (): Promise<DebugStatus> => {
-    applyRepoDraft();
-    return ctx.bridge.setSyncConfig({ ...syncConfig });
+  const showInvalidRepo = (): void => {
+    ctx.toast("仓库地址应形如 https://github.com/owner/repo", "error");
+    repoInput.el.focus();
   };
-  const commitSync = (): void => {
-    void saveSyncConfig();
+  const saveSyncConfig = (patch: Partial<GitHubSyncConfig> = {}): boolean => {
+    if (!applyRepoDraft()) {
+      showInvalidRepo();
+      return false;
+    }
+    syncConfig = { ...syncConfig, ...patch };
+    void ctx.bridge
+      .setSyncConfig({ ...syncConfig })
+      .catch((e) => ctx.toast(e instanceof Error ? e.message : "保存同步配置失败", "error"));
+    return true;
   };
 
   const syncEnabled = toggle({
     id: "s-sync-enabled",
     label: "开启多设备同步",
     onChange: (on) => {
-      syncConfig = { ...syncConfig, enabled: on };
-      commitSync();
+      const previous = syncConfig.enabled;
+      if (!saveSyncConfig({ enabled: on })) syncEnabled.set(previous);
     },
   });
   const syncEnabledState = h("span", { class: "switch-field-state", text: "已关闭" });
@@ -2049,16 +2442,16 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     id: "s-sync-settings",
     label: "同步设置",
     onChange: (on) => {
-      syncConfig = { ...syncConfig, syncSettings: on };
-      commitSync();
+      const previous = syncConfig.syncSettings;
+      if (!saveSyncConfig({ syncSettings: on })) syncSettingsToggle.set(previous);
     },
   });
   const syncCharactersToggle = toggle({
     id: "s-sync-characters",
     label: "同步角色库",
     onChange: (on) => {
-      syncConfig = { ...syncConfig, syncCharacters: on };
-      commitSync();
+      const previous = syncConfig.syncCharacters;
+      if (!saveSyncConfig({ syncCharacters: on })) syncCharactersToggle.set(previous);
     },
   });
 
@@ -2279,9 +2672,87 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     h("span", { class: "setting-sub", text: "灵坞 · 桌面宠物" }),
     quit,
   );
+  const diagnosticsRow = linkRow({
+    id: "s-diagnostics",
+    title: "诊断记录",
+    sub: "异常与关键操作的本地日志，仅在排查问题时提供",
+    action: "打开目录",
+    onClick: () => ctx.bridge.openDiagnosticsFolder(),
+  });
+  const diagnosticsFeedback = h("p", {
+    id: "s-diagnostics-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const setDiagnosticsFeedback = (
+    text: string,
+    tone: "ok" | "error" | "muted",
+  ): void => {
+    diagnosticsFeedback.textContent = text;
+    diagnosticsFeedback.className = `diagnostics-feedback ${tone}`;
+    diagnosticsFeedback.hidden = false;
+  };
+  const diagnosticsExportLabel = h("span", { text: "导出诊断包" });
+  let exportingDiagnostics = false;
+  const diagnosticsExportBtn = button({
+    id: "s-diagnostics-export",
+    label: "",
+    variant: "field",
+    icon: "download",
+    extra: diagnosticsExportLabel,
+    onClick: () => {
+      if (exportingDiagnostics) return;
+      exportingDiagnostics = true;
+      diagnosticsExportBtn.disabled = true;
+      diagnosticsExportBtn.setAttribute("aria-busy", "true");
+      diagnosticsExportLabel.textContent = "正在导出…";
+      void ctx.bridge
+        .exportDiagnostics()
+        .then((result) => {
+          if (result.cancelled) {
+            setDiagnosticsFeedback("已取消导出诊断包", "muted");
+            return;
+          }
+          if (!result.ok) {
+            const reason = result.error || result.message || "未知错误";
+            setDiagnosticsFeedback(`导出失败：${reason}`, "error");
+            ctx.toast(`导出失败：${reason}`, "error");
+            return;
+          }
+          const name = result.fileName || "诊断包";
+          const size =
+            typeof result.bytes === "number" ? `（${formatSize(result.bytes)}）` : "";
+          setDiagnosticsFeedback(`已导出 ${name}${size}`, "ok");
+          ctx.toast(result.message || `已导出 ${name}`);
+        })
+        .catch((error) => {
+          const reason = error instanceof Error ? error.message : "未知错误";
+          setDiagnosticsFeedback(`导出失败：${reason}`, "error");
+          ctx.toast(`导出失败：${reason}`, "error");
+        })
+        .finally(() => {
+          exportingDiagnostics = false;
+          diagnosticsExportBtn.disabled = false;
+          diagnosticsExportBtn.removeAttribute("aria-busy");
+          diagnosticsExportLabel.textContent = "导出诊断包";
+        });
+    },
+  });
+  const diagnosticsExportRow = settingRow({
+    id: "s-diagnostics-export-row",
+    title: "导出诊断包",
+    sub: "脱敏日志与环境信息，不含令牌和本机用户名",
+    control: diagnosticsExportBtn,
+  });
   const aboutCard = card(
     "settings-group",
     settingRow({ title: "版本", sub: "更新后会显示实际生效的版本", control: version }),
+    divider(),
+    diagnosticsRow,
+    divider(),
+    diagnosticsExportRow,
+    diagnosticsFeedback,
   );
 
   const settingsBody = h("div", { class: "view-scroll settings-body" });
@@ -2383,7 +2854,9 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   activate(activeTab);
 
   const layout = h("div", { class: "settings-layout" });
-  layout.append(rail, settingsBody);
+  const settingsMain = h("div", { class: "settings-main" });
+  settingsMain.append(saveError, settingsBody);
+  layout.append(rail, settingsMain);
   settingsBody.append(panels.appearance, panels.sync, panels.update, panels.about);
   el.append(header.el, layout);
 
@@ -2391,10 +2864,11 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     el,
     update(status: DebugStatus) {
       last = status;
+      renderSaveError(status.settingsSaveError);
       theme.set(status.settings.theme);
       scale.set(status.settings.scale);
       showPet.set(status.settings.showPet);
-    autoPlay.set(status.settings.autoPlay !== false);
+      autoPlay.set(status.settings.autoPlay !== false);
       tray.set(status.settings.tray);
       autostart.set(status.settings.autostart);
       autostartSub.textContent = status.autostartEffective ? "开机后自己出现" : "安装版可用";
@@ -2405,14 +2879,23 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       const stage = status.update.stage;
       const stuck = status.update.stuck;
 
+      const blocked = status.update.blocked === true;
       // applying 时说清楚在哪一步：卡住时这一句就是唯一的排障信息
-      updateLabel.textContent =
-        phase === "applying" && stage ? STAGE_LABEL[stage] : UPDATE_LABEL[phase];
+      updateLabel.textContent = blocked
+        ? "已阻断"
+        : phase === "applying" && stage
+          ? STAGE_LABEL[stage]
+          : UPDATE_LABEL[phase];
       updateAction.dataset.phase = phase;
-      updateAction.disabled = phase === "applying" || phase === "applied";
-      updateDot.hidden = phase !== "available";
+      updateAction.disabled = blocked || phase === "applying" || phase === "applied";
+      updateDot.hidden = blocked || phase !== "available";
+      updateDir.classList.toggle("error", blocked);
 
-      if (phase === "applying") {
+      if (blocked) {
+        updateDir.textContent =
+          status.update.error ?? "上次操作未安全结束，已停止更新并保留现场";
+        updateDir.title = updateDir.textContent;
+      } else if (phase === "applying") {
         const secs = status.update.stageStartedAt
           ? Math.max(1, Math.round((Date.now() - status.update.stageStartedAt) / 1000))
           : 0;
@@ -2425,7 +2908,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
       // 回退行只在真的有上一版、且当前不是 applying 时出现
       const prev = status.update.previous;
-      const canRollback = Boolean(prev) && phase !== "applying";
+      const canRollback = Boolean(prev) && phase !== "applying" && !blocked;
       rollbackRow.hidden = !canRollback;
       if (prev) rollbackRow.title = `上一版 v${prev.version}`;
 
@@ -2533,4 +3016,11 @@ export function createEmptyView(ctx: ViewContext): ViewInstance {
 function $text(id: string, value: string): void {
   const el = document.getElementById(id);
   if (el) el.textContent = value;
+}
+
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }

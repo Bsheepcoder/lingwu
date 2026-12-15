@@ -10,6 +10,7 @@ import type {
   ActionView,
   AgentPluginActionId,
   AgentPluginView,
+  AgentSessionSummary,
   CharacterScaffoldInput,
   AppUpdateStatus,
   CharacterView,
@@ -22,6 +23,11 @@ import type {
   UnifiedState,
 } from "../../shared/ipc";
 import type { PerceptionSnapshot } from "../../shared/perception";
+import {
+  CODEX_ICON,
+  DEEPSEEK_HARNESS_ICON,
+  OPEN_VETTA_ICON,
+} from "../../shared/agent-icons";
 
 /** 预览服务把 resources/characters 挂在 /media 下，所以浏览器里也能播真动画。 */
 const MEDIA = "/media/dafiyu";
@@ -117,15 +123,50 @@ const GROUP_TRIED: Record<string, string[]> = {
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
+const PREVIEW_SESSIONS: AgentSessionSummary[] = [
+  {
+    key: "deepseek-harness:s1",
+    adapterId: "deepseek-harness",
+    label: "niop-atsp-doc",
+    cwd: "D:\\Code\\niop\\niop-atsp-doc",
+    state: "working",
+    confidence: "observed",
+    updatedAt: Date.now(),
+    evidence: "工具 x1",
+    evidenceKind: "plugin",
+    evidenceSource: "dsh-plugin",
+    active: true,
+  },
+  {
+    key: "open-vetta:v1",
+    adapterId: "open-vetta",
+    label: "vetta-demo",
+    cwd: "/work/vetta-demo",
+    state: "thinking",
+    confidence: "observed",
+    updatedAt: Date.now() - 4000,
+    evidence: "生成实现方案",
+    evidenceKind: "plugin",
+    evidenceSource: "open-vetta",
+    active: true,
+  },
+];
+
+const previewSessionsFor = (id: string): AgentSessionSummary[] =>
+  PREVIEW_SESSIONS.filter((session) => session.adapterId === id);
+
 /** 预览用的接入插件列表：两条观察者 + 一条主动上报。 */
 const PREVIEW_PLUGINS: AgentPluginView[] = [
   {
     id: "deepseek-harness",
     name: "DeepSeek Harness",
+    icon: DEEPSEEK_HARNESS_ICON,
     kind: "observer",
-    summary: "只读观察会话投影，零配置；装了桥接插件后可读取审批与过程。",
+    summary: "连接时按需安装本机观察插件，只读会话投影；可另装桥接插件读取审批与过程。",
     location: "~/.dsh/storages/session_projcache/sessions",
-    install: { type: "bundled" },
+    install: { type: "local" },
+    installed: true,
+    connected: true,
     linked: true,
     available: true,
     running: true,
@@ -133,7 +174,7 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
     version: "0.1.0",
     latestVersion: "0.1.1",
     updateAvailable: true,
-    actions: ["link", "unlink", "check", "install", "open", "cancel-session"],
+    actions: ["link", "unlink", "uninstall", "check", "install", "open", "cancel-session"],
     actionLabels: {
       check: "检查插件更新",
       install: "安装桥接插件",
@@ -142,7 +183,7 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
     approvals: [
       {
         id: "ap-preview-1",
-        sessionId: "session-1",
+        sessionId: "session-s1",
         toolName: "bash",
         detail: "bash · 运行测试 · npm test",
         reason: "需要在工作区外执行命令",
@@ -150,69 +191,53 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
       },
     ],
     canCancelSessions: true,
-    sessions: [
-      {
-        key: "deepseek-harness:s1",
-        adapterId: "deepseek-harness",
-        label: "niop-atsp-doc",
-        cwd: "D:\\Code\\niop\\niop-atsp-doc",
-        state: "working",
-        confidence: "observed",
-        updatedAt: Date.now(),
-        evidence: "工具 x1",
-        active: true,
-      },
-    ],
+    sessions: previewSessionsFor("deepseek-harness"),
   },
   {
     id: "codex",
     name: "Codex",
+    icon: CODEX_ICON,
     kind: "observer",
-    summary: "只读观察 Codex 的会话日志，不需要装插件或改配置。",
+    summary: "连接时按需安装本机观察插件，只读 Codex 的会话日志，不修改 Codex 配置。",
     location: "~/.codex/sessions",
-    install: { type: "bundled" },
+    install: { type: "local" },
+    installed: false,
+    connected: false,
     linked: false,
     available: true,
     running: false,
-    status: "只读观察 · 等待 Codex 会话",
-    actions: ["link", "unlink"],
+    status: "连接插件尚未安装 · 连接时按需准备",
+    actions: ["link", "unlink", "uninstall"],
     sessions: [],
   },
   {
     id: "open-vetta",
     name: "open-vetta",
+    icon: OPEN_VETTA_ICON,
     kind: "reporter",
-    summary: "由 Vetta 侧安装 lingwu-plugin-vetta，通过它自己的桥接协议主动上报会话与状态。",
+    summary: "由 open-vetta Agent 安装 lingwu-plugin-vetta 并主动上报；灵坞只提供可复制的安装提示词。",
     install: {
-      type: "bridge",
+      type: "prompt",
       steps: [
-        "下载 lingwu-plugin-vetta 安装包",
-        "在 Vetta Desktop → 设置 → 插件 → 选择本地 .vettapkg 安装并授权",
-        "回到灵坞链接本插件；插件会自动发现本机端口，无需配对码或令牌",
+        "点击「复制安装提示词」，把提示词粘贴给 open-vetta Agent",
+        "由 Agent 按仓库说明下载并校验插件包，在 open-vetta 中安装并授权",
+        "插件握手成功后自动连接，无需配对码或令牌",
       ],
+      prompt:
+        "请为本机的灵坞安装 open-vetta 主动上报插件 lingwu-plugin-vetta：\n1. 打开插件仓库并阅读安装说明。\n2. 下载并校验最新安装包，在 open-vetta 中安装并授权。\n3. 完成后回复插件版本与连接结果。",
     },
+    installed: false,
+    connected: false,
     linked: false,
     available: true,
     running: false,
-    status: "未连接桥接插件",
-    actions: ["link", "unlink", "check", "install", "open-folder"],
+    status: "尚未启用 · 复制安装提示词交给 open-vetta Agent 安装插件",
+    actions: ["link", "unlink", "check", "copy-prompt"],
     actionLabels: {
       check: "检查插件更新",
-      install: "下载安装包",
-      "open-folder": "打开所在文件夹",
+      "copy-prompt": "复制安装提示词",
     },
-    sessions: [
-      {
-        key: "open-vetta:v1",
-        adapterId: "open-vetta",
-        label: "vetta-demo",
-        cwd: "/work/vetta-demo",
-        state: "thinking",
-        confidence: "observed",
-        updatedAt: Date.now() - 4000,
-        active: true,
-      },
-    ],
+    sessions: previewSessionsFor("open-vetta"),
   },
 ];
 
@@ -346,29 +371,7 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
           detail: "等待 lingwu-plugin-vetta 插件连接",
         },
       ],
-      sessions: [
-        {
-          key: "deepseek-harness:s1",
-          adapterId: "deepseek-harness",
-          label: "niop-atsp-doc",
-          cwd: "D:\\Code\\niop\\niop-atsp-doc",
-          state: "working",
-          confidence: "observed",
-          updatedAt: Date.now(),
-          evidence: "工具 x1",
-          active: true,
-        },
-        {
-          key: "open-vetta:v1",
-          adapterId: "open-vetta",
-          label: "vetta-demo",
-          cwd: "/work/vetta-demo",
-          state: "thinking",
-          confidence: "observed",
-          updatedAt: Date.now() - 4000,
-          active: true,
-        },
-      ],
+      sessions: PREVIEW_SESSIONS,
       plugins: PREVIEW_PLUGINS,
     },
   };
@@ -527,13 +530,11 @@ export function createPreviewBridge(): PreviewBridge {
               linked: adapterId === p.id,
               running: adapterId === p.id,
               status:
-                adapterId === p.id
-                  ? p.kind === "reporter"
-                    ? "已连接 · 端口 18731 · 插件 v0.1.0"
-                    : p.status
-                  : p.kind === "reporter"
-                    ? "未连接桥接插件"
-                    : p.status,
+                p.kind === "reporter"
+                  ? adapterId === p.id
+                    ? "等待 open-vetta Agent 安装并连接 lingwu-plugin-vetta 插件"
+                    : "尚未启用 · 复制安装提示词交给 open-vetta Agent 安装插件"
+                  : p.status,
             })),
           },
         };
@@ -568,24 +569,10 @@ export function createPreviewBridge(): PreviewBridge {
       if (action === "check") {
         return { ok: true, message: `预览模式：${plugin.name} 插件已是最新版本` };
       }
+      if (action === "copy-prompt") {
+        return { ok: true, message: "预览模式：已模拟复制安装提示词，请交给对应 Agent 安装" };
+      }
       if (action === "install") {
-        if (plugin.kind === "reporter") {
-          status = {
-            ...status,
-            agents: status.agents
-              ? {
-                  ...status.agents,
-                  plugins: status.agents.plugins.map((p) =>
-                    p.id === pluginId
-                      ? { ...p, status: "安装包已下载 · 等待在 Vetta Desktop 安装并链接" }
-                      : p,
-                  ),
-                }
-              : status.agents,
-          };
-          emit();
-          return { ok: true, message: "预览模式：已模拟下载安装包" };
-        }
         return { ok: false, message: "预览模式：不会写入 dsh profile" };
       }
       if (action === "open") {
@@ -668,6 +655,10 @@ export function createPreviewBridge(): PreviewBridge {
       emit();
       return snapshot();
     },
+    async retrySaveSettings(): Promise<DebugStatus> {
+      toast("预览模式：设置只会保存在当前会话");
+      return snapshot();
+    },
     async useCharacter(id: string): Promise<DebugStatus> {
       const hit = status.characters.find((c) => c.id === id);
       if (hit) toast(`预览模式：继续用「${hit.name}」`);
@@ -700,6 +691,13 @@ export function createPreviewBridge(): PreviewBridge {
     },
     openUpdateFolder(): void {
       toast("预览模式：桌面版会打开更新目录");
+    },
+    openDiagnosticsFolder(): void {
+      toast("预览模式：桌面版会打开诊断日志目录");
+    },
+    async exportDiagnostics() {
+      toast("预览模式：不会导出诊断包", "error");
+      return { ok: false, error: "预览模式不会写入磁盘" };
     },
     openExternal(): void {
       toast("预览模式：不会打开浏览器");
