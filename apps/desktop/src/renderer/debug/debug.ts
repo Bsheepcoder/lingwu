@@ -7,7 +7,7 @@
  *  3. 提供 toast / 导入 / 更新这三个跨视图动作。
  */
 
-import type { ActionView, DebugStatus, PanelView, ThemePref } from "../../shared/ipc";
+import type { ActionView, AppUpdateStatus, DebugStatus, PanelView, ThemePref } from "../../shared/ipc";
 import { getDebugBridge } from "./preview";
 import {
   createEmptyView,
@@ -52,6 +52,12 @@ let shown: PanelView | "empty" | undefined;
 let toastTimer: number | undefined;
 let previousUpdatePhase: DebugStatus["update"]["phase"] | undefined;
 let suppressUpdateToast = false;
+type AppUpdatePending = "check" | "download" | "install";
+let appUpdatePending: AppUpdatePending | undefined;
+let reportedAppUpdateError: string | undefined;
+let lastAppUpdatePhase: AppUpdateStatus["phase"] | undefined;
+let lastAppUpdateError: string | undefined;
+let retryErrorToastPending = false;
 /** 哪一段视频加载失败过；失败时退回静态母图，不让舞台空掉。 */
 let videoFailedFor: string | undefined;
 
@@ -341,6 +347,40 @@ function renderUpdate(status: DebugStatus): void {
   previousUpdatePhase = update.phase;
 }
 
+function reportAppUpdateError(message: string): void {
+  if (reportedAppUpdateError === message) return;
+  reportedAppUpdateError = message;
+  toast(message, "error");
+}
+
+function observeAppUpdateStatus(app: AppUpdateStatus | undefined): void {
+  if (!app) return;
+  if (app.phase !== "error") {
+    reportedAppUpdateError = undefined;
+    retryErrorToastPending = false;
+    lastAppUpdatePhase = app.phase;
+    lastAppUpdateError = undefined;
+    if (appUpdatePending === "install" && app.phase !== "ready" && app.phase !== "installing") {
+      appUpdatePending = undefined;
+    }
+    return;
+  }
+  appUpdatePending = undefined;
+  const changed =
+    lastAppUpdatePhase !== "error" || lastAppUpdateError !== app.error || retryErrorToastPending;
+  if (changed) reportAppUpdateError(`更新失败：${app.error ?? "未知错误"}`);
+  retryErrorToastPending = false;
+  lastAppUpdatePhase = app.phase;
+  lastAppUpdateError = app.error;
+}
+
+function applyAppUpdate(next: AppUpdateStatus | undefined): void {
+  if (!next || !latest) return;
+  latest = { ...latest, appUpdate: next };
+  observeAppUpdateStatus(next);
+  renderTitlebar(latest);
+}
+
 function render(status: DebugStatus): void {
   latest = status;
   applyTheme(status.settings.theme);
@@ -348,6 +388,7 @@ function render(status: DebugStatus): void {
   // 放在 renderStage 之后：收起时要压住刚被 renderStage 重新播放的视频
   applyPreviewCollapsed(status.settings.previewCollapsed === true);
   renderUpdate(status);
+  observeAppUpdateStatus(status.appUpdate);
   renderTitlebar(status);
   // 更新中要让“已用时”每秒跳动，否则秒数停在阶段切换那一刻，看着像卡死
   syncApplyingTicker(status.update.phase === "applying");
@@ -378,7 +419,7 @@ function renderTitlebar(status: DebugStatus): void {
     return;
   }
   titleUpdate.hidden = false;
-  titleUpdateDot.hidden = app.phase !== "available";
+  titleUpdateDot.hidden = app.phase !== "available" || appUpdatePending !== undefined;
 
   let label = "检查更新";
   let hint = "检查应用更新";
@@ -416,6 +457,17 @@ function renderTitlebar(status: DebugStatus): void {
       hint = `更新失败：${app.error ?? "未知错误"}`;
       break;
   }
+  if (appUpdatePending === "check") {
+    label = "检查中";
+    hint = "正在检查更新…";
+  } else if (appUpdatePending === "download" && app.phase === "available") {
+    label = "准备下载";
+    hint = "正在准备下载更新…";
+  } else if (appUpdatePending === "install" && app.phase !== "installing") {
+    label = app.canInstall ? "安装中" : "正在打开";
+    hint = app.canInstall ? "正在启动安装器并重启…" : "正在打开安装包…";
+  }
+  if (appUpdatePending !== undefined) disabled = true;
   titleUpdateLabel.textContent = label;
   titleUpdate.title = hint;
   titleUpdate.dataset.phase = app.phase;
@@ -438,20 +490,7 @@ function applyPreviewCollapsed(collapsed: boolean): void {
 }
 
 function wire(): void {
-  titleUpdate.addEventListener("click", () => {
-    const app = latest?.appUpdate;
-    if (!app || titleUpdate.disabled) return;
-    if (app.phase === "available") {
-      void bridge.downloadAppUpdate().catch(() => toast("下载失败", "error"));
-      return;
-    }
-    if (app.phase === "ready") {
-      void bridge.installAppUpdate().catch(() => toast("安装失败", "error"));
-      return;
-    }
-    if (app.phase === "checking" || app.phase === "downloading" || app.phase === "installing") return;
-    void bridge.checkAppUpdate().catch(() => toast("检查更新失败", "error"));
-  });
+  titleUpdate.addEventListener("click", () => void runTitlebarUpdate());
   must<HTMLButtonElement>("win-minimize").addEventListener("click", () => bridge.minimizePanel());
   must<HTMLButtonElement>("win-close").addEventListener("click", () => bridge.closePanel());
   previewToggle.addEventListener("click", () => {
@@ -477,6 +516,83 @@ function wire(): void {
     }
     stageImage.hidden = false;
   });
+}
+
+async function runTitlebarUpdate(): Promise<void> {
+  const app = latest?.appUpdate;
+  if (!app || titleUpdate.disabled || appUpdatePending !== undefined) return;
+  if (app.phase === "checking" || app.phase === "downloading" || app.phase === "installing") return;
+
+  const action: AppUpdatePending =
+    app.phase === "available" ? "download" : app.phase === "ready" ? "install" : "check";
+  appUpdatePending = action;
+  if (app.phase === "error") retryErrorToastPending = true;
+  reportedAppUpdateError = undefined;
+  if (latest) renderTitlebar(latest);
+
+  let keepPending = false;
+  try {
+    if (action === "install") {
+      const ok = await bridge.installAppUpdate();
+      if (ok) {
+        let fresh: DebugStatus | undefined;
+        try {
+          fresh = await bridge.getStatus();
+        } catch {
+          /* 成功退出期间查询可能中断，按原平台语义收尾 */
+        }
+        if (fresh) {
+          appUpdatePending = undefined;
+          render(fresh);
+          return;
+        }
+        if (!app.canInstall) {
+          appUpdatePending = undefined;
+          if (latest) renderTitlebar(latest);
+          return;
+        }
+        // 安装器启动后应用很快退出；若状态查询来不及完成，先用本地锁阻止重复点击，
+        // 真正的 error 推送仍会由 observeAppUpdateStatus 解除锁。
+        keepPending = true;
+        if (latest?.appUpdate) {
+          latest = {
+            ...latest,
+            appUpdate: { ...latest.appUpdate, phase: "installing", error: undefined },
+          };
+        }
+        if (latest) renderTitlebar(latest);
+        return;
+      }
+      appUpdatePending = undefined;
+      let fresh: DebugStatus | undefined;
+      try {
+        fresh = await bridge.getStatus();
+      } catch {
+        /* 状态查询失败时仍要把操作锁释放掉 */
+      }
+      if (fresh) render(fresh);
+      else if (latest) renderTitlebar(latest);
+      const current = (fresh ?? latest)?.appUpdate;
+      if (!preview && current?.phase !== "error") {
+        reportAppUpdateError(current?.error ? `安装失败：${current.error}` : "安装失败：安装器没有启动，请重试");
+      }
+      return;
+    }
+
+    const next = action === "download" ? await bridge.downloadAppUpdate() : await bridge.checkAppUpdate();
+    if (appUpdatePending === action) appUpdatePending = undefined;
+    if (next) applyAppUpdate(next);
+    else if (latest) renderTitlebar(latest);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    const label = action === "download" ? "下载失败" : action === "install" ? "安装失败" : "检查更新失败";
+    reportAppUpdateError(`${label}：${reason}`);
+  } finally {
+    if (!keepPending && appUpdatePending === action) {
+      appUpdatePending = undefined;
+      if (latest) renderTitlebar(latest);
+    }
+  }
 }
 
 async function boot(): Promise<void> {

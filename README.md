@@ -6,6 +6,7 @@
 - Windows + macOS 同一份代码；面板/桌宠/拖拽/比例恢复已在两端做真窗口验证（Windows 侧 2026-12-11 复测）
 - 角色包认三种清单：`homeport-pack/2`（`id/version`，支持原地更新）、`character-forge/1`（`character.json`）与 `pet-pack-state/1`（`states.json`）；**内测版内置 1 个官方角色（大肥鱼），开箱即用**
 - 角色包可以**手动导入覆盖**，也可以**配置远程更新地址**（提醒 / 自动下载 / 自动安装）；角色库支持**导出 v2 角色包**
+- **应用本体自动更新**：Windows 在标题栏确认下载并静默重启安装；macOS 未签名时下载 DMG 后打开安装包
 - **多端同步（实验性）**：只填 GitHub 仓库地址、分支与 Token；分支不存在会自动创建；测试连接失败会弹出原因；令牌只存本机钥匙串
 - **Agent 接入**：每个 Agent 维护自己的连接插件——DeepSeek Harness（只读观察，可选 [lingwu-plugin-dsh](https://github.com/Bsheepcoder/lingwu-plugin-dsh) 桥接增强）、Codex（只读观察会话日志）、open-vetta（使用自己的 lingwu-plugin-vetta 主动上报）；插件默认不安装，连接对应 Agent 时才按需安装，也可断开后卸载；灵坞统一插件接口，可在装配入口按 Agent 替换实现，点进详情查看对接会话、版本与操作
 - 面板左侧角色预览可在标题栏**收起/展开**，收起后内容区占满整宽
@@ -29,8 +30,9 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 305 项：core 48 + 桌面 257（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/Codex/插件动作）
+npm test             # 326 项：core 48 + 桌面 278（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/Codex/插件动作）
 npm run typecheck
+npm run verify:app-update:ui  # 真 Electron 回归：标题栏更新防双击、失败重试、返回状态合并
 ```
 
 启动就是一只大肥鱼在桌面上待机。**不需要导入任何东西**——内置角色在 [apps/desktop/resources/characters/dafiyu](apps/desktop/resources/characters/dafiyu)，开发态在 `resources/`，打包后走 electron-builder 的 `extraResources` 落在 `process.resourcesPath/characters`（不进 asar，否则 `pet-media://` 的 `stat` 读不到）。
@@ -253,6 +255,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 角色包 v2：id/version、同 id 原子更新、回退、重名/大小写折叠、非媒体跳过、导出 | 过 | 9 项单测（`test/character-store-v2.test.mjs`） |
 | 角色远程更新：semver、清单校验、sha256、按角色通道、checkOne | 过 | 9 项单测（`test/remote-update.test.mjs`） |
 | GitHub 同步：字段级合并 / Device Flow / Contents API / 降级保护 / 写权限 / 分支自动创建 | 过 | 29 项单测（`test/sync-merge.test.mjs` + `test/github.test.mjs` + `test/github-sync.test.mjs`） |
+| 应用本体自动更新：全量下载 / 校验失败 / 故障恢复 / 状态防回退 / 静默重启 / 标题栏交互 | 过 | 30 项单测（含真实 `NsisUpdater` 本地 HTTP 下载与 NSIS 参数）+ 真 Electron UI 冒烟 + 发布清单校验 |
 | 热更新：好包真机热更（窗口不退出、位置比例不丢） | 过 | `smoke:update` 第 1 趟：`phase: applied`，生效版本 0.1.1 |
 | 热更新：坏渲染层自动回滚 | 过 | `smoke:update` 第 2 趟：故意抛错的 `debug.js` → 回滚，版本回到 0.1.0 |
 | 打包态动了主进程只报"换安装包" | 过 | 单测 + 代码路径：`packaged` 时不写任何文件 |
@@ -274,7 +277,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 热更新的 Windows 侧（`fs.watch` 抖动、路径大小写冲突） | Windows 真机 `smoke:update` 已复测：好包热更、坏包回滚均通过 |
 | 主进程 / preload 热替换 | **不做**。Electron 无此能力；打包态遇到这类包只提示换安装包 |
 | 更新签名与验签 | 不做（内测不签名）；给了 `sha256` 就校验，没给只记日志 |
-| 应用本体联网自动更新 | 不做。角色包支持远程更新；主程序仍走本地热更或换安装包 |
+| 应用本体联网自动更新 | Windows 走 GitHub Releases 自动下载并静默重启安装；macOS 未签名只能打开 DMG 手动安装 |
 | 角色远程更新签名 | 只强制 sha256；Ed25519 可选（未内置公钥时只校验哈希） |
 | GitHub 多端同步 | 实验性：私库 Contents + Releases；单文件 100MB / 资产 512MB / 5000 请求/小时；删除不传播 |
 | 角色远程更新/同步的网络 | 只有配置了更新地址或开启 GitHub 同步才会联网；没有配置就不发请求 |
