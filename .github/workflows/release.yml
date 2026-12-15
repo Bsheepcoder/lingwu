@@ -77,6 +77,10 @@ jobs:
       - name: 校验更新清单与安装包一致
         run: npm run verify:release -w @desktop-pet/desktop
 
+      - name: 安装器文件占用保护冒烟（Windows）
+        if: matrix.name == 'windows-x64'
+        run: npm run verify:installer:win
+
       - name: 产物清单
         shell: bash
         run: ls -lh apps/desktop/release/ || true

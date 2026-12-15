@@ -34,3 +34,15 @@ test("更新说明已配置且标题版本与当前版本一致", async () => {
     "发布前必须把 release-notes.md 更新到当前版本",
   );
 });
+
+test("Windows 安装器启用文件占用保护并保留诊断与重试入口", async () => {
+  const pkg = JSON.parse(await readFile(path.join(appRoot, "package.json"), "utf8"));
+  assert.equal(pkg.build.nsis.include, "build/installer.nsh", "NSIS 必须加载文件占用保护脚本");
+  const script = await readFile(path.join(appRoot, "build", "installer.nsh"), "utf8");
+  assert.match(script, /!ifndef BUILD_UNINSTALLER/, "保护逻辑只能进入安装器，不能改变卸载器构建");
+  assert.match(script, /CreateFileW\(w "\$R0", i 0x00010000, i 7/, "必须用非破坏性 DELETE 权限探测共享占用");
+  assert.match(script, /install-blocked-by-locked-file/, "阻塞现场必须写入可定位的诊断事件");
+  assert.match(script, /app-update-installer\.log/, "诊断日志必须落到固定证据文件");
+  assert.match(script, /IDRETRY/, "释放占用后必须允许用户直接重试");
+  assert.doesNotMatch(script, /taskkill/i, "不能自动强杀可能承载用户工作的外部程序");
+});
