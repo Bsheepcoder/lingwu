@@ -42,6 +42,12 @@ export interface AppUpdateOptions {
   notify?: (title: string, body: string) => void;
   /** 安装前收尾（main 里用来 flush 设置）。 */
   onBeforeInstall?: () => Promise<void>;
+  /** 不能自动安装的平台（macOS 未签名）：直接下载对应架构的安装包到本地，返回文件路径。 */
+  directDownloader?: (version: string | undefined, onProgress: (percent: number) => void) => Promise<string>;
+  /** 直接下载完成后打开安装包（macOS 里是打开 DMG）。 */
+  openDownloaded?: (filePath: string) => Promise<void> | void;
+  /** 直接下载完成后的提示（main 里用来 toast / 通知）。 */
+  onDirectDownloaded?: (filePath: string) => void;
 }
 
 export class AppUpdateService {
@@ -75,7 +81,7 @@ export class AppUpdateService {
     });
     this.updater.on("update-available", (info: unknown) => {
       const version = versionOf(info);
-      this.set({ phase: "available", latestVersion: version, error: undefined });
+      this.set({ phase: "available", latestVersion: version, error: undefined, downloadedPath: undefined });
       this.opts.notify?.("发现新版本", version ? `v${version} 可用` : "有新版本可用");
     });
     this.updater.on("update-not-available", () => {
@@ -149,6 +155,21 @@ export class AppUpdateService {
 
   async download(): Promise<AppUpdateStatus> {
     if (!this.opts.canRun || this.state.phase !== "available") return this.status();
+    if (!this.opts.canInstall) {
+      // macOS 未签名：Squirrel 不能自动安装，直接下载匹配架构的安装包。
+      if (!this.opts.directDownloader) return this.status();
+      this.set({ phase: "downloading", progress: 0, error: undefined });
+      try {
+        const file = await this.opts.directDownloader(this.state.latestVersion, (percent) => {
+          this.set({ phase: "downloading", progress: Math.round(Math.min(100, Math.max(0, percent))) });
+        });
+        this.set({ phase: "ready", progress: 100, downloadedPath: file, error: undefined });
+        this.opts.onDirectDownloaded?.(file);
+      } catch (e) {
+        this.set({ phase: "error", error: message(e) });
+      }
+      return this.status();
+    }
     this.set({ phase: "downloading", progress: 0, error: undefined });
     try {
       await this.updater.downloadUpdate();
@@ -159,7 +180,19 @@ export class AppUpdateService {
   }
 
   async install(): Promise<boolean> {
-    if (!this.opts.canRun || !this.opts.canInstall || this.state.phase !== "ready") return false;
+    if (!this.opts.canRun || this.state.phase !== "ready") return false;
+    if (!this.opts.canInstall) {
+      // 未签名 macOS：没有自动安装，只能打开已下载的安装包（DMG）。
+      const file = this.state.downloadedPath;
+      if (!file || !this.opts.openDownloaded) return false;
+      try {
+        await this.opts.openDownloaded(file);
+        return true;
+      } catch (e) {
+        this.set({ error: message(e) });
+        return false;
+      }
+    }
     try {
       await this.opts.onBeforeInstall?.();
     } catch {

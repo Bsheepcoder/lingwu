@@ -1,10 +1,10 @@
 # AGENTS.md
 
-灵坞 · Lingwu — 桌宠表现层（Electron + 纯 TS core 的 monorepo）。深度约定见 `CONTRIBUTING.md`，产品/架构见 `README.md` 与 `docs/spec/`。本文件只记容易踩错、且不读多个文件就看不出来的事。
+灵坞 · Lingwu — 桌宠表现层（Electron + 纯 TS core 的 monorepo）。深度约定见 `CONTRIBUTING.md`，产品/架构见 `README.md` 与 `docs/`。本文件只记容易踩错、且不读多个文件就看不出来的事。
 
 ## 验证（没有 linter/formatter）
 
-- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 185 项）。
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 258 项）。
 - 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
 - 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
 
@@ -33,21 +33,6 @@
 - 开发态渲染层根由 `updates.rendererRoot()` 决定：**只要 `userData/update/applied/` 里 4 个文件齐全，就优先用它，源码目录被无视**。陈旧 applied 会让"最新源码"跑成旧界面，且版本号没变时不会自动更新。
 - 排障：删 `~/Library/Application Support/@desktop-pet/desktop/update/applied/` 与 `state.json` 即回落到源码渲染层（别动 `settings.json`，那是用户主题/比例/坐标）。
 - 隔离验证用 `PET_USER_DATA=/tmp/xxx npm run dev`，不污染真实 userData。
-
-## 应用本体自动更新（electron-updater）
-
-- 模块在 `src/main/app-update.ts`（`AppUpdateService`，不 import electron，靠注入的 `UpdaterLike` 可单测）；真实 `autoUpdater` 只在 `main.ts` 注入。
-- 发布源是 GitHub Releases，仓库固定 `Bsheepcoder/lingwu`（`apps/desktop/package.json` 的 `build.publish.repo`）。改仓库名必须同步这里，否则打包出的 `app-update.yml` 还指旧仓库。
-- 交互刻意是「自动检查 + 用户确认下载/重启」，`autoDownload=false`、`autoInstallOnAppQuit=false`；不要改成静默强装。
-- 平台差异：Windows 走 NSIS 完整更新；**macOS 未签名时不自动安装**（`canInstall=false`，界面只给“打开发布页”）。拿到开发者证书后改 `main.ts` 的 `canInstall` 判定即可。
-- 自动更新换上更新的二进制后，`update.ts` 的 `init()` 会因 `APP_VERSION > persisted.version` 丢弃旧热更 `applied/previous/state`——否则 `rendererRoot()` 仍优先加载旧热更渲染层。别删这条规则。
-- dev 态（未打包）`canRun=false`，不会真正检查；发布前两处版本号仍须一致（见下一节）。
-
-## 公开仓库边界（只提交纯项目内容）
-
-- 只放开源相关：`apps/`、`packages/`、`docs/spec/`、根开发文档与许可。**不要提交**设计器工作区（`*.vetd/`）、`docs/design/` 等内部设计/产品文档、本地绝对路径或内部项目名（已写入 `.gitignore`）。
-- 对外署名统一用 `Lingwu Contributors`；不要提交个人邮箱/昵称/水印。内置角色 `dafiyu` 的许可署名也按这个口径。
-- 技术标识（`@desktop-pet/*`、`com.homeport.desktop`、`homeport-pack/2`）暂不重命名，避免牵动包名与格式兼容。
 
 ## 版本号有两个来源，改版必须同步
 

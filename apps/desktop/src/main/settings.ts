@@ -65,21 +65,63 @@ export function normalizeSyncConfig(v: unknown): GitHubSyncConfig | undefined {
   };
 }
 
-function normalizeAgents(v: unknown): AgentSettings {
-  if (!v || typeof v !== "object") return { enabled: true, adapters: {} };
+/** 迁移多选开关时的固定优先级。 */
+const AGENT_LINK_PRIORITY = ["deepseek-harness", "open-vetta"] as const;
+
+function mirrorAgentAdapters(
+  linked: string | null,
+  known: Record<string, { enabled: boolean }> = {},
+): Record<string, { enabled: boolean }> {
+  const ids = new Set(Object.keys(known));
+  if (linked) ids.add(linked);
+  const out: Record<string, { enabled: boolean }> = {};
+  for (const id of [...ids].sort()) out[id] = { enabled: linked === id };
+  return out;
+}
+
+/**
+ * Agent 配置归一化：只保留一个链接槽 linkedAdapterId。
+ * 旧版多选 adapters 仅在缺少 linkedAdapterId 时做一次确定性迁移（优先级 + 字典序），
+ * 写入时同步维护兼容镜像，旧版本降级不会因此全开。
+ */
+export function normalizeAgents(v: unknown): AgentSettings {
+  const base = { enabled: true, linkedAdapterId: "deepseek-harness" as string | null, adapters: {} as Record<string, { enabled: boolean }> };
+  if (!v || typeof v !== "object") return { ...base, adapters: mirrorAgentAdapters(base.linkedAdapterId) };
   const o = v as Record<string, unknown>;
-  const adapters: Record<string, { enabled: boolean }> = {};
+  const enabled = o.enabled !== false;
+  const oldAdapters: Record<string, { enabled: boolean }> = {};
   if (o.adapters && typeof o.adapters === "object") {
     for (const [id, val] of Object.entries(o.adapters as Record<string, unknown>)) {
       if (!id.trim()) continue;
-      const enabled =
+      const isEnabled =
         val && typeof val === "object" && typeof (val as { enabled?: unknown }).enabled === "boolean"
           ? (val as { enabled: boolean }).enabled
           : true;
-      adapters[id.trim()] = { enabled };
+      oldAdapters[id.trim()] = { enabled: isEnabled };
     }
   }
-  return { enabled: o.enabled !== false, adapters };
+  let linked: string | null;
+  if (Object.prototype.hasOwnProperty.call(o, "linkedAdapterId")) {
+    linked = typeof o.linkedAdapterId === "string" && o.linkedAdapterId.trim() ? o.linkedAdapterId.trim() : null;
+  } else {
+    const ids = Object.keys(oldAdapters);
+    const enabledIds = Object.entries(oldAdapters)
+      .filter(([, val]) => val.enabled)
+      .map(([id]) => id);
+    if (ids.length === 0) {
+      // 旧默认：adapters 为空 = 所有内置适配器都启用 → 按默认只保留 DSH
+      linked = "deepseek-harness";
+    } else if (enabledIds.length === 0) {
+      linked = null;
+    } else {
+      const ordered = [
+        ...AGENT_LINK_PRIORITY.filter((id) => enabledIds.includes(id)),
+        ...enabledIds.filter((id) => !(AGENT_LINK_PRIORITY as readonly string[]).includes(id)).sort(),
+      ];
+      linked = ordered[0] ?? null;
+    }
+  }
+  return { enabled, linkedAdapterId: linked, adapters: mirrorAgentAdapters(linked, oldAdapters) };
 }
 
 function normalizeCharacterUpdateSources(v: unknown): Record<string, string> | undefined {
@@ -113,7 +155,8 @@ const DEFAULTS: PanelSettings = {
   previewCollapsed: false,
   updateCheck: true,
   updateBehavior: "download",
-  agents: { enabled: true, adapters: {} },
+  autoPlay: true,
+  agents: { enabled: true, linkedAdapterId: "deepseek-harness", adapters: { "deepseek-harness": { enabled: true } } },
   appAutoUpdate: true,
 };
 
@@ -141,6 +184,7 @@ export class SettingsStore {
           ? raw.updateBehavior
           : DEFAULTS.updateBehavior,
         characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
+        autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
         sync: normalizeSyncConfig(raw.sync),
         agents: normalizeAgents(raw.agents),
         appAutoUpdate:
@@ -189,6 +233,12 @@ export class SettingsStore {
     return this.all();
   }
 
+  setAutoPlay(on: boolean): PanelSettings {
+    this.data.autoPlay = on;
+    this.schedule();
+    return this.all();
+  }
+
   setTray(on: boolean): PanelSettings {
     this.data.tray = on;
     this.schedule();
@@ -222,6 +272,13 @@ export class SettingsStore {
     return this.all();
   }
 
+  /** 启动后自动检查应用本体更新。 */
+  setAppAutoUpdate(on: boolean): PanelSettings {
+    this.data.appAutoUpdate = on;
+    this.schedule();
+    return this.all();
+  }
+
   /** 某个角色自己的更新通道；传空字符串表示清除覆盖，恢复跟随包内地址。 */
   setCharacterUpdateSource(key: string, url: string): PanelSettings {
     const cleanKey = key.trim();
@@ -243,25 +300,34 @@ export class SettingsStore {
 
   /** Agent 接入总闸。 */
   setAgentsEnabled(on: boolean): PanelSettings {
-    this.data.agents = { enabled: on, adapters: this.data.agents?.adapters ?? {} };
+    const current = this.data.agents ?? { enabled: true, linkedAdapterId: null, adapters: {} };
+    this.data.agents = {
+      enabled: on,
+      linkedAdapterId: current.linkedAdapterId ?? null,
+      adapters: mirrorAgentAdapters(current.linkedAdapterId ?? null, current.adapters),
+    };
     this.schedule();
     return this.all();
   }
 
-  /** 单个适配器开关。 */
+  /** 单 Agent 链接：传 null 表示断开；同一时间只保留一个。 */
+  setAgentLink(adapterId: string | null): PanelSettings {
+    const current = this.data.agents ?? { enabled: true, linkedAdapterId: null, adapters: {} };
+    const linked = typeof adapterId === "string" && adapterId.trim() ? adapterId.trim() : null;
+    this.data.agents = {
+      enabled: current.enabled,
+      linkedAdapterId: linked,
+      adapters: mirrorAgentAdapters(linked, current.adapters),
+    };
+    this.schedule();
+    return this.all();
+  }
+
+  /** 兼容旧调用：on=true 等价于链接该适配器；on=false 仅在当前链接是该 id 时断开。 */
   setAgentAdapterEnabled(id: string, on: boolean): PanelSettings {
-    const current = this.data.agents ?? { enabled: true };
-    const adapters = { ...(current.adapters ?? {}) };
-    adapters[id] = { enabled: on };
-    this.data.agents = { enabled: current.enabled, adapters };
-    this.schedule();
-    return this.all();
-  }
-
-  /** 启动后自动检查应用本体更新。 */
-  setAppAutoUpdate(on: boolean): PanelSettings {
-    this.data.appAutoUpdate = on;
-    this.schedule();
+    const current = this.data.agents;
+    if (on) return this.setAgentLink(id);
+    if (current?.linkedAdapterId === id) return this.setAgentLink(null);
     return this.all();
   }
 

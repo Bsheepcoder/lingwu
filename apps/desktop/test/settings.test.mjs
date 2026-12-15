@@ -138,7 +138,7 @@ test("同步配置：旧文件补齐分项，旧的设备名不再保留", async
       JSON.stringify({
         sync: {
           owner: "Bsheepcoder",
-          repo: "example-repo",
+          repo: "desktop-pet-hub",
           branch: "main",
           deviceName: "旧设备",
         },
@@ -152,7 +152,7 @@ test("同步配置：旧文件补齐分项，旧的设备名不再保留", async
       syncSettings: true,
       syncCharacters: true,
       owner: "Bsheepcoder",
-      repo: "example-repo",
+      repo: "desktop-pet-hub",
       branch: "main",
     });
   });

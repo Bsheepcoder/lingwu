@@ -23,7 +23,10 @@ export type PetCommand =
       actionFile: string | undefined;
       /** 动作唯一 id；同名不同组/同组同名时用它区分。 */
       actionId?: string;
+      /** 由 AutoDirector 自动流转产生的动作覆盖。 */
+      auto?: boolean;
     }
+  | { type: "set-bubble"; bubble: PetBubble | undefined }
   | { type: "set-playback"; playing: boolean }
   /** 悬停菜单的开关；窗口隐藏时主进程会强制收起。 */
   | { type: "set-ring"; open: boolean }
@@ -64,6 +67,10 @@ export interface ActionView {
   /** 可直接喂给 `<video src>` 的地址（自定义协议）。 */
   url: string;
   loop: boolean;
+  /** 动作级状态标签；缺省 = 对所属场景的全部有效状态可用。空数组 = 声明过但全非法，仅手动试播。 */
+  states?: UnifiedState[];
+  /** 无 Agent 自动流转时的停留区间（毫秒）。 */
+  autoDuration?: [number, number];
 }
 
 /**
@@ -85,10 +92,12 @@ export interface SceneView {
   /** 是否四个基础场景之一。 */
   required: boolean;
   /**
-   * 空场景的回落链展示文案（如 "work → think → idle"），由数据层用 core 映射推导。
+   * 空场景的回落链展示文案（如 "work → idle"），由数据层用 core 映射推导。
    * 非空场景为 undefined——UI 不手写回落链。
    */
   fallback?: string;
+  /** 扩展场景显式绑定的统一状态；基础场景不下发此字段（由默认表推导）。 */
+  binds?: UnifiedState[];
 }
 
 export interface CharacterView {
@@ -241,6 +250,8 @@ export interface PanelSettings {
   deviceId?: string;
   /** Agent 接入配置。 */
   agents?: AgentSettings;
+  /** 无 Agent 时自动轮换基础场景动作。默认开。 */
+  autoPlay?: boolean;
   /** 启动后自动检查应用本体更新（electron-updater）。 */
   appAutoUpdate?: boolean;
 }
@@ -265,17 +276,21 @@ export interface AppUpdateStatus {
   /** 0–100；下载/就绪时有效。 */
   progress?: number;
   error?: string;
-  /** 当前平台是否允许自动安装（macOS 未签名时为 false，只能打开发布页）。 */
+  /** 当前平台是否允许自动安装（macOS 未签名时为 false，改为直接下载安装包）。 */
   canInstall: boolean;
   /** 发布页地址。 */
   releaseUrl: string;
+  /** 直接下载完成后的本地安装包路径（macOS 用）。 */
+  downloadedPath?: string;
 }
 
-/** Agent 接入的总配置。默认开启，探测不到适配器时静默降级。 */
+/** Agent 接入的总配置。同一时间只链接一个适配器（linkedAdapterId）。 */
 export interface AgentSettings {
   /** 总开关；关闭时不启动任何适配器。 */
   enabled: boolean;
-  /** 单个适配器开关；缺省视为开启。 */
+  /** 当前唯一链接的适配器 id；null/undefined 表示未链接。 */
+  linkedAdapterId?: string | null;
+  /** 旧版多选开关：仅用于迁移读取与降级兼容镜像，不再作为真值。 */
   adapters?: Record<string, { enabled: boolean }>;
 }
 
@@ -289,6 +304,8 @@ export interface AgentAdapterSummary {
   available: boolean;
   running: boolean;
   lastError?: string;
+  /** 给人看的一行状态（如 "插件 v0.1.0 · 已连接 · 18731"）。 */
+  detail?: string;
 }
 
 /** 一个会话的实时摘要（诊断面板）。 */
@@ -308,10 +325,89 @@ export interface AgentSessionSummary {
 /** Agent 接入总览。 */
 export interface AgentStatus {
   enabled: boolean;
+  /** 当前唯一链接的适配器 id；null 表示未链接。 */
+  linkedAdapterId?: string | null;
   /** 当前上屏焦点会话的 key（没有则 undefined）。 */
   focusKey?: string;
   adapters: AgentAdapterSummary[];
   sessions: AgentSessionSummary[];
+}
+
+/** Agent 焦点会话的展示上下文（给桌宠气泡与诊断用）。 */
+export interface AgentFocusView {
+  adapterId: string;
+  adapterName?: string;
+  session: string;
+  label?: string;
+  cwd?: string;
+  evidence?: string;
+  confidence: AgentConfidence;
+  state: UnifiedState;
+}
+
+/** 桌宠会话气泡。persistent=true 时不自动隐藏，等待状态变化/清空。 */
+export interface PetBubble {
+  id: string;
+  state: UnifiedState;
+  title: string;
+  detail?: string;
+  tone: "default" | "accent" | "warning" | "danger";
+  persistent?: boolean;
+  autoHideMs?: number;
+}
+
+/** open-vetta 桥接插件（lingwu-plugin-vetta）的状态。 */
+export interface OpenVettaPluginStatus {
+  repo: string;
+  connected: boolean;
+  hostVersion?: string;
+  boundPort?: number;
+  /** 仅由 /v1/hello 握手得到的插件版本；未连接不臆测。 */
+  installedVersion?: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  downloading?: boolean;
+  downloadedPath?: string;
+  error?: string;
+  checkedAt?: number;
+  notes?: string[];
+}
+
+/** 角色创作 Skill 信息。 */
+export interface CharacterSkillInfo {
+  name: string;
+  version: string;
+  packFormat: string;
+  content: string;
+  sha256: string;
+}
+
+/** 面板复制 Skill 的回执。 */
+export interface CharacterSkillCopyResult {
+  ok: boolean;
+  chars: number;
+  message: string;
+}
+
+/** 生成标准角色包 / 角色 Git 仓库的输入。 */
+export interface CharacterScaffoldInput {
+  id: string;
+  name?: string;
+  description?: string;
+  author?: string;
+  license?: string;
+  version?: string;
+  kind: "pack" | "repo";
+  repo?: string;
+}
+
+/** 生成结果。 */
+export interface CharacterScaffoldResult {
+  ok: boolean;
+  message: string;
+  dir?: string;
+  packPath?: string;
+  warnings: string[];
 }
 
 /** DeepSeek Harness 桥接插件（lingwu-plugin-dsh）的安装/更新状态。 */
@@ -539,6 +635,18 @@ export interface HostStatus {
   update: UpdateState;
   /** 最近 30 条"收到什么 → 判成什么"。 */
   log: { at: number; from: string; to: UnifiedState; reason: string }[];
+  /** 无 Agent 自动流转状态（诊断用）。 */
+  auto?: AutoStatus;
+  /** 当前桌宠会话气泡（诊断用）。 */
+  bubble?: PetBubble;
+}
+
+/** 无 Agent 自动流转的诊断块。 */
+export interface AutoStatus {
+  active: boolean;
+  sceneKey?: string;
+  actionId?: string;
+  since?: number;
 }
 
 export interface DebugStatus extends HostStatus {
@@ -562,6 +670,8 @@ export interface DebugStatus extends HostStatus {
   agentPlugin?: AgentPluginStatus;
   /** DeepSeek Harness 桥接插件的实时状态（会话过程与审批）。 */
   agentBridge?: AgentBridgeStatus;
+  /** open-vetta 桥接插件状态。 */
+  openVettaPlugin?: OpenVettaPluginStatus;
   /** 应用本体自动更新状态。 */
   appUpdate?: AppUpdateStatus;
 }
@@ -641,10 +751,30 @@ export interface DebugBridge {
   rollbackUpdate(): Promise<ApplyResult>;
   /** 主进程发来的一句回执（双击坏包、切换失败之类，界面上必须有解释）。 */
   onToast(cb: (t: { text: string; kind: ToastKind }) => void): void;
+  /** 无 Agent 时自动轮换基础场景动作。 */
+  setAutoPlay(on: boolean): Promise<DebugStatus>;
   /** 开关 Agent 接入总闸。 */
   setAgentsEnabled(on: boolean): Promise<DebugStatus>;
-  /** 开关单个 Agent 适配器。 */
+  /** 单 Agent 链接：同一时间只链接一个适配器；传 null 断开。 */
+  setAgentLink(adapterId: string | null): Promise<DebugStatus>;
+  /** 兼容旧调用：等价于 setAgentLink(id) / 断开当前 id。 */
   setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
+  /** 检查 open-vetta 桥接插件更新。 */
+  checkOpenVettaPlugin(): Promise<OpenVettaPluginStatus>;
+  /** 下载 open-vetta 桥接插件安装包并校验 sha256（不自动安装）。 */
+  downloadOpenVettaPlugin(): Promise<OpenVettaPluginStatus>;
+  /** 打开已下载的 open-vetta 插件所在文件夹。 */
+  openOpenVettaPluginFolder(): Promise<boolean>;
+  /** 获取角色创作 Skill 全文与哈希。 */
+  getCharacterSkill(): Promise<CharacterSkillInfo>;
+  /** 复制完整 Skill 规则到剪贴板；可附当前角色参数块。 */
+  copyCharacterSkill(targetId?: string): Promise<CharacterSkillCopyResult>;
+  /** 从模板生成标准角色包或角色 Git 仓库。 */
+  createCharacterScaffold(input: CharacterScaffoldInput): Promise<CharacterScaffoldResult>;
+  /** 从已装角色生成角色 Git 仓库。 */
+  createCharacterRepoFrom(id: string): Promise<CharacterScaffoldResult>;
+  /** 在文件管理器中显示角色目录。 */
+  showCharacterFolder(id: string): void;
   /** 检查 DeepSeek Harness 桥接插件是否有新版本。 */
   checkAgentPlugin(): Promise<AgentPluginActionResult>;
   /** 安装或更新 DeepSeek Harness 桥接插件（需重启 dsh 生效）。 */
@@ -655,9 +785,9 @@ export interface DebugBridge {
   openDsh(): Promise<AgentCommandResult>;
   /** 检查应用本体更新。 */
   checkAppUpdate(): Promise<AppUpdateStatus>;
-  /** 下载已发现的应用更新。 */
+  /** 下载已发现的应用更新（macOS 直接下载安装包到“下载”）。 */
   downloadAppUpdate(): Promise<AppUpdateStatus>;
-  /** 重启并安装已下载的更新；返回是否已触发。 */
+  /** 安装已下载的更新；macOS 未签名时打开已下载的安装包。返回是否已触发。 */
   installAppUpdate(): Promise<boolean>;
   /** 打开最新 Release 下载页。 */
   openAppRelease(): void;

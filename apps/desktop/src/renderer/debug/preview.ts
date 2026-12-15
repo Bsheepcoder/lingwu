@@ -8,6 +8,7 @@
 
 import type {
   ActionView,
+  CharacterScaffoldInput,
   AppUpdateStatus,
   CharacterView,
   CharacterSummary,
@@ -202,6 +203,14 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
       stageStartedAt: undefined,
       stuck: false,
     },
+    bubble: {
+      id: "preview:working",
+      state: "working",
+      title: "正在干活",
+      detail: "niop-atsp-doc · 工具 x1",
+      tone: "accent",
+      autoHideMs: 3500,
+    },
     log: [
       { at: Date.now() - 4200, from: "offline", to: "idle", reason: "preview" },
       { at: Date.now() - 1800, from: "idle", to: "thinking", reason: "preview" },
@@ -222,16 +231,25 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
     },
     agents: {
       enabled: true,
+      linkedAdapterId: "deepseek-harness",
       focusKey: "deepseek-harness:s1",
       adapters: [
         { id: "deepseek-harness", displayName: "DeepSeek Harness", enabled: true, available: true, running: true },
+        {
+          id: "open-vetta",
+          displayName: "open-vetta",
+          enabled: false,
+          available: true,
+          running: false,
+          detail: "等待 lingwu-plugin-vetta 插件连接",
+        },
       ],
       sessions: [
         {
           key: "deepseek-harness:s1",
           adapterId: "deepseek-harness",
-          label: "demo-workspace",
-          cwd: "C:\\demo\\workspace",
+          label: "niop-atsp-doc",
+          cwd: "D:\\Code\\niop\\niop-atsp-doc",
           state: "working",
           confidence: "observed",
           updatedAt: Date.now(),
@@ -239,6 +257,13 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
           active: true,
         },
       ],
+    },
+    openVettaPlugin: {
+      repo: "Bsheepcoder/lingwu-plugin-vetta",
+      connected: false,
+      latestVersion: "0.1.0",
+      updateAvailable: false,
+      checkedAt: Date.now() - 30_000,
     },
     agentPlugin: {
       repo: "Bsheepcoder/lingwu-plugin-dsh",
@@ -408,24 +433,94 @@ export function createPreviewBridge(): PreviewBridge {
       emit();
       return snapshot();
     },
+    async setAutoPlay(on: boolean): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, autoPlay: on } };
+      emit();
+      return snapshot();
+    },
     async setAgentsEnabled(on: boolean): Promise<DebugStatus> {
       const agents = status.agents ?? { enabled: on, adapters: [], sessions: [] };
       status = { ...status, agents: { ...agents, enabled: on } };
       emit();
       return snapshot();
     },
-    async setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus> {
+    async setAgentLink(adapterId: string | null): Promise<DebugStatus> {
       if (status.agents) {
         status = {
           ...status,
           agents: {
             ...status.agents,
-            adapters: status.agents.adapters.map((a) => (a.id === id ? { ...a, enabled: on } : a)),
+            linkedAdapterId: adapterId,
+            adapters: status.agents.adapters.map((a) => ({ ...a, enabled: adapterId === a.id })),
           },
         };
         emit();
       }
       return snapshot();
+    },
+    async setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus> {
+      return bridge.setAgentLink(on ? id : status.agents?.linkedAdapterId === id ? null : status.agents?.linkedAdapterId ?? null);
+    },
+    async checkOpenVettaPlugin() {
+      const base = status.openVettaPlugin ?? {
+        repo: "Bsheepcoder/lingwu-plugin-vetta",
+        connected: false,
+        updateAvailable: false,
+      };
+      const next = { ...base, latestVersion: "0.1.0", error: undefined, checkedAt: Date.now() };
+      status = { ...status, openVettaPlugin: next };
+      emit();
+      return next;
+    },
+    async downloadOpenVettaPlugin() {
+      const base = status.openVettaPlugin ?? {
+        repo: "Bsheepcoder/lingwu-plugin-vetta",
+        connected: false,
+        updateAvailable: false,
+      };
+      const next = {
+        ...base,
+        latestVersion: "0.1.0",
+        downloadedPath: "~/Library/Application Support/Lingwu/plugin-downloads/open-vetta/0.1.0/lingwu-plugin-vetta-0.1.0.vettapkg",
+        error: undefined,
+      };
+      status = { ...status, openVettaPlugin: next };
+      toast("预览模式：不会真的下载插件");
+      emit();
+      return next;
+    },
+    async openOpenVettaPluginFolder(): Promise<boolean> {
+      toast("预览模式：不会打开文件夹");
+      return false;
+    },
+    async getCharacterSkill() {
+      return {
+        name: "lingwu-character",
+        version: "1.0.0",
+        packFormat: "homeport-pack/2",
+        content: "# 灵坞角色包创作规则（预览模式）",
+        sha256: "0".repeat(64),
+      };
+    },
+    async copyCharacterSkill(targetId?: string) {
+      const chars = targetId ? 512 : 480;
+      toast(`预览模式：已复制完整规则（${chars} 字）`);
+      return { ok: true, chars, message: `已复制完整规则（${chars} 字）` };
+    },
+    async createCharacterScaffold(input: CharacterScaffoldInput) {
+      toast(`预览模式：会生成 ${input.kind === "repo" ? "角色 Git 仓库" : "标准角色包"}`);
+      return {
+        ok: false,
+        message: "预览模式：不会写入磁盘",
+        warnings: [],
+      };
+    },
+    async createCharacterRepoFrom() {
+      toast("预览模式：会生成角色 Git 仓库");
+      return { ok: false, message: "预览模式：不会写入磁盘", warnings: [] };
+    },
+    showCharacterFolder(): void {
+      toast("预览模式：不会打开文件夹");
     },
     async checkAgentPlugin() {
       const plugin = status.agentPlugin;

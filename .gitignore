@@ -33,13 +33,9 @@ apps/desktop/.ui-audit/
 # 更新界面验证的隔离数据与截图
 apps/desktop/.verify-update/
 
-# 内部设计/产品文档与设计器工作区：不进公开仓库
-*.vetd/
-.verify/
-docs/design/
-docs/MVP方案.md
-docs/产品命名方案.md
-docs/产品定位分析.md
+# 临时/新建的设计工作区：只保留已入库的 pet-panel.vetd / pet-architecture.vetd，
+# 其余 .vetd 目录（含节点依赖与快照）不进仓库
+homeport-icon.vetd/
 
 # 根部零散素材大图（来路未定，按需再单独提交）
 /物料大图.png

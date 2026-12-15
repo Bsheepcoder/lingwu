@@ -1,0 +1,219 @@
+/**
+ * open-vetta 适配器：灵坞侧监听 ingest、桥接插件推送状态。
+ *
+ * 统一通过 lingwu-plugin-vetta 桥接插件上报：无配对码、无日志观察回落。
+ * 适配器持 IngestServer 生命周期，把外部事件归一化成 `AgentEvent`（lingwu-agent/1）；
+ * 别名（waiting_input→waiting、success→done）在这里兜底，8 态之外的整条丢弃。
+ */
+
+import {
+  AGENT_SCHEMA,
+  isAgentConfidence,
+  isUnifiedState,
+  type AgentConfidence,
+  type AgentEvent,
+  type UnifiedState,
+} from "@desktop-pet/core";
+
+import { INGEST_PORTS, IngestServer, type IngestHello } from "../ingest-server";
+import type {
+  AdapterContext,
+  AdapterProbe,
+  AdapterRuntimeStatus,
+  AdapterSessionStatus,
+  AgentAdapter,
+} from "../types";
+
+const ALIASES: Readonly<Record<string, UnifiedState>> = {
+  waiting_input: "waiting",
+  success: "done",
+};
+
+function normalizeState(value: unknown): UnifiedState | undefined {
+  if (typeof value !== "string") return undefined;
+  const alias = ALIASES[value];
+  if (alias) return alias;
+  return isUnifiedState(value) ? value : undefined;
+}
+
+function str(value: unknown, max: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.trim();
+  return text ? text.slice(0, max) : undefined;
+}
+
+function basenameOf(dir: string): string | undefined {
+  const parts = dir.replace(/[\\/]+$/, "").split(/[\\/]+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : undefined;
+}
+
+export interface OpenVettaAdapterOptions {
+  ports?: readonly number[];
+  appVersion?: string;
+  now?: () => number;
+  onChange?: () => void;
+}
+
+export class OpenVettaAdapter implements AgentAdapter {
+  readonly id = "open-vetta";
+  readonly displayName = "open-vetta";
+
+  private readonly ports: readonly number[];
+  private readonly appVersion: string;
+  private readonly now: () => number;
+  private readonly onChange: () => void;
+  private server: IngestServer | undefined;
+  private ctx: AdapterContext | undefined;
+  private running = false;
+  private lastError: string | undefined;
+  private lastSeenAt = 0;
+  private pluginVersion: string | undefined;
+  private boundPort: number | undefined;
+  private lastHostVersion: string | undefined;
+  private readonly sessions = new Map<string, AdapterSessionStatus>();
+
+  constructor(opts: OpenVettaAdapterOptions = {}) {
+    this.ports = opts.ports ?? INGEST_PORTS;
+    this.appVersion = opts.appVersion ?? "0.0.0";
+    this.now = opts.now ?? (() => Date.now());
+    this.onChange = opts.onChange ?? (() => {});
+  }
+
+  isConnected(): boolean {
+    return this.lastSeenAt > 0 && this.now() - this.lastSeenAt <= 45_000;
+  }
+
+  plugin(): { version?: string; connected: boolean; port?: number } {
+    return {
+      ...(this.pluginVersion ? { version: this.pluginVersion } : {}),
+      connected: this.isConnected(),
+      ...(this.boundPort !== undefined ? { port: this.boundPort } : {}),
+    };
+  }
+
+  /** 宿主通过 hello 响应告诉插件自己的 appVersion；保留最近一次记录用于诊断。 */
+  hostVersionSeen(): string | undefined {
+    return this.lastHostVersion;
+  }
+
+  async probe(): Promise<AdapterProbe> {
+    return { available: true };
+  }
+
+  async start(ctx: AdapterContext): Promise<void> {
+    this.ctx = ctx;
+    const server = new IngestServer({
+      appVersion: this.appVersion,
+      ports: this.ports,
+      now: this.now,
+      onHello: (meta) => this.noteHello(meta),
+      onEvents: (events, meta) => this.handleEvents(events, meta),
+      onActivity: () => this.onChange(),
+    });
+    const port = await server.start();
+    this.server = server;
+    this.boundPort = port;
+    this.lastHostVersion = this.appVersion;
+    this.running = true;
+    this.lastError = undefined;
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    this.lastSeenAt = 0;
+    this.pluginVersion = undefined;
+    this.sessions.clear();
+    this.ctx = undefined;
+    const server = this.server;
+    this.server = undefined;
+    this.boundPort = undefined;
+    if (server) await server.stop().catch(() => {});
+  }
+
+  status(): AdapterRuntimeStatus {
+    const connected = this.isConnected();
+    const detail = connected
+      ? `插件 v${this.pluginVersion ?? "?"} · 已连接${this.boundPort !== undefined ? ` · 端口 ${this.boundPort}` : ""}`
+      : this.lastError
+        ? `等待 lingwu-plugin-vetta 插件连接 · ${this.lastError}`
+        : "等待 lingwu-plugin-vetta 插件连接";
+    return {
+      id: this.id,
+      displayName: this.displayName,
+      available: true,
+      running: this.running,
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+      detail,
+      sessions: [...this.sessions.values()],
+    };
+  }
+
+  private noteHello(meta: IngestHello): void {
+    this.lastSeenAt = this.now();
+    if (meta.plugin?.version) this.pluginVersion = meta.plugin.version;
+  }
+
+  private handleEvents(events: unknown[], meta: IngestHello): number {
+    const ctx = this.ctx;
+    if (!ctx) return 0;
+    if (!this.isConnected() || meta.plugin?.version) this.noteHello(meta);
+    let accepted = 0;
+    for (const raw of events) {
+      if (this.ingestOne(ctx, raw)) accepted += 1;
+    }
+    return accepted;
+  }
+
+  private ingestOne(ctx: AdapterContext, raw: unknown): boolean {
+    if (!raw || typeof raw !== "object") return false;
+    const o = raw as Record<string, unknown>;
+    const session = str(o.session, 200);
+    const state = normalizeState(o.state);
+    if (!session || !state) return false;
+    const confidence: AgentConfidence = isAgentConfidence(o.confidence) ? o.confidence : "observed";
+    const cwd = str(o.cwd, 2048);
+    const label = str(o.label, 120) ?? (cwd ? basenameOf(cwd) : undefined);
+    const ts = typeof o.ts === "number" && Number.isFinite(o.ts) && o.ts > 0 ? o.ts : this.now();
+    const seq = typeof o.seq === "number" && Number.isFinite(o.seq) ? o.seq : undefined;
+    let evidence: AgentEvent["evidence"];
+    if (o.evidence && typeof o.evidence === "object") {
+      const e = o.evidence as Record<string, unknown>;
+      const kind = str(e.kind, 40);
+      if (kind) {
+        evidence = {
+          kind,
+          ...(str(e.raw, 200) ? { raw: str(e.raw, 200) } : {}),
+          ...(str(e.src, 80) ? { src: str(e.src, 80) } : {}),
+        };
+      }
+    }
+    const key = `${this.id}:${session}`;
+    this.sessions.set(session, {
+      key,
+      adapterId: this.id,
+      ...(label ? { label } : {}),
+      ...(cwd ? { cwd } : {}),
+      state,
+      confidence,
+      updatedAt: ts,
+      ...(seq !== undefined ? { seq } : {}),
+      ...(evidence?.raw ? { evidence: evidence.raw } : {}),
+    });
+    ctx.emit({
+      schema: AGENT_SCHEMA,
+      adapterId: this.id,
+      agent: {
+        key,
+        session,
+        ...(cwd ? { cwd } : {}),
+        ...(label ? { label } : {}),
+      },
+      state,
+      confidence,
+      ...(evidence ? { evidence } : {}),
+      ts,
+      ...(seq !== undefined ? { seq } : {}),
+    });
+    return true;
+  }
+}

@@ -301,7 +301,7 @@ test("产品包：states.json 能读，状态词表翻译成 core 认的组名",
     assert.equal(c.view.scenes[0]?.label, "待机", "中文名来自 label_zh");
     const working = c.view.scenes.find((sc) => sc.key === "working");
     assert.equal(working?.actions.length, 0);
-    assert.equal(working?.fallback, "work → think → idle", "空场景带回落链给面板显示");
+    assert.equal(working?.fallback, "work → idle", "空场景带回落链给面板显示");
     const feedback = c.view.scenes.find((sc) => sc.key === "feedback");
     assert.equal(feedback?.actions.length, 2, "同一场景能挂多段动作");
   });

@@ -21,8 +21,8 @@ import {
 export interface Transition {
   from: UnifiedState;
   to: UnifiedState;
-  /** `dwell` = 驻留到期后切换；`preempt` = 高优先级插队；`decay` = 心跳超时；`terminal` = 终态回落。 */
-  reason: "dwell" | "preempt" | "decay" | "terminal" | "initial";
+  /** `dwell` = 驻留到期后切换；`preempt` = 高优先级插队；`decay` = 心跳超时；`terminal` = 终态回落；`agent-reset` = Agent 焦点丢失强制复位。 */
+  reason: "dwell" | "preempt" | "decay" | "terminal" | "initial" | "agent-reset";
   at: number;
 }
 
@@ -100,6 +100,19 @@ export class StateMachine {
     }
     this.pending = next;
     return undefined;
+  }
+
+  /**
+   * 强制复位到指定状态（供 Agent 焦点丢失/停用/总闸关闭使用）。
+   * 绕过驻留与 pending：waiting 不衰减，不强制复位就会让宠物永远举手。
+   */
+  reset(next: UnifiedState, now: number): Transition | undefined {
+    this.lastHeartbeatAt = now;
+    if (this.state === next) {
+      this.pending = undefined;
+      return undefined;
+    }
+    return this.switchTo(next, now, "agent-reset");
   }
 
   /** 由定时器驱动（建议 100ms 一次）。返回本次发生的切换。 */

@@ -29,6 +29,9 @@ const stageEmpty = must("stage-empty");
 const stageName = must("stage-name");
 const stageMeta = must("stage-meta");
 const previewChip = must("preview-chip");
+const stageBubble = must("stage-bubble");
+const stageBubbleTitle = must("stage-bubble-title");
+const stageBubbleDetail = must("stage-bubble-detail");
 const previewToggle = must<HTMLButtonElement>("preview-toggle");
 const previewToggleLabel = must("preview-toggle-label");
 const titleVersion = must("tb-version");
@@ -203,7 +206,36 @@ function actionFor(character: NonNullable<DebugStatus["character"]>): ActionView
   return character.actions.find((a) => a.group === "idle") ?? character.actions[0];
 }
 
+let stageBubbleId: string | undefined;
+let stageBubbleTimer: number | undefined;
+
+function renderStageBubble(bubble: DebugStatus["bubble"]): void {
+  if (!bubble) {
+    stageBubbleId = undefined;
+    if (stageBubbleTimer !== undefined) window.clearTimeout(stageBubbleTimer);
+    stageBubbleTimer = undefined;
+    stageBubble.dataset.show = "0";
+    return;
+  }
+  if (bubble.id === stageBubbleId) return;
+  stageBubbleId = bubble.id;
+  if (stageBubbleTimer !== undefined) window.clearTimeout(stageBubbleTimer);
+  stageBubbleTimer = undefined;
+  stageBubbleTitle.textContent = bubble.title;
+  stageBubbleDetail.textContent = bubble.detail ?? "";
+  stageBubbleDetail.hidden = !bubble.detail;
+  stageBubble.dataset.tone = bubble.tone;
+  stageBubble.dataset.show = "1";
+  if (!bubble.persistent && bubble.autoHideMs && bubble.autoHideMs > 0) {
+    stageBubbleTimer = window.setTimeout(() => {
+      stageBubbleTimer = undefined;
+      stageBubble.dataset.show = "0";
+    }, bubble.autoHideMs);
+  }
+}
+
 function renderStage(status: DebugStatus): void {
+  renderStageBubble(status.bubble);
   const character = status.character;
   if (!character) {
     stageVideo.pause();
@@ -359,7 +391,7 @@ function renderTitlebar(status: DebugStatus): void {
       break;
     case "available":
       label = `更新 v${app.latestVersion ?? ""}`.trim();
-      hint = app.canInstall ? "发现新版本，点击下载" : "发现新版本，点击打开发布页";
+      hint = app.canInstall ? "发现新版本，点击下载" : "发现新版本，点击直接下载安装包";
       break;
     case "downloading":
       label = `下载中 ${app.progress ?? 0}%`;
@@ -367,8 +399,8 @@ function renderTitlebar(status: DebugStatus): void {
       disabled = true;
       break;
     case "ready":
-      label = app.canInstall ? "重启安装" : "打开发布页";
-      hint = app.canInstall ? "更新已下载，点击重启安装" : "更新已下载，点击打开发布页";
+      label = app.canInstall ? "重启安装" : "打开安装包";
+      hint = app.canInstall ? "更新已下载，点击重启安装" : "更新已下载到“下载”，点击打开安装包";
       break;
     case "installing":
       label = "安装中";
@@ -409,10 +441,6 @@ function wire(): void {
   titleUpdate.addEventListener("click", () => {
     const app = latest?.appUpdate;
     if (!app || titleUpdate.disabled) return;
-    if (app.phase === "available" && !app.canInstall) {
-      bridge.openAppRelease();
-      return;
-    }
     if (app.phase === "available") {
       void bridge.downloadAppUpdate().catch(() => toast("下载失败", "error"));
       return;

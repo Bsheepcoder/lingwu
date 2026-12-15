@@ -30,7 +30,7 @@ Under the following terms:
 
 2. USE INSIDE THIS SOFTWARE
 
-1. Bundling these assets as the built-in character of Lingwu, and
+1. Bundling these assets as the built-in character of Desktop Pet Hub, and
    redistributing them with the software, requires no further permission;
 2. If you adapt the assets, keep the attribution in the version you actually
    ship, and indicate that changes were made;

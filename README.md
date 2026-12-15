@@ -16,7 +16,10 @@
 - 角色远程更新：HTTPS + 强制 sha256 + 可选 Ed25519 签名
 - GitHub 多端同步：设置字段级合并；角色包走 Releases；同步分支不存在时自动创建
 - DeepSeek Harness 接入：只读观察本地会话投影，零配置、无需插件
+- open-vetta 接入：桥接插件自动连接；没有插件时用会话日志兜底
 - 位置感知：贴边/角落/多屏/可见比例（纯派生，不改状态机）
+- 会话气泡：桌宠与面板显示当前会话、等待输入与错误提示
+- 角色创作台：从内置模板一键生成新角色目录
 - 应用自动更新（Windows 完整；macOS 未签名仅提示打开发布页）
 
 ## 下载
@@ -48,7 +51,7 @@ macOS 的自动更新在当前未签名状态下只能“检查并打开下载�
 npm ci
 npm run dev        # 构建并启动（可加 -- --panel 直接开面板）
 npm run typecheck  # core / 主进程 / 渲染层 三份 tsconfig
-npm test           # 185 项：core 38 + 桌面 147
+npm test           # 258 项：core 48 + 桌面 210
 ```
 
 本仓库没有 ESLint/Prettier/Biome；合并前契约就是 `npm run typecheck && npm test`；改渲染层另跑 `npm run audit:ui -- --strict`。
@@ -57,7 +60,9 @@ npm test           # 185 项：core 38 + 桌面 147
 
 ## Agent 接入
 
-首个适配器：**DeepSeek Harness**（Electron 应用，数据在 `~/.dsh`）。适配器只读观察 `~/.dsh/storages/session_projcache/sessions/*.json` 的会话投影，推导 8 态：
+内置适配器：**DeepSeek Harness**（Electron 应用，数据在 `~/.dsh`）与 **open-vetta**。
+
+DeepSeek Harness 适配器只读观察 `~/.dsh/storages/session_projcache/sessions/*.json` 的会话投影，推导 8 态：
 
 | 观测 | 状态 |
 |---|---|

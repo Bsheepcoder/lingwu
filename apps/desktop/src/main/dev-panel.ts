@@ -70,8 +70,8 @@ export class DevPanel {
       /**
        * 只有 main 能装配的那几块状态（感知、Agent、应用更新）。
        *
-       * 必须放在 build() 里：pushStatus() 走 build() 推给渲染层，
-       * 漏掉这些字段时渲染层拿到的是“少一块”的状态——应用更新按钮会因
+       * 为什么必须放在 build() 里：pushStatus() 走 build() 推给渲染层，
+       * 漏掉这些字段时渲染层会拿到“少一块”的状态——例如应用更新按钮因为
        * `appUpdate` 为空而直接 return，点了没有任何反应。
        */
       statusExtra?: () => Partial<DebugStatus> | Promise<Partial<DebugStatus>>;

@@ -5,7 +5,7 @@
   "channel": "stable",
   "character": "大肥鱼",
   "description": "一条住在桌面右下角的大肥鱼。",
-  "author": "蒙古绵羊",
+  "author": "Lingwu Contributors",
   "license": "CC-BY-NC-4.0",
   "homepage": "https://github.com/Bsheepcoder/lingwu-character-dafiyu",
   "update": {
@@ -26,7 +26,15 @@
           "sha256": "e2772694b1a5f4dbf35f80259b55f715a1175d9be5833ce52e1ba9122f16a964",
           "preview": "idle/act_7edad9fdfef9.png",
           "preview_sha256": "ccb0c66491ef3c610a683ac43dbc37bbd0a9ce6b2cd18059d924a7f5f6ee3f77",
-          "watermark": "husile"
+          "watermark": "husile",
+          "states": [
+            "offline",
+            "idle"
+          ],
+          "autoDuration": [
+            30000,
+            70000
+          ]
         }
       ]
     },
@@ -42,7 +50,15 @@
           "sha256": "fa0e7ce882559cbdb4d0e06003dcc7c6fb62bddc59e83475b5db0f6c9200836f",
           "preview": "working/act_56dacc726cad.png",
           "preview_sha256": "c8fd6e9645043847bb9d8291126337a20d9a6cd58cdd2d1a7e2779c352354b07",
-          "watermark": "husile"
+          "watermark": "husile",
+          "states": [
+            "thinking",
+            "working"
+          ],
+          "autoDuration": [
+            90000,
+            180000
+          ]
         }
       ]
     },
@@ -58,7 +74,14 @@
           "sha256": "0050acb65be41a4487547715f0411351d0ce6a0a95909f011452792bcbd38605",
           "preview": "resting/act_8b21cf2aa529.png",
           "preview_sha256": "f3abd744c9cd570857ac147e7e73ac0307b2c66227e3439695eba96e056b9cb6",
-          "watermark": "husile"
+          "watermark": "husile",
+          "states": [
+            "paused"
+          ],
+          "autoDuration": [
+            60000,
+            120000
+          ]
         }
       ]
     },
@@ -74,7 +97,16 @@
           "sha256": "4c8927353382356aa45b4a27f41c97a38264ce53bc9ace539d3c0ba120532445",
           "preview": "feedback/act_617447a5d4c9.png",
           "preview_sha256": "9c1eaf1cff353a957925eeed0014ef67473d61d90b915aa51f5981ae59822e8f",
-          "watermark": "husile"
+          "watermark": "husile",
+          "states": [
+            "waiting",
+            "done",
+            "error"
+          ],
+          "autoDuration": [
+            20000,
+            40000
+          ]
         }
       ]
     }

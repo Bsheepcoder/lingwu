@@ -19,21 +19,6 @@ git tag v0.2.0
 git push github main --follow-tags
 ```
 
-首次需要先加远端：
-
-```bash
-git remote add github https://github.com/Bsheepcoder/lingwu.git
-```
-
-## 应用自动更新（electron-updater）
-
-- 发布源固定为 GitHub Releases；`apps/desktop/package.json` 的 `build.publish` 指向 `Bsheepcoder/lingwu`，打包会生成 `resources/app-update.yml`。改仓库名必须同步这里。
-- 客户端行为：启动后延迟 3s 自动检查（可在「设置 → 更新」关闭/手动检查），此后每 6 小时一次；发现新版后**由用户确认**下载与重启安装，不静默强装。
-- Windows 走 NSIS 完整安装；macOS 未签名时不自动安装，界面只给“打开发布页”。
-- 发布前确保 `apps/desktop/package.json` 的 `version` 与 `apps/desktop/src/main/update.ts` 的 `APP_VERSION` 一致；Release 上须带 `latest.yml` / `latest-mac.yml`（CI 已自动上传）。
-- 发布后验收：装旧版 → 发新版 → 旧版启动能发现、下载、重启后版本变新版。
-- 二进制升级后，`update.ts` 会在启动时丢弃旧版本的热更 `applied/previous/state`，避免旧渲染层盖住新包。
-
 推送 tag 会触发 [release.yml](.github/workflows/release.yml)：
 
 ```

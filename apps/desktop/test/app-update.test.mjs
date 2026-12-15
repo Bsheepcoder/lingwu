@@ -131,3 +131,44 @@ test("自动检查关闭时不排期；打开后才检查", async () => {
   assert.ok(updater.checks >= 1, "打开后应检查一次");
   svc.stop();
 });
+
+test("canInstall=false：直接下载安装包，不调用 updater.downloadUpdate，ready 后可打开", async () => {
+  const { svc, updater } = makeService({ canInstall: false, directDownloader: undefined });
+  await svc.check();
+  assert.equal(svc.status().phase, "available");
+
+  let progressSeen = [];
+  let opened = null;
+  let downloaded = null;
+  const svc2 = new AppUpdateService({
+    updater,
+    currentVersion: "0.1.0",
+    releaseUrl: "https://github.com/Bsheepcoder/lingwu/releases/latest",
+    canRun: true,
+    canInstall: false,
+    autoCheckEnabled: () => true,
+    directDownloader: async (version, onProgress) => {
+      assert.equal(version, "0.2.0");
+      onProgress(50);
+      onProgress(100);
+      return "/tmp/Lingwu-0.2.0-mac-arm64.dmg";
+    },
+    openDownloaded: async (file) => {
+      opened = file;
+    },
+    onDirectDownloaded: (file) => {
+      downloaded = file;
+    },
+  });
+  await svc2.check();
+  const status = await svc2.download();
+  assert.equal(status.phase, "ready");
+  assert.equal(status.progress, 100);
+  assert.equal(status.downloadedPath, "/tmp/Lingwu-0.2.0-mac-arm64.dmg");
+  assert.equal(downloaded, "/tmp/Lingwu-0.2.0-mac-arm64.dmg");
+
+  const ok = await svc2.install();
+  assert.equal(ok, true);
+  assert.equal(opened, "/tmp/Lingwu-0.2.0-mac-arm64.dmg");
+  assert.equal(updater.installArgs, null);
+});

@@ -4,13 +4,13 @@ import { test } from "node:test";
 import { parseRepoAddress, repoAddressOf } from "../dist/shared/repo-address.js";
 
 test("仓库地址：常见 GitHub 写法都能解析成 owner/repo", () => {
-  const expected = { owner: "Bsheepcoder", repo: "example-repo" };
-  assert.deepEqual(parseRepoAddress("https://github.com/Bsheepcoder/example-repo"), expected);
-  assert.deepEqual(parseRepoAddress("https://github.com/Bsheepcoder/example-repo.git"), expected);
-  assert.deepEqual(parseRepoAddress("https://github.com/Bsheepcoder/example-repo/"), expected);
-  assert.deepEqual(parseRepoAddress("git@github.com:Bsheepcoder/example-repo.git"), expected);
-  assert.deepEqual(parseRepoAddress("Bsheepcoder/example-repo"), expected);
-  assert.deepEqual(parseRepoAddress("  Bsheepcoder/example-repo  "), expected);
+  const expected = { owner: "Bsheepcoder", repo: "desktop-pet-hub" };
+  assert.deepEqual(parseRepoAddress("https://github.com/Bsheepcoder/desktop-pet-hub"), expected);
+  assert.deepEqual(parseRepoAddress("https://github.com/Bsheepcoder/desktop-pet-hub.git"), expected);
+  assert.deepEqual(parseRepoAddress("https://github.com/Bsheepcoder/desktop-pet-hub/"), expected);
+  assert.deepEqual(parseRepoAddress("git@github.com:Bsheepcoder/desktop-pet-hub.git"), expected);
+  assert.deepEqual(parseRepoAddress("Bsheepcoder/desktop-pet-hub"), expected);
+  assert.deepEqual(parseRepoAddress("  Bsheepcoder/desktop-pet-hub  "), expected);
 });
 
 test("仓库地址：缺段、非 GitHub 或非法字符都拒绝", () => {

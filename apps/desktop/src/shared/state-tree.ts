@@ -15,6 +15,9 @@
 import {
   DEFAULT_GROUP_MAPPING,
   REQUIRED_SCENES,
+  buildSceneBindings,
+  poolFor,
+  type ActionCandidate,
   type UnifiedState,
 } from "@desktop-pet/core";
 import type { ActionView, SceneView } from "./ipc";
@@ -23,10 +26,10 @@ import type { ActionView, SceneView } from "./ipc";
 export const STATE_ORDER: readonly UnifiedState[] = [
   "waiting",
   "error",
-  "paused",
   "working",
   "thinking",
   "done",
+  "paused",
   "idle",
   "offline",
 ];
@@ -70,6 +73,8 @@ export interface StateBranch {
   group: string | undefined;
   /** 命中层级：0 直接命中，>0 回落层数，-1 未覆盖。 */
   hitStep: number;
+  /** 命中来源：扩展场景 / 基础场景。 */
+  hitSource?: "extended" | "base";
   leaves: StateLeaf[];
 }
 
@@ -137,17 +142,39 @@ export function buildStateTree(input: StateTreeInput): StateTree {
   const available = new Set(
     [...counts.entries()].filter(([, n]) => n > 0).map(([group]) => group),
   );
+  const bindings = buildSceneBindings(input.scenes);
+  const candidates: ActionCandidate[] = input.actions.map((action) => {
+    const scene = input.scenes.find((s) => s.actions.some((a) => a.id === action.id));
+    return {
+      id: action.id,
+      sceneKey: scene?.key ?? action.group,
+      group: action.group,
+      ...(action.states !== undefined ? { states: action.states } : {}),
+    };
+  });
 
   const branches = STATE_ORDER.map((state): StateBranch => {
     const chain = DEFAULT_GROUP_MAPPING[state] ?? [];
     const isCurrent = input.current?.state === state;
+    const resolved = poolFor(state, bindings, candidates);
     // 当前状态以状态机的裁决为准：手动试播可能落在映射链之外。
     const runtimeGroup = isCurrent ? input.current?.group : undefined;
-    const derived = chain.find((group) => available.has(group));
+    const derived = resolved.source !== "none" ? resolved.group : chain.find((group) => available.has(group));
     const hitGroup = runtimeGroup && available.has(runtimeGroup) ? runtimeGroup : derived;
-    const hitStep = hitGroup ? chain.indexOf(hitGroup) : -1;
+    const runtimeIsManual = Boolean(runtimeGroup && runtimeGroup === hitGroup && resolved.group !== runtimeGroup);
+    const hitSource = resolved.source === "none" ? undefined : resolved.source;
+    const hitStep =
+      runtimeIsManual || !hitGroup
+        ? runtimeIsManual ? -1 : -1
+        : hitSource === "extended"
+          ? 0
+          : chain.indexOf(hitGroup);
 
     const groups = [...chain];
+    // 扩展场景命中：把它的组（场景 key）放在链首，便于展示与试播。
+    if (resolved.source === "extended" && resolved.group && !groups.includes(resolved.group)) {
+      groups.unshift(resolved.group);
+    }
     if (runtimeGroup && !groups.includes(runtimeGroup)) groups.push(runtimeGroup);
     // 必备场景即使不在链上也要露出来（比如包把 feedback 声明成别的组）。
     const required = REQUIRED_SCENES.find((scene) => scene.state === state);
@@ -156,11 +183,13 @@ export function buildStateTree(input: StateTreeInput): StateTree {
     const leaves = groups.map((group) => {
       const step = chain.indexOf(group);
       const leaf = leafOf(input.scenes, counts, group, step);
+      const usable = resolved.pool.filter((a) => a.group === group).length;
+      if (resolved.source === "extended" && resolved.group === group) leaf.actions = usable;
       leaf.current = Boolean(isCurrent && hitGroup === group);
       leaf.skipped = Boolean(
-        isCurrent && hitGroup !== group && step >= 0 && hitStep > step,
+        isCurrent && hitGroup !== group && step >= 0 && (hitStep > step || resolved.source === "extended"),
       );
-      leaf.manual = Boolean(isCurrent && runtimeGroup === group && step < 0);
+      leaf.manual = Boolean(isCurrent && runtimeGroup === group && runtimeIsManual);
       return leaf;
     });
 
@@ -171,6 +200,7 @@ export function buildStateTree(input: StateTreeInput): StateTree {
       current: Boolean(isCurrent),
       group: hitGroup,
       hitStep,
+      ...(hitSource ? { hitSource } : {}),
       leaves,
     };
   });
@@ -190,7 +220,7 @@ export function buildStateTree(input: StateTreeInput): StateTree {
     characterName: input.characterName,
     active: input.current !== undefined,
     currentState: input.current?.state,
-    // 只算「直接命中」：靠 idle 兜底的状态不算拥有，否则几乎每个包都会显示 8/8。
+    // 只算「直接命中」：靠回落兜底的不算，否则几乎每个包都会显示 8/8。
     covered: branches.filter((branch) => branch.hitStep === 0).length,
     total: STATE_ORDER.length,
     branches,

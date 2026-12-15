@@ -1,16 +1,8 @@
 {
-  "name": "lingwu",
+  "name": "desktop-pet-hub",
   "version": "0.1.0",
   "private": true,
-  "description": "灵坞（Lingwu）：把 AI Agent 的运行状态渲染成桌面角色",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Bsheepcoder/lingwu.git"
-  },
-  "homepage": "https://github.com/Bsheepcoder/lingwu",
-  "bugs": {
-    "url": "https://github.com/Bsheepcoder/lingwu/issues"
-  },
+  "description": "把 Agent 的运行状态渲染成桌面角色的表现层（Windows + macOS 双端）",
   "type": "module",
   "workspaces": [
     "packages/*",

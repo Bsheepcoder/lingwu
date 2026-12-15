@@ -342,8 +342,41 @@ function createCharacterCard(ctx: ViewContext): CharacterCard {
     },
   });
   rollbackBtn.classList.add("character-rollback");
+  const copySkillBtn = button({
+    label: "复制规则",
+    variant: "ghost",
+    onClick: () => {
+      if (!current) return;
+      void ctx.bridge
+        .copyCharacterSkill(current.id)
+        .then((r) => ctx.toast(r.message, r.ok ? "ok" : "error"))
+        .catch(() => ctx.toast("复制规则失败", "error"));
+    },
+  });
+  const repoBtn = button({
+    label: "生成 Git 仓库",
+    variant: "ghost",
+    onClick: () => {
+      if (!current || repoBtn.disabled) return;
+      repoBtn.disabled = true;
+      void ctx.bridge
+        .createCharacterRepoFrom(current.id)
+        .then((r) => {
+          if (r.ok && r.dir) {
+            ctx.toast(`${r.message}：${r.dir}${r.warnings[0] ? ` · ${r.warnings[0]}` : ""}`, "ok");
+            panelStatus.textContent = `已生成：${r.dir}${r.packPath ? ` · ${r.packPath}` : ""}`;
+          } else if (!/已取消/.test(r.message)) {
+            ctx.toast(r.message, "error");
+          }
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "生成仓库失败", "error"))
+        .finally(() => {
+          repoBtn.disabled = false;
+        });
+    },
+  });
   const panelActions = h("div", { class: "field-row character-panel-actions" });
-  panelActions.append(checkBtn, importBtn, applyBtn, rollbackBtn);
+  panelActions.append(checkBtn, importBtn, applyBtn, rollbackBtn, copySkillBtn, repoBtn);
   const panelStatus = h("p", { class: "character-panel-status", text: "" });
   panel.append(panelHead, sourceRow, sourceHint, panelActions, panelStatus);
   el.append(head, panel);
@@ -487,6 +520,10 @@ function sceneCard(
   const head = h("header", { class: "scene-head" });
   head.append(h("h2", { class: "scene-title", text: scene.label }));
   head.append(badge(scene.required ? "必备" : "自定义", scene.required ? "default" : "muted"));
+  if (!scene.required) {
+    const bound = scene.binds?.length ? `绑定 ${scene.binds.join(" / ")}` : "仅手动";
+    head.append(badge(bound, scene.binds?.length ? "default" : "muted"));
+  }
   head.append(h("span", { class: "scene-count", text: `${scene.actions.length} 段` }));
   el.append(head);
 
@@ -522,7 +559,20 @@ function sceneCard(
       live.append(h("span", { text: "正在播" }));
       row.append(live);
     }
-    row.append(h("span", { class: "scene-loop", text: action.loop ? "循环" : "单次" }));
+    const meta: string[] = [];
+    if (action.states !== undefined) {
+      const tags = action.states.join("/");
+      meta.push(
+        action.states.length
+          ? tags.length <= 16
+            ? `状态 ${tags}`
+            : `状态 ${action.states.length} 项`
+          : "状态非法·仅手动",
+      );
+    }
+    if (action.autoDuration) meta.push(`自动 ${Math.round(action.autoDuration[0] / 1000)}–${Math.round(action.autoDuration[1] / 1000)}s`);
+    meta.push(action.loop ? "循环" : "单次");
+    row.append(h("span", { class: "scene-loop", text: meta.join(" · ") }));
     list.append(row);
   }
   el.append(list);
@@ -810,9 +860,118 @@ export function createLibraryView(ctx: ViewContext): ViewInstance {
     }),
   );
 
+  // ── 角色创作台：复制完整 Skill 规则 / 从模板新建标准包或 Git 仓库 ──
+  const copySkillBtn = button({
+    label: "复制完整 Skill 规则",
+    variant: "field",
+    onClick: () => {
+      copySkillBtn.disabled = true;
+      void ctx.bridge
+        .copyCharacterSkill()
+        .then((r) => ctx.toast(r.message, r.ok ? "ok" : "error"))
+        .catch(() => ctx.toast("复制规则失败", "error"))
+        .finally(() => {
+          copySkillBtn.disabled = false;
+        });
+    },
+  });
+  const creatorForm = h("div", { class: "creator-form", hidden: true });
+  const idField = textField({ label: "角色 id", placeholder: "my-character" });
+  const nameField = textField({ label: "角色名", placeholder: "我的角色" });
+  const versionField = textField({ label: "版本", value: "1.0.0", placeholder: "1.0.0" });
+  const authorField = textField({ label: "作者", placeholder: "可选" });
+  const licenseField = textField({ label: "许可", placeholder: "如 CC-BY-4.0" });
+  const repoField = textField({ label: "GitHub 仓库", placeholder: "owner/repo（可选）" });
+  let scaffoldKind: "pack" | "repo" = "pack";
+  const kindSeg = segmented<"pack" | "repo">({
+    value: "pack",
+    ariaLabel: "生成类型",
+    options: [
+      { value: "pack", label: "标准角色包" },
+      { value: "repo", label: "角色 Git 仓库" },
+    ],
+    onChange: (value) => {
+      scaffoldKind = value;
+    },
+  });
+  kindSeg.el.classList.add("segmented-fit");
+  const createBtn = button({
+    label: "生成",
+    variant: "primary",
+    icon: "plus",
+    onClick: () => {
+      if (createBtn.disabled) return;
+      createBtn.disabled = true;
+      void ctx.bridge
+        .createCharacterScaffold({
+          id: idField.el.value.trim(),
+          name: nameField.el.value.trim() || undefined,
+          version: versionField.el.value.trim() || "1.0.0",
+          author: authorField.el.value.trim() || undefined,
+          license: licenseField.el.value.trim() || undefined,
+          repo: repoField.el.value.trim() || undefined,
+          kind: scaffoldKind,
+        })
+        .then((r) => {
+          if (r.ok && r.dir) {
+            creatorResult.textContent = `已生成：${r.dir}${r.packPath ? ` · ${r.packPath}` : ""}${r.warnings[0] ? ` · ${r.warnings[0]}` : ""}`;
+            creatorResult.hidden = false;
+            ctx.toast(r.message, "ok");
+          } else if (!/已取消/.test(r.message)) {
+            ctx.toast(r.message, "error");
+          }
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "生成失败", "error"))
+        .finally(() => {
+          createBtn.disabled = false;
+        });
+    },
+  });
+  const cancelCreateBtn = button({
+    label: "取消",
+    variant: "ghost",
+    onClick: () => {
+      creatorForm.hidden = true;
+    },
+  });
+  const createRow = h("div", { class: "field-row creator-actions" });
+  createRow.append(kindSeg.el, createBtn, cancelCreateBtn);
+  const creatorGrid = h(
+    "div",
+    { class: "creator-grid" },
+    fieldBlock("角色 id", "必填；只能字母数字与 . _ -", idField.el),
+    fieldBlock("角色名", "显示名", nameField.el),
+    fieldBlock("初始版本", "semver；后续按版本维护", versionField.el),
+    fieldBlock("作者", "署名", authorField.el),
+    fieldBlock("许可", "素材发布前必须填写", licenseField.el),
+    fieldBlock("GitHub 仓库", "填写后预置 update.url", repoField.el),
+  );
+  const creatorResult = h("p", { class: "creator-result", hidden: true });
+  creatorForm.append(creatorGrid, createRow, creatorResult);
+  const openCreateBtn = button({
+    label: "新建角色",
+    variant: "primary",
+    icon: "plus",
+    onClick: () => {
+      creatorForm.hidden = !creatorForm.hidden;
+      if (!creatorForm.hidden) idField.el.focus();
+    },
+  });
+  const creatorTools = h("div", { class: "field-row creator-tools" });
+  creatorTools.append(copySkillBtn, openCreateBtn);
+  const creatorCard = card(
+    "settings-group library-creator-card",
+    settingRow({
+      title: "角色创作台",
+      sub: "把完整规则复制给编码 Agent，或从模板生成标准角色包 / Git 仓库",
+      control: creatorTools,
+    }),
+    creatorForm,
+  );
+
   const list = h("div", { id: "l-list", class: "library-list" });
   const body = h("div", { class: "view-scroll library-body" });
-  body.append(prefsCard, list);
+  body.append(creatorCard, prefsCard, list);
   const foot = h("p", {
     class: "view-foot",
     text: "每个角色可以有各自的更新通道；手动导入只更新目标角色，不会顺带切换当前角色。",
@@ -1227,29 +1386,34 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   const el = makeView("plugins");
   const header = pageHeader({
     title: "Agent 接入",
-    note: "接入外部 Agent",
+    note: "同一时间只链接一个 Agent",
     backLabel: "面板",
     onBack: () => ctx.go("panel"),
   });
   const body = h("div", { class: "view-scroll plugin-body" });
   const foot = h("p", {
     class: "view-foot",
-    text: "适配器默认只读观察 projcache；安装桥接插件会写入 desktop profile 并在 dsh 内转发事件；关闭总闸后不再启动任何适配器。",
+    text: "同一时间只链接一个 Agent，切换时旧 Agent 会断开并复位状态。DeepSeek Harness 默认只读观察；open-vetta 通过 lingwu-plugin-vetta 桥接插件自动连接，无需配对。",
   });
   el.append(header.el, body, foot);
 
   let sig = "";
-  let autoChecked = false;
+  let autoCheckedDsh = false;
+  let autoCheckedVetta = false;
   const clip = (text: string, max: number): string =>
     text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
   const render = (status: DebugStatus): void => {
     const agents = status.agents;
     const plugin = status.agentPlugin;
     const bridge = status.agentBridge;
+    const vettaPlugin = status.openVettaPlugin;
+    const linkedId = agents?.linkedAdapterId ?? null;
     const nextSig = JSON.stringify({
       agents: agents ?? null,
       plugin: plugin ?? null,
       bridge: bridge ?? null,
+      vettaPlugin: vettaPlugin ?? null,
     });
     if (nextSig === sig) return;
     sig = nextSig;
@@ -1270,8 +1434,16 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       },
     });
     master.set(agents.enabled);
+    const linkedSummary = !agents.enabled
+      ? "总闸已关闭，不会启动任何适配器"
+      : linkedId
+        ? `当前链接：${agents.adapters.find((a) => a.id === linkedId)?.displayName ?? linkedId}`
+        : "未链接任何 Agent；桌宠会走自动流转";
     body.append(
-      card("", settingRow({ title: "Agent 接入", sub: "关闭后不启动任何适配器", control: master.el })),
+      card(
+        "agent-hero",
+        settingRow({ title: "Agent 接入", sub: linkedSummary, control: master.el }),
+      ),
     );
 
     if (agents.adapters.length === 0) {
@@ -1279,42 +1451,76 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         emptyState({ icon: "puzzle", title: "暂无适配器", note: "没有注册任何 Agent 适配器。" }),
       );
     } else {
-      body.append(sectionLabel("适配器"));
-      const box = card("");
+      body.append(sectionLabel("链接的 Agent · 单选"));
+      const list = h("div", { class: "agent-link-list" });
       for (const a of agents.adapters) {
-        const t = toggle({
-          label: `启用 ${a.displayName}`,
-          onChange: (on) => {
-            void ctx.bridge
-              .setAgentAdapterEnabled(a.id, on)
-              .catch(() => ctx.toast("切换失败", "error"));
-          },
-        });
-        t.set(a.enabled);
-        const state = !a.available
+        const linked = agents.enabled && linkedId === a.id;
+        const stateText = !a.available && !linked
           ? `不可用${a.lastError ? ` · ${a.lastError}` : ""}`
-          : a.running
-            ? "运行中"
-            : "就绪";
-        box.append(settingRow({ title: a.displayName, sub: state, control: t.el }));
+          : a.lastError && !linked
+            ? `不可用 · ${a.lastError}`
+            : a.detail
+              ? a.detail
+              : a.running
+                ? "运行中"
+                : a.available
+                  ? "可用"
+                  : "未探测";
+        const row = h("div", { class: `agent-link-card${linked ? " active" : ""}` });
+        const copy = h("div", { class: "agent-link-copy" });
+        const titleRow = h("div", { class: "agent-link-title-row" });
+        titleRow.append(
+          h("span", { class: "agent-link-name", text: a.displayName }),
+          badge(linked ? "已链接" : a.id === "open-vetta" ? "桥接插件" : "只读观察", linked ? "accent" : "muted"),
+        );
+        copy.append(titleRow, h("p", { class: "agent-link-state", text: stateText }));
+        let action: HTMLElement;
+        if (linked) {
+          const disconnect = button({
+            label: "断开",
+            variant: "field",
+            onClick: () => {
+              disconnect.disabled = true;
+              void ctx.bridge
+                .setAgentLink(null)
+                .then(() => ctx.toast(`已断开 ${a.displayName}`, "ok"))
+                .catch(() => ctx.toast("断开失败", "error"));
+            },
+          });
+          action = disconnect;
+        } else {
+          const linkBtn = button({
+            label: agents.enabled ? "链接这个 Agent" : "先开启总闸",
+            variant: a.id === "open-vetta" ? "primary" : "field",
+            onClick: () => {
+              if (!agents.enabled) return;
+              linkBtn.disabled = true;
+              void ctx.bridge
+                .setAgentLink(a.id)
+                .then(() => ctx.toast(`已切换为由 ${a.displayName} 驱动，旧 Agent 已断开`, "ok"))
+                .catch(() => ctx.toast("切换失败", "error"));
+            },
+          });
+          if (!agents.enabled) linkBtn.disabled = true;
+          action = linkBtn;
+        }
+        row.append(copy, action);
+        list.append(row);
       }
-      body.append(box);
+      body.append(list);
     }
 
-    if (plugin) {
-      // 打开 Agent 接入页时自动检查一次已安装插件的更新；用户点按钮也会再查。
-      if (!autoChecked) {
-        autoChecked = true;
-        if (plugin.installed) {
-          void ctx.bridge
-            .checkAgentPlugin()
-            .then((res) => {
-              if (res.ok && res.status.updateAvailable) ctx.toast(res.message, "ok");
-            })
-            .catch(() => {});
-        }
+    if (linkedId === "deepseek-harness" && plugin) {
+      if (!autoCheckedDsh && plugin.installed) {
+        autoCheckedDsh = true;
+        void ctx.bridge
+          .checkAgentPlugin()
+          .then((res) => {
+            if (res.ok && res.status.updateAvailable) ctx.toast(res.message, "ok");
+          })
+          .catch(() => {});
       }
-      body.append(sectionLabel("桥接插件"));
+      body.append(sectionLabel("DeepSeek Harness 桥接插件（可选增强）"));
       const parts: string[] = [];
       if (!plugin.installed) {
         parts.push(
@@ -1407,6 +1613,94 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       );
     }
 
+    if (linkedId === "open-vetta" && vettaPlugin) {
+      if (!autoCheckedVetta) {
+        autoCheckedVetta = true;
+        void ctx.bridge.checkOpenVettaPlugin().catch(() => {});
+      }
+      body.append(sectionLabel("open-vetta 桥接插件"));
+      const parts: string[] = [];
+      if (vettaPlugin.connected) {
+        parts.push(`已连接${vettaPlugin.boundPort ? ` · 端口 ${vettaPlugin.boundPort}` : ""}`);
+        if (vettaPlugin.installedVersion) parts.push(`插件 v${vettaPlugin.installedVersion}`);
+      } else {
+        parts.push("未连接 lingwu-plugin-vetta");
+      }
+      if (vettaPlugin.latestVersion) parts.push(`最新 v${vettaPlugin.latestVersion}`);
+      if (vettaPlugin.hostVersion) parts.push(`宿主 API ${vettaPlugin.hostVersion}`);
+      if (vettaPlugin.error) parts.push(vettaPlugin.error);
+      const badges = h("span", {});
+      if (vettaPlugin.updateAvailable) badges.append(badge("有更新", "warning"));
+      else if (vettaPlugin.connected) badges.append(badge("已连接", "accent"));
+      else badges.append(badge("未连接", "muted"));
+      if (vettaPlugin.downloadedPath) badges.append(badge("已下载", "default"));
+
+      const actions = h("div", { class: "field-row plugin-actions" });
+      const checkBtn = button({
+        label: "检查更新",
+        variant: "field",
+        icon: "repeat",
+        onClick: () => {
+          checkBtn.disabled = true;
+          void ctx.bridge
+            .checkOpenVettaPlugin()
+            .then((s) => ctx.toast(s.error ? s.error : `最新插件 v${s.latestVersion ?? "未知"}`, s.error ? "error" : "ok"))
+            .catch(() => ctx.toast("检查插件更新失败", "error"))
+            .finally(() => {
+              checkBtn.disabled = false;
+            });
+        },
+      });
+      const downloadBtn = button({
+        label: vettaPlugin.updateAvailable ? `下载 v${vettaPlugin.latestVersion}` : "下载安装包",
+        variant: vettaPlugin.connected ? "field" : "primary",
+        icon: "download",
+        onClick: () => {
+          downloadBtn.disabled = true;
+          void ctx.bridge
+            .downloadOpenVettaPlugin()
+            .then((s) =>
+              ctx.toast(
+                s.error ? s.error : s.downloadedPath ? `已下载并校验通过：${s.downloadedPath}` : "下载完成",
+                s.error ? "error" : "ok",
+              ),
+            )
+            .catch(() => ctx.toast("下载插件失败", "error"))
+            .finally(() => {
+              downloadBtn.disabled = false;
+            });
+        },
+      });
+      actions.append(checkBtn, downloadBtn);
+      if (vettaPlugin.downloadedPath) {
+        actions.append(
+          button({
+            label: "打开所在文件夹",
+            variant: "field",
+            onClick: () => void ctx.bridge.openOpenVettaPluginFolder().catch(() => {}),
+          }),
+        );
+      }
+      const hint = h("p", {
+        class: "setting-sub plugin-hint",
+        text: vettaPlugin.downloadedPath
+          ? "在 Vetta Desktop → 设置 → 插件 → 选择本地 .vettapkg 安装并授权；插件会自动找到灵坞，无需配对。"
+          : "安装后在 open-vetta 插件页启用即可自动连接；不需要配对码或 token。",
+      });
+      body.append(
+        card(
+          "plugin-card",
+          settingRow({
+            title: "open-vetta 桥接插件",
+            sub: parts.join(" · "),
+            control: badges,
+          }),
+          actions,
+          hint,
+        ),
+      );
+    }
+
     if (bridge?.connected && bridge.approvals.length > 0) {
       body.append(sectionLabel("待审批"));
       const approvalBox = card("");
@@ -1482,8 +1776,7 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
             actions.append(cancelBtn);
           }
         }
-        // 只显示目录名：完整路径属于本机信息，没必要出现在面板上。
-        const project = s.cwd ? s.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
+        const project = s.cwd ? s.cwd.replace(/[\/]+$/, "").split(/[\/]/).pop() : "";
         const sub = [project, s.evidence].filter(Boolean).join(" · ") || s.adapterId;
         box.append(settingRow({ title: s.label || s.key, sub, control: actions }));
       }
@@ -1491,10 +1784,14 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     }
 
     const running = agents.adapters.filter((a) => a.running).length;
-    const pluginNote = plugin?.updateAvailable ? ` · 插件有更新 v${plugin.latestVersion}` : "";
+    const pluginNote = plugin?.updateAvailable || vettaPlugin?.updateAvailable
+      ? ` · 插件有更新`
+      : "";
     header.setNote(
       agents.enabled
-        ? `适配器 ${running}/${agents.adapters.length} · 活跃会话 ${agents.sessions.filter((s) => s.active).length}${pluginNote}`
+        ? linkedId
+          ? `已链接 1 · 活跃会话 ${agents.sessions.filter((s) => s.active).length}${pluginNote}`
+          : `未链接 Agent · 自动流转${pluginNote}`
         : `已关闭${pluginNote}`,
     );
   };
@@ -1515,8 +1812,9 @@ const UPDATE_LABEL: Record<DebugStatus["update"]["phase"], string> = {
 };
 
 /**
- * 阶段名。"更新中"这三个字在卡住时什么都不说明，所以 applying 时换成具体一步，
- * 让用户报告的问题能直接定位到某一层。
+ * 阶段名。"更新中"这三个字在卡住时什么都不说明，所以 applying 时换成具体一步。
+ * 对照 open-vetta：它把“90% 之后是本地准备而非网络”写进产物语义，
+ * 目的是让用户报告的问题能直接定位到某一层。
  */
 const STAGE_LABEL: Record<NonNullable<DebugStatus["update"]["stage"]>, string> = {
   extract: "解压文件",
@@ -1605,6 +1903,19 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const showPetRow = settingRow({ title: "在桌面显示", control: showPet.el });
   showPetRow.querySelector(".setting-copy")!.append(showPetSub);
 
+  const autoPlay = toggle({
+    id: "s-auto-play",
+    label: "自动换动作",
+    onChange: (on) => void ctx.bridge.setAutoPlay(on),
+  });
+  const autoPlaySub = h("p", {
+    id: "s-auto-play-sub",
+    class: "setting-sub",
+    text: "没有 Agent 忙碌时，按时段轮换基础场景动作",
+  });
+  const autoPlayRow = settingRow({ title: "自动换动作", control: autoPlay.el });
+  autoPlayRow.querySelector(".setting-copy")!.append(autoPlaySub);
+
   const appearance = card(
     "settings-group",
     themeRow,
@@ -1612,6 +1923,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     settingRow({ title: "比例", sub: "默认是它原来的大小", control: scaleControl }),
     divider(),
     showPetRow,
+    divider(),
+    autoPlayRow,
     divider(),
     autostartRow,
     divider(),
@@ -1904,6 +2217,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   rollbackRow.hidden = true;
   updateCard.append(divider(), rollbackRow);
 
+  const version = h("span", { id: "version", class: "version", text: "内测版" });
   const quit = button({ id: "s-quit", label: "退出", variant: "link", onClick: () => ctx.bridge.quit() });
   const footer = h(
     "footer",
@@ -1911,6 +2225,11 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     h("span", { class: "setting-sub", text: "灵坞 · 桌面宠物" }),
     quit,
   );
+  const aboutCard = card(
+    "settings-group",
+    settingRow({ title: "版本", sub: "更新后会显示实际生效的版本", control: version }),
+  );
+
   const settingsBody = h("div", { class: "view-scroll settings-body" });
   const tabSpecs = [
     { key: "appearance", label: "外观", icon: "monitor" },
@@ -1949,7 +2268,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   panels.appearance.append(appearance);
   panels.sync.append(syncCard);
   panels.update.append(appAutoCard, updateCard);
-  panels.about.append(footer);
+  panels.about.append(aboutCard, footer);
 
   const tabButtons = new Map<SettingsTab, HTMLButtonElement>();
   const tabDots = new Map<SettingsTab, HTMLSpanElement>();
@@ -2021,6 +2340,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       theme.set(status.settings.theme);
       scale.set(status.settings.scale);
       showPet.set(status.settings.showPet);
+    autoPlay.set(status.settings.autoPlay !== false);
       tray.set(status.settings.tray);
       autostart.set(status.settings.autostart);
       autostartSub.textContent = status.autostartEffective ? "开机后自己出现" : "安装版可用";
@@ -2121,6 +2441,9 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
       const app = status.appUpdate;
       if (app) appAutoToggle.set(app.enabled);
+
+      const effective = status.effectiveVersion ?? status.appVersion;
+      version.textContent = effective ? `v${effective} · 内测` : "内测版";
     },
   };
 }

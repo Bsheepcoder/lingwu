@@ -34,7 +34,7 @@ import { readZipSafely } from "./zip-safe";
 import type { ApplyResult, UpdateChanges, UpdateState } from "../shared/ipc";
 
 /** 编译进主进程的版本。热更新后实际生效的版本可能比它新。 */
-export const APP_VERSION = "0.2.6";
+export const APP_VERSION = "0.3.1";
 
 /** 包内必须齐全的文件。缺一个就整包拒绝——不做"部分应用"。 */
 const REQUIRED = [
@@ -196,13 +196,6 @@ export class UpdateService {
     await this.pruneBroken();
 
     this.persisted = await this.readState();
-
-    // 应用二进制升级了（装了更新的安装包）：旧版本的热更 applied/previous 必须丢弃，
-    // 否则 rendererRoot() 会继续优先加载旧渲染层、把新包里的界面盖住。
-    if (this.persisted && compareVersion(APP_VERSION, this.persisted.version) > 0) {
-      await this.discardApplied("应用已升级，丢弃旧版本的热更渲染层");
-      return;
-    }
 
     if (this.persisted?.pendingVerify) {
       const attempts = (this.persisted.verifyAttempts ?? 0) + 1;
@@ -713,8 +706,6 @@ export class UpdateService {
     } catch {
       /* 挪不动就算了，下面照样按"没有更新"处理 */
     }
-    // previous 也是旧版本的产物，一并清掉（升级后不该还能回退到旧热更层）。
-    await rm(this.previousRoot, { recursive: true, force: true }).catch(() => undefined);
     this.persisted = undefined;
     await this.writeState(undefined);
     await this.dropLegacyVersionFile();

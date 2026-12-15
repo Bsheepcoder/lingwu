@@ -129,7 +129,7 @@ test("setAgents 只更新 agents，不动 pet/displays", () => {
     {
       id: "codex",
       confidence: "observed",
-      project: "demo-project",
+      project: "desktop-pet-hub",
       at: 1_000,
     },
   ]);

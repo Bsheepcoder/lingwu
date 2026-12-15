@@ -8,15 +8,19 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
+  dialog,
   ipcMain,
   Menu,
   net,
   Notification,
+  powerMonitor,
   screen,
   shell,
   type MenuItemConstructorOptions,
 } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 import { UNIFIED_STATES, type UnifiedState } from "@desktop-pet/core";
@@ -49,10 +53,16 @@ import { StateHost } from "./state-host";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { createAgentHost } from "./agents";
+import { OpenVettaAdapter } from "./agents/adapters/open-vetta";
 import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
+import { PluginVettaService } from "./agents/plugin-vetta";
+import { loadSkillResource, skillWithCharacterContext } from "./character-skill";
+import { buildAgentBubble } from "../shared/bubble";
+import { createCharacterScaffold, createRepoFromCharacter, validateScaffoldInput } from "./character-scaffold";
 import { autoUpdater } from "electron-updater";
 import { AppUpdateService, type UpdaterLike } from "./app-update";
+import { downloadDirectUpdate } from "./app-update-direct";
 import {
   assertHttps,
   CharacterUpdateService,
@@ -109,6 +119,10 @@ const builtinRoot = app.isPackaged
   : path.join(appRoot, "resources", "characters");
 allowMediaRoot(builtinRoot);
 
+const bundledResourcesRoot = app.isPackaged ? process.resourcesPath : path.join(appRoot, "resources");
+const characterSkillFile = path.join(bundledResourcesRoot, "skills", "lingwu-character", "SKILL.md");
+const characterTemplateDir = path.join(bundledResourcesRoot, "character-template");
+
 // 必须在 ready 之前
 registerMediaScheme();
 
@@ -141,14 +155,38 @@ function boot(): void {
     devDistRoot: distRoot,
   });
 
+  let lastAgentNoticeKey: string | undefined;
+  const notifyAgentBubble = (bubble: ReturnType<typeof buildAgentBubble>): void => {
+    if (!bubble) {
+      lastAgentNoticeKey = undefined;
+      return;
+    }
+    if (bubble.state !== "waiting" && bubble.state !== "error") {
+      lastAgentNoticeKey = undefined;
+      return;
+    }
+    const key = `${bubble.state}:${bubble.detail ?? ""}`;
+    if (key === lastAgentNoticeKey) return;
+    lastAgentNoticeKey = key;
+    if (!Notification.isSupported()) return;
+    new Notification({
+      title: bubble.state === "waiting" ? "灵坞 · 需要你确认" : "灵坞 · Agent 出错了",
+      body: bubble.detail ?? bubble.title,
+    }).show();
+  };
+
   const host = new StateHost(
-    (state, group, actionFile, actionId) => {
-      pet?.send({ type: "set-state", state, group, actionFile, actionId });
+    (state, group, actionFile, actionId, auto) => {
+      pet?.send({ type: "set-state", state, group, actionFile, actionId, ...(auto ? { auto: true } : {}) });
       panel?.pushStatus();
     },
     {
       onStatus: () => panel?.pushStatus(),
       onCharacter: (character) => pet?.send({ type: "set-character", character }),
+      onBubble: (bubble) => {
+        pet?.send({ type: "set-bubble", bubble });
+        notifyAgentBubble(bubble);
+      },
     },
     // 面板驱动时关掉心跳衰减：否则演示中途会自动跳回 idle
     {
@@ -159,6 +197,12 @@ function boot(): void {
       update: () => updates.get(),
     },
   );
+
+  host.setAutoEnv({ visible: settings.all().showPet });
+  powerMonitor.on("lock-screen", () => host.setAutoEnv({ locked: true }));
+  powerMonitor.on("suspend", () => host.setAutoEnv({ locked: true }));
+  powerMonitor.on("unlock-screen", () => host.setAutoEnv({ locked: false }));
+  powerMonitor.on("resume", () => host.setAutoEnv({ locked: false }));
 
   // macOS：Finder 双击角色包在这里进（可能早于 app.ready）；
   // Windows：第二次启动会把文件路径放在 second-instance 的 argv 里。
@@ -286,6 +330,23 @@ function boot(): void {
 
   // Agent 接入：把外部 Agent 状态灌进 host（唯一写入口）。只装配，不认识具体 Agent。
   const dshBridge = new DshBridgeClient();
+  const openVetta = new OpenVettaAdapter({
+    appVersion: APP_VERSION,
+    onChange: () => void panel?.pushStatus(),
+  });
+  const openVettaPlugin = new PluginVettaService({
+    fetchImpl: netFetch,
+    downloadDir: path.join(userData, "plugin-downloads", "open-vetta"),
+  });
+  const openVettaPluginStatus = () => {
+    const p = openVetta.plugin();
+    return openVettaPlugin.status({
+      connected: p.connected,
+      ...(p.version ? { installedVersion: p.version } : {}),
+      ...(p.port !== undefined ? { boundPort: p.port } : {}),
+      ...(openVetta.hostVersionSeen() ? { hostVersion: openVetta.hostVersionSeen() } : {}),
+    });
+  };
   const agents = createAgentHost({
     host,
     settings: () => settings.all(),
@@ -293,10 +354,13 @@ function boot(): void {
     // 会话表是唯一真相：投影给感知层，避免两套 Agent 模型分叉。
     onSessions: (facts) => perception?.setAgents(facts),
     dshBridge,
+    openVetta,
   });
   const dshPlugin = new DshPluginService({ fetchImpl: netFetch });
 
-  // 应用本体自动更新：GitHub Releases（Bsheepcoder/lingwu）。Windows 完整安装；mac 未签名只提示。
+  // 应用本体自动更新：GitHub Releases（Bsheepcoder/lingwu）。
+  // Windows 走 electron-updater 自动下载并重启安装；macOS 未签名（Squirrel 不能安装），
+  // 改为从 Release 直接下载当前架构的 dmg 到“下载”，下载完点标题栏即可打开安装包。
   const appUpdate = new AppUpdateService({
     updater: autoUpdater as unknown as UpdaterLike,
     currentVersion: APP_VERSION,
@@ -310,6 +374,24 @@ function boot(): void {
       panel?.toast(`${title}：${body}`);
     },
     onBeforeInstall: () => settings.flush(),
+    directDownloader: (version, onProgress) =>
+      downloadDirectUpdate({
+        repo: "Bsheepcoder/lingwu",
+        version,
+        platform: process.platform,
+        arch: process.arch,
+        dir: app.getPath("downloads"),
+        fetchImpl: net.fetch as unknown as typeof fetch,
+        onProgress,
+      }),
+    openDownloaded: async (file) => {
+      const err = await shell.openPath(file);
+      if (err) throw new Error(err);
+    },
+    onDirectDownloaded: (file) => {
+      const name = path.basename(file);
+      panel?.toast(`已下载 ${name}，点击「打开安装包」继续`, "ok");
+    },
   });
 
   const sync = new GitHubSyncService({
@@ -330,6 +412,7 @@ function boot(): void {
       pet?.send({ type: "set-theme", theme: settings.all().theme });
       pet?.send({ type: "set-scale", maxEdge: settings.edge() });
       pet?.setVisible(settings.all().showPet);
+      host.setAutoEnv({ visible: settings.all().showPet });
       void panel?.pushStatus();
     },
     applyCharacterId: async (id) => {
@@ -426,6 +509,7 @@ function boot(): void {
       agents: agents.status(),
       agentPlugin: await dshPlugin.status(),
       agentBridge: dshBridge.snapshot(),
+      openVettaPlugin: openVettaPluginStatus(),
       appUpdate: appUpdate.status(),
     };
   };
@@ -452,6 +536,7 @@ function boot(): void {
       actionFile: s.actionFile,
       actionId: s.actionId,
     });
+    p.send({ type: "set-bubble", bubble: s.bubble });
   };
 
   /** 载入一份渲染层到两个窗口，并等哨兵报告“页面真的跑起来了”。 */
@@ -610,6 +695,7 @@ function boot(): void {
         agents: agents.status(),
         agentPlugin: await dshPlugin.status(),
         agentBridge: dshBridge.snapshot(),
+        openVettaPlugin: openVettaPluginStatus(),
         appUpdate: appUpdate.status(),
       }),
     });
@@ -822,6 +908,7 @@ function boot(): void {
     if (typeof on === "boolean") {
       settings.setShowPet(on);
       pet?.setVisible(on);
+      host.setAutoEnv({ visible: on });
       tray?.refreshMenu();
     }
     await panel?.pushStatus();
@@ -839,6 +926,12 @@ function boot(): void {
 
   ipcMain.handle("settings:preview-collapsed", async (_e, on: unknown) => {
     if (typeof on === "boolean") settings.setPreviewCollapsed(on);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:auto-play", async (_e, on: unknown) => {
+    if (typeof on === "boolean") settings.setAutoPlay(on);
     await panel?.pushStatus();
     return status();
   });
@@ -953,6 +1046,95 @@ function boot(): void {
     } catch (e) {
       return toImportResult(e);
     }
+  });
+
+  ipcMain.handle("characters:skill", async () => {
+    const res = await loadSkillResource(characterSkillFile);
+    return res.info;
+  });
+
+  ipcMain.handle("characters:copy-skill", async (_e, targetId: unknown) => {
+    try {
+      const res = await loadSkillResource(characterSkillFile);
+      let content = res.content;
+      if (typeof targetId === "string" && targetId.trim()) {
+        const character = await loadById(targetId.trim());
+        content = skillWithCharacterContext(content, character?.view);
+      }
+      clipboard.writeText(content);
+      return { ok: true, chars: content.length, message: `已复制完整规则（${content.length} 字）` };
+    } catch (e) {
+      return { ok: false, chars: 0, message: `复制规则失败：${e instanceof Error ? e.message : String(e)}` };
+    }
+  });
+
+  ipcMain.handle("characters:create-scaffold", async (_e, raw: unknown) => {
+    if (!raw || typeof raw !== "object") {
+      return { ok: false, message: "输入无效", warnings: [] };
+    }
+    const inputRaw = raw as Record<string, unknown>;
+    const input = {
+      id: typeof inputRaw.id === "string" ? inputRaw.id.trim() : "",
+      ...(typeof inputRaw.name === "string" ? { name: inputRaw.name } : {}),
+      ...(typeof inputRaw.description === "string" ? { description: inputRaw.description } : {}),
+      ...(typeof inputRaw.author === "string" ? { author: inputRaw.author } : {}),
+      ...(typeof inputRaw.license === "string" ? { license: inputRaw.license } : {}),
+      ...(typeof inputRaw.version === "string" ? { version: inputRaw.version } : {}),
+      kind: inputRaw.kind === "repo" ? ("repo" as const) : ("pack" as const),
+      ...(typeof inputRaw.repo === "string" && inputRaw.repo.trim() ? { repo: inputRaw.repo.trim() } : {}),
+    };
+    const problem = validateScaffoldInput(input);
+    if (problem) return { ok: false, message: problem, warnings: [] };
+    const picked = await dialog.showOpenDialog({
+      title: "选择输出目录",
+      buttonLabel: "生成到这里",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { ok: false, message: "已取消", warnings: [] };
+    }
+    const skill = await loadSkillResource(characterSkillFile);
+    const result = await createCharacterScaffold({
+      input,
+      outDir: picked.filePaths[0]!,
+      templateDir: characterTemplateDir,
+      skillContent: skill.content,
+    });
+    if (result.ok) panel?.toast(result.message, "ok");
+    return result;
+  });
+
+  ipcMain.handle("characters:create-repo", async (_e, id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) {
+      return { ok: false, message: "角色 id 非法", warnings: [] };
+    }
+    const character = await loadById(id.trim());
+    if (!character) return { ok: false, message: "找不到这个角色", warnings: [] };
+    const picked = await dialog.showOpenDialog({
+      title: "选择角色 Git 仓库输出目录",
+      buttonLabel: "生成到这里",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { ok: false, message: "已取消", warnings: [] };
+    }
+    const skill = await loadSkillResource(characterSkillFile);
+    const result = await createRepoFromCharacter({
+      character,
+      outDir: picked.filePaths[0]!,
+      skillContent: skill.content,
+    });
+    if (result.ok) panel?.toast(result.message, "ok");
+    return result;
+  });
+
+  ipcMain.on("characters:show-folder", async (_e, id: unknown) => {
+    if (typeof id !== "string" || !id.trim()) return;
+    const character = await loadById(id.trim());
+    if (!character) return;
+    const statesFile = path.join(character.dir, "states.json");
+    if (existsSync(statesFile)) shell.showItemInFolder(statesFile);
+    else void shell.openPath(character.dir);
   });
 
   ipcMain.handle("characters:export", async (_e, id: unknown): Promise<ExportResult> => {
@@ -1078,10 +1260,19 @@ function boot(): void {
 
   ipcMain.handle("app:version", () => ({ app: APP_VERSION, effective: updates.get().current }));
 
-  // ── IPC：Agent 接入开关 ─────────────────────────────────
+  // ── IPC：Agent 接入（单 Agent 链接） ─────────────────────
   ipcMain.handle("agents:set-enabled", async (_e, on: unknown) => {
     if (typeof on === "boolean") {
       settings.setAgentsEnabled(on);
+      await agents.applySettings();
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("agents:set-link", async (_e, adapterId: unknown) => {
+    if (adapterId === null || typeof adapterId === "string") {
+      settings.setAgentLink(adapterId === null ? null : adapterId);
       await agents.applySettings();
     }
     await panel?.pushStatus();
@@ -1095,6 +1286,25 @@ function boot(): void {
     }
     await panel?.pushStatus();
     return status();
+  });
+
+  ipcMain.handle("agents:vetta-plugin-check", async () => {
+    await openVettaPlugin.check();
+    await panel?.pushStatus();
+    return openVettaPluginStatus();
+  });
+
+  ipcMain.handle("agents:vetta-plugin-download", async () => {
+    await openVettaPlugin.download();
+    await panel?.pushStatus();
+    return openVettaPluginStatus();
+  });
+
+  ipcMain.handle("agents:vetta-plugin-folder", async () => {
+    const folder = openVettaPlugin.folder();
+    await mkdir(folder, { recursive: true }).catch(() => {});
+    const opened = await shell.openPath(folder);
+    return !opened;
   });
 
   ipcMain.handle("agents:plugin-check", async () => {
@@ -1282,6 +1492,7 @@ function boot(): void {
   function hidePet(openSettings: boolean): void {
     settings.setShowPet(false);
     pet?.setVisible(false);
+    host.setAutoEnv({ visible: false });
     tray?.refreshMenu();
     if (openSettings) panel?.open("settings");
     panel?.toast("桌宠已隐藏，可在「设置 → 在桌面显示」重新打开");
@@ -1308,6 +1519,7 @@ function boot(): void {
           const next = !settings.all().showPet;
           settings.setShowPet(next);
           pet?.setVisible(next);
+          host.setAutoEnv({ visible: next });
           tray?.refreshMenu();
           void panel?.pushStatus();
         },

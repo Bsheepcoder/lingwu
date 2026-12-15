@@ -488,32 +488,3 @@ test("周期补查是分钟级（本地目录，不是网络轮询）", async ()
   });
 });
 
-test("二进制升级后丢弃旧版本的热更 applied/previous/state", async () => {
-  await withTmp(async (dir) => {
-    const s = service(dir);
-    await s.init();
-    await drop(dir, NEXT, required("1"));
-    await s.check();
-    await s.apply();
-
-    // 模拟：安装包升到了比热更版本更新的二进制（persisted 落后于 APP_VERSION）
-    const stateFile = path.join(dir, "update", "state.json");
-    const st = JSON.parse(await readFile(stateFile, "utf8"));
-    st.version = "0.0.1";
-    st.previous = { version: "0.0.0", appliedAt: 0 };
-    st.pendingVerify = false;
-    st.verifyAttempts = 0;
-    await writeFile(stateFile, JSON.stringify(st), "utf8");
-    await mkdir(path.join(dir, "update", "previous", "old"), { recursive: true });
-    await writeFile(path.join(dir, "update", "previous", "old", "f.txt"), "old", "utf8");
-
-    const again = service(dir);
-    await again.init();
-    assert.equal(again.get().current, APP_VERSION);
-    assert.equal(again.needsVerification(), false);
-    assert.equal(existsSync(path.join(dir, "update", "applied")), false);
-    assert.equal(existsSync(path.join(dir, "update", "previous")), false);
-    assert.equal(await again.rendererRoot("/fallback"), "/fallback");
-  });
-});
-

@@ -4,10 +4,11 @@
  * 职责只有四件，且都不涉及具体 Agent：
  *  1. 注册/启停适配器（通过 L1 SPI，不认识它们的内部）；
  *  2. 收适配器上报的 `AgentEvent`，维护会话表；
- *  3. 跨会话/跨 Agent 仲裁出**唯一**上屏焦点（优先级最高，平手取最新）；
+ *  3. 跨会话仲裁出**唯一**上屏焦点（优先级最高，平手取最新）；
  *  4. 把焦点状态喂给现有的 StateHost（唯一写入口），并在有活跃会话时打开心跳衰减。
  *
- * 新增 Agent 只改 registry，不动这里。
+ * 同一时间只链接一个 Agent 适配器（linkedAdapterId 单选互斥）；
+ * 同一个 Agent 的多会话仍全部进入会话表参与仲裁。
  */
 
 import {
@@ -16,15 +17,17 @@ import {
   type UnifiedState,
 } from "@desktop-pet/core";
 
-import type { AgentSettings, AgentStatus } from "../../shared/ipc";
+import type { AgentFocusView, AgentSettings, AgentStatus } from "../../shared/ipc";
 import type { AgentFacts } from "../../shared/perception";
 import { SessionStore, type SessionRecord } from "./session-store";
 import type { AdapterContext, AgentAdapter } from "./types";
 
 /** 编排层只依赖 StateHost 的这两个能力，便于单测用假对象。 */
 export interface AgentSink {
-  apply(state: UnifiedState, source?: string): void;
+  apply(state: UnifiedState, source?: string, focus?: AgentFocusView): void;
   setAgentActive(active: boolean): void;
+  /** 焦点丢失/停用/总闸关闭时强制复位到 idle（waiting 不衰减，不重置会卡住）。 */
+  resetAgent?(): void;
 }
 
 export interface AgentHostOptions {
@@ -55,6 +58,9 @@ export class AgentHost {
   private readonly sweepMs: number;
   private focusKey: string | undefined;
   private sweepTimer: NodeJS.Timeout | undefined;
+  private applyChain: Promise<void> = Promise.resolve();
+  private activeLink: string | undefined;
+  private activeEnabled: boolean | undefined;
 
   constructor(private readonly opts: AgentHostOptions) {
     this.now = opts.now ?? (() => Date.now());
@@ -70,15 +76,25 @@ export class AgentHost {
     });
   }
 
+  private linkedId(): string | undefined {
+    const s = this.opts.settings();
+    const id = s.linkedAdapterId ?? undefined;
+    return typeof id === "string" && id.trim() ? id.trim() : undefined;
+  }
+
   private isEnabled(id: string): boolean {
     const s = this.opts.settings();
     if (!s.enabled) return false;
-    return s.adapters?.[id]?.enabled !== false;
+    return this.linkedId() === id;
   }
 
   private contextFor(rt: AdapterRuntime): AdapterContext {
     return {
-      emit: (event: AgentEvent) => this.ingest(event),
+      // 丢弃非当前链接适配器的异步残留事件，避免切换后旧会话重新上屏。
+      emit: (event: AgentEvent) => {
+        if (!this.isEnabled(rt.adapter.id)) return;
+        this.ingest(event);
+      },
       reportError: (message: string) => {
         rt.lastError = message;
         this.opts.onChange?.();
@@ -87,12 +103,48 @@ export class AgentHost {
     };
   }
 
-  /** 启停与当前设置对齐：新启用的探测并启动，关闭的停止。 */
-  async applySettings(): Promise<void> {
-    const disabledAdapters: string[] = [];
+  /** 启停与当前设置对齐；多次快速调用串行执行，避免 stop/start 交错。 */
+  applySettings(): Promise<void> {
+    const run = this.applyChain.then(() => this.applySettingsNow());
+    this.applyChain = run.catch(() => {});
+    return run;
+  }
+
+  private async applySettingsNow(): Promise<void> {
+    const settings = this.opts.settings();
+    const nextEnabled = settings.enabled === true;
+    const nextLink = nextEnabled ? this.linkedId() : undefined;
+    const changed = nextLink !== this.activeLink || nextEnabled !== this.activeEnabled;
+
+    // 1. 停止不再链接的适配器（总闸关闭时全部停止）。
     for (const rt of this.runtimes.values()) {
-      const enabled = this.isEnabled(rt.adapter.id);
-      if (enabled && !rt.running) {
+      if (rt.adapter.id === nextLink) continue;
+      if (rt.running) {
+        try {
+          await rt.adapter.stop();
+        } catch {
+          /* 停止失败不影响切换 */
+        }
+        rt.running = false;
+      }
+      this.store.removeByAdapter(rt.adapter.id);
+      rt.available = false;
+    }
+
+    if (changed) {
+      // 2. 切换/关闭：清会话、复位状态、让 AutoDirector 延迟接管。
+      this.store.clear();
+      this.focusKey = undefined;
+      this.opts.sink.setAgentActive(false);
+      this.opts.sink.resetAgent?.();
+      this.activeLink = nextLink;
+      this.activeEnabled = nextEnabled;
+    }
+
+    // 3. 启动新链接的适配器（不可用不自动改选别的 Agent）。
+    if (nextLink) {
+      const rt = this.runtimes.get(nextLink);
+      if (rt && !rt.running) {
         try {
           const probe = await rt.adapter.probe();
           rt.available = probe.available;
@@ -106,29 +158,13 @@ export class AgentHost {
         } catch (e) {
           rt.lastError = message(e);
         }
-      } else if (!enabled && rt.running) {
-        try {
-          await rt.adapter.stop();
-        } catch {
-          /* 停止失败不影响其他适配器 */
-        }
-        rt.running = false;
       }
-      // 停用的适配器不该留着旧会话继续参与焦点仲裁与上屏。
-      if (!enabled) disabledAdapters.push(rt.adapter.id);
-    }
-    // 总闸关闭时要清全部；否则只清被停用的那几个。
-    if (!this.opts.settings().enabled) {
-      this.store.clear();
-    } else {
-      for (const id of disabledAdapters) this.store.removeByAdapter(id);
     }
 
     this.emitSessions();
-    // 重算焦点：可能换人、也可能一个都不剩（那就要交还心跳衰减）。
     this.emitFocus(this.store.focus(this.now() - this.activeWindowMs), false);
 
-    if (!this.opts.settings().enabled) {
+    if (!nextEnabled) {
       this.opts.sink.setAgentActive(false);
     }
     this.opts.onChange?.();
@@ -155,14 +191,17 @@ export class AgentHost {
       }
       rt.running = false;
     }
+    const hadFocus = this.focusKey !== undefined;
     this.focusKey = undefined;
     this.opts.sink.setAgentActive(false);
+    if (hadFocus) this.opts.sink.resetAgent?.();
   }
 
-  /** 收一条事件：校验 → 更新会话 → 重算焦点。 */
+  /** 收一条事件：校验 → 丢弃非链接适配器 → 更新会话 → 重算焦点。 */
   ingest(event: AgentEvent): void {
     const evt = parseAgentEvent(event);
     if (!evt) return;
+    if (!this.isEnabled(evt.adapterId)) return;
 
     const ts = evt.ts > 0 ? evt.ts : this.now();
     const rec: SessionRecord = {
@@ -220,8 +259,9 @@ export class AgentHost {
     if (!rec) {
       if (this.focusKey !== undefined) {
         this.focusKey = undefined;
-        // 没有活跃会话：交还心跳衰减，避免"没 Agent 却在衰减"。
+        // 没有活跃会话：交还心跳衰减，并显式复位状态（waiting 永不衰减，不重置会卡住）。
         this.opts.sink.setAgentActive(false);
+        this.opts.sink.resetAgent?.();
         this.opts.onChange?.();
       }
       return;
@@ -230,14 +270,30 @@ export class AgentHost {
     this.focusKey = rec.key;
     if (!refreshHeartbeat && !changed) return;
     this.opts.sink.setAgentActive(true);
-    this.opts.sink.apply(rec.state, `agent:${rec.adapterId}`);
+    this.opts.sink.apply(rec.state, `agent:${rec.adapterId}`, this.focusView(rec));
     this.opts.onChange?.();
+  }
+
+  private focusView(rec: SessionRecord): AgentFocusView {
+    const adapterName = this.runtimes.get(rec.adapterId)?.adapter.displayName;
+    return {
+      adapterId: rec.adapterId,
+      ...(adapterName ? { adapterName } : {}),
+      session: rec.key,
+      ...(rec.label ? { label: rec.label } : {}),
+      ...(rec.cwd ? { cwd: rec.cwd } : {}),
+      ...(rec.evidence ? { evidence: rec.evidence } : {}),
+      confidence: rec.confidence,
+      state: rec.state,
+    };
   }
 
   status(): AgentStatus {
     const cutoff = this.now() - this.activeWindowMs;
+    const linked = this.linkedId();
     return {
       enabled: this.opts.settings().enabled,
+      linkedAdapterId: linked ?? null,
       ...(this.focusKey ? { focusKey: this.focusKey } : {}),
       adapters: [...this.runtimes.values()].map((rt) => ({
         id: rt.adapter.id,
@@ -246,6 +302,7 @@ export class AgentHost {
         available: rt.available,
         running: rt.running,
         ...(rt.lastError ? { lastError: rt.lastError } : {}),
+        ...(rt.adapter.status().detail ? { detail: rt.adapter.status().detail } : {}),
       })),
       sessions: this.store.all().map((rec) => ({
         key: rec.key,
