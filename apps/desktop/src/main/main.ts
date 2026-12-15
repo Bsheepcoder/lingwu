@@ -53,7 +53,12 @@ import { StateHost } from "./state-host";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { createAgentHost } from "./agents";
-import { OpenVettaAdapter } from "./agents/adapters/open-vetta";
+import { buildAgentPlugins } from "./agents/plugin-view";
+import {
+  dispatchAgentPluginAction,
+  isAgentPluginActionId,
+  type AgentPluginActionPayload,
+} from "./agents/plugin-actions";
 import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
 import { PluginVettaService } from "./agents/plugin-vetta";
@@ -79,6 +84,7 @@ import type {
   GitHubSyncTestInput,
   ImportResult,
   PanelView,
+  AgentStatus,
 } from "../shared/ipc";
 import { parseRepoAddress } from "../shared/repo-address";
 import type { PerceptionSnapshot, PlacementCommand } from "../shared/perception";
@@ -328,25 +334,13 @@ function boot(): void {
     onChange: () => void panel?.pushStatus(),
   });
 
-  // Agent 接入：把外部 Agent 状态灌进 host（唯一写入口）。只装配，不认识具体 Agent。
+  // Agent 接入：装配适配器与宿主能力；连接方式、状态与动作由各适配器自己的插件实现。
   const dshBridge = new DshBridgeClient();
-  const openVetta = new OpenVettaAdapter({
-    appVersion: APP_VERSION,
-    onChange: () => void panel?.pushStatus(),
-  });
-  const openVettaPlugin = new PluginVettaService({
+  const dshPluginService = new DshPluginService({ fetchImpl: netFetch });
+  const openVettaPluginService = new PluginVettaService({
     fetchImpl: netFetch,
     downloadDir: path.join(userData, "plugin-downloads", "open-vetta"),
   });
-  const openVettaPluginStatus = () => {
-    const p = openVetta.plugin();
-    return openVettaPlugin.status({
-      connected: p.connected,
-      ...(p.version ? { installedVersion: p.version } : {}),
-      ...(p.port !== undefined ? { boundPort: p.port } : {}),
-      ...(openVetta.hostVersionSeen() ? { hostVersion: openVetta.hostVersionSeen() } : {}),
-    });
-  };
   const agents = createAgentHost({
     host,
     settings: () => settings.all(),
@@ -354,9 +348,37 @@ function boot(): void {
     // 会话表是唯一真相：投影给感知层，避免两套 Agent 模型分叉。
     onSessions: (facts) => perception?.setAgents(facts),
     dshBridge,
-    openVetta,
+    dshPluginService,
+    openDsh: async () => {
+      await shell.openExternal("dsh://open");
+    },
+    openVetta: {
+      appVersion: APP_VERSION,
+      pluginService: openVettaPluginService,
+      openFolder: async (folder) => {
+        await mkdir(folder, { recursive: true }).catch(() => {});
+        const error = await shell.openPath(folder);
+        if (error) throw new Error(error);
+      },
+    },
   });
-  const dshPlugin = new DshPluginService({ fetchImpl: netFetch });
+
+  /**
+   * Agent 状态 + 接入插件列表。
+   *
+   * 面板只消费 `plugins`；每个插件的元数据、状态与动作都由各自适配器持有。
+   * 统一在一个异步入口组装，避免初始读取与推流拿到不同字段。
+   */
+  const agentStateWithPlugins = async (): Promise<AgentStatus> => {
+    const base = agents.status();
+    return {
+      ...base,
+      plugins: await buildAgentPlugins({
+        agents: base,
+        definitions: agents.pluginDefinitions(),
+      }),
+    };
+  };
 
   // 应用本体自动更新：GitHub Releases（Bsheepcoder/lingwu）。
   // Windows 走 electron-updater 自动下载并重启安装；macOS 未签名（Squirrel 不能安装），
@@ -499,6 +521,7 @@ function boot(): void {
           treeCharacterId: undefined,
           characters: await listCharacters(),
         };
+    const agentState = await agentStateWithPlugins();
     return {
       ...base,
       appVersion: APP_VERSION,
@@ -506,10 +529,7 @@ function boot(): void {
       characterUpdates: characterUpdates.status(),
       sync: sync.getStatus(),
       perception: perception?.snapshot(),
-      agents: agents.status(),
-      agentPlugin: await dshPlugin.status(),
-      agentBridge: dshBridge.snapshot(),
-      openVettaPlugin: openVettaPluginStatus(),
+      agents: agentState,
       appUpdate: appUpdate.status(),
     };
   };
@@ -690,14 +710,14 @@ function boot(): void {
       }),
       // 这几块只有 main 持有；必须经 build() 一起推给渲染层，
       // 否则面板收到的是“少一块”的状态（感知/Agent 视图会一直是空的）。
-      statusExtra: async () => ({
-        perception: perception?.snapshot(),
-        agents: agents.status(),
-        agentPlugin: await dshPlugin.status(),
-        agentBridge: dshBridge.snapshot(),
-        openVettaPlugin: openVettaPluginStatus(),
-        appUpdate: appUpdate.status(),
-      }),
+      statusExtra: async () => {
+        const agentState = await agentStateWithPlugins();
+        return {
+          perception: perception?.snapshot(),
+          agents: agentState,
+          appUpdate: appUpdate.status(),
+        };
+      },
     });
 
     // 默认角色：上次在用的 > 用户导入的 > 内置的那一只。
@@ -1288,54 +1308,22 @@ function boot(): void {
     return status();
   });
 
-  ipcMain.handle("agents:vetta-plugin-check", async () => {
-    await openVettaPlugin.check();
-    await panel?.pushStatus();
-    return openVettaPluginStatus();
-  });
-
-  ipcMain.handle("agents:vetta-plugin-download", async () => {
-    await openVettaPlugin.download();
-    await panel?.pushStatus();
-    return openVettaPluginStatus();
-  });
-
-  ipcMain.handle("agents:vetta-plugin-folder", async () => {
-    const folder = openVettaPlugin.folder();
-    await mkdir(folder, { recursive: true }).catch(() => {});
-    const opened = await shell.openPath(folder);
-    return !opened;
-  });
-
-  ipcMain.handle("agents:plugin-check", async () => {
-    const result = await dshPlugin.check();
-    await panel?.pushStatus();
-    return result;
-  });
-
-  ipcMain.handle("agents:plugin-install", async () => {
-    const result = await dshPlugin.install();
-    await panel?.pushStatus();
-    return result;
-  });
-
-  ipcMain.handle("agents:dsh-cancel", async (_e, sessionId: unknown) => {
-    if (typeof sessionId !== "string" || !sessionId.trim()) {
-      return { ok: false, message: "缺少会话 id" };
-    }
-    const result = await dshBridge.cancel(sessionId.trim());
-    await panel?.pushStatus();
-    return result;
-  });
-
-  ipcMain.handle("agents:open-dsh", async () => {
-    try {
-      await shell.openExternal("dsh://open");
-      return { ok: true, message: "已打开 DeepSeek Harness" };
-    } catch (e) {
-      return { ok: false, message: `打开 DeepSeek Harness 失败：${e instanceof Error ? e.message : String(e)}` };
-    }
-  });
+  ipcMain.handle(
+    "agents:plugin-action",
+    async (_e, id: unknown, action: unknown, payload: unknown) => {
+      if (typeof id !== "string" || !isAgentPluginActionId(action)) {
+        return { ok: false, message: "插件或动作参数不合法" };
+      }
+      const result = await dispatchAgentPluginAction(
+        agents.pluginDefinitions(),
+        id,
+        action,
+        payload && typeof payload === "object" ? (payload as AgentPluginActionPayload) : undefined,
+      );
+      await panel?.pushStatus();
+      return result;
+    },
+  );
 
   // ── IPC：应用本体自动更新 ───────────────────────────────
   ipcMain.handle("app-update:check", async () => {

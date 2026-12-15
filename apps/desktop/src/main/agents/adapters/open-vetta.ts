@@ -16,12 +16,15 @@ import {
 } from "@desktop-pet/core";
 
 import { INGEST_PORTS, IngestServer, type IngestHello } from "../ingest-server";
+import type { PluginVettaService } from "../plugin-vetta";
+import { createOpenVettaPlugin } from "../plugins/open-vetta";
 import type {
   AdapterContext,
   AdapterProbe,
   AdapterRuntimeStatus,
   AdapterSessionStatus,
   AgentAdapter,
+  AgentConnectionPlugin,
 } from "../types";
 
 const ALIASES: Readonly<Record<string, UnifiedState>> = {
@@ -52,11 +55,18 @@ export interface OpenVettaAdapterOptions {
   appVersion?: string;
   now?: () => number;
   onChange?: () => void;
+  /** open-vetta 自己的插件 Release 服务；不传时不提供检查/下载动作。 */
+  pluginService?: PluginVettaService;
+  /** 由宿主提供的打开安装包目录动作。 */
+  openFolder?: (folder: string) => Promise<void>;
+  /** 显式替换连接插件实现。 */
+  plugin?: AgentConnectionPlugin;
 }
 
 export class OpenVettaAdapter implements AgentAdapter {
   readonly id = "open-vetta";
   readonly displayName = "open-vetta";
+  readonly pluginConnection: AgentConnectionPlugin;
 
   private readonly ports: readonly number[];
   private readonly appVersion: string;
@@ -77,6 +87,22 @@ export class OpenVettaAdapter implements AgentAdapter {
     this.appVersion = opts.appVersion ?? "0.0.0";
     this.now = opts.now ?? (() => Date.now());
     this.onChange = opts.onChange ?? (() => {});
+    this.pluginConnection =
+      opts.plugin ??
+      createOpenVettaPlugin({
+        service: opts.pluginService,
+        handshake: () => {
+          const p = this.plugin();
+          const hostVersion = this.hostVersionSeen();
+          return {
+            connected: p.connected,
+            ...(p.version ? { installedVersion: p.version } : {}),
+            ...(p.port !== undefined ? { boundPort: p.port } : {}),
+            ...(hostVersion ? { hostVersion } : {}),
+          };
+        },
+        openFolder: opts.openFolder,
+      });
   }
 
   isConnected(): boolean {

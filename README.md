@@ -7,7 +7,7 @@
 - 角色包认三种清单：`homeport-pack/2`（`id/version`，支持原地更新）、`character-forge/1`（`character.json`）与 `pet-pack-state/1`（`states.json`）；**内测版内置 1 个官方角色（大肥鱼），开箱即用**
 - 角色包可以**手动导入覆盖**，也可以**配置远程更新地址**（提醒 / 自动下载 / 自动安装）；角色库支持**导出 v2 角色包**
 - **多端同步（实验性）**：只填 GitHub 仓库地址、分支与 Token；分支不存在会自动创建；测试连接失败会弹出原因；令牌只存本机钥匙串
-- **Agent 接入**：默认只读观察 DeepSeek Harness；Agent 接入页可安装/更新 [lingwu-plugin-dsh](https://github.com/Bsheepcoder/lingwu-plugin-dsh) 桥接插件，读取审批内容、活跃会话过程并终止当前回合
+- **Agent 接入**：每个 Agent 维护自己的连接插件——DeepSeek Harness（只读观察，可选 [lingwu-plugin-dsh](https://github.com/Bsheepcoder/lingwu-plugin-dsh) 桥接增强）、Codex（只读观察会话日志）、open-vetta（使用自己的 lingwu-plugin-vetta 主动上报）；灵坞统一插件接口，可在装配入口按 Agent 替换实现，统一列表可按类型排查，点进详情查看对接会话、版本与操作
 - 面板左侧角色预览可在标题栏**收起/展开**，收起后内容区占满整宽
 - 状态一律由面板灌入 —— "没有 Agent 也能验证渲染"是项目的第一条设计约束
 - **互动层**：拖动（≥4px 才算拖）、右键菜单、悬停菜单、点击穿透的区域判定、位置记忆、系统托盘（隐藏图标区）。双击与自主行为未做，见 [MVP方案](docs/MVP方案.md) 第三节 S4
@@ -29,7 +29,7 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 194 项：core 38 + 桌面 156（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/dsh 插件）
+npm test             # 287 项：core 48 + 桌面 239（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/Codex/插件动作）
 npm run typecheck
 ```
 
@@ -42,7 +42,7 @@ npm run typecheck
 | 面板 | 比例、开机自启；「它在哪里」位置卡；四个入口（角色库 / 场景动作 / Agent / 设置） |
 | 角色库 | 已装的角色，可切换；点卡片进入状态树；最后一行是导入 |
 | 状态树 | 角色的 8 个运行状态 → 场景映射，标出当前状态、命中/回落与实际拥有的状态 |
-| Agent | 接入外部 Agent（DeepSeek Harness）：适配器状态、会话、上屏焦点与「收到什么证据→判成什么态」 |
+| Agent | 按 Agent 分组展示接入插件（DSH / Codex 观察者、open-vetta 主动上报）；点进详情看会话、版本、安装与连接状态 |
 | 场景动作 | 当前角色的四个必备场景，每个挂 0..N 段动作；只读 |
 | 设置 | 左侧分类 Tab：外观 / 同步 / 更新 / 关于 |
 
@@ -246,7 +246,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 | 位置 + 比例在重启后恢复 | 过 | 比例 0/50/100 → 窗口 160/320/480px，重启后一致 |
 | 六视图固定面板 | 过 | 900×560 固定，左栏角色常驻；六个视图都在真窗口里截过 |
 | 位置感知 | 过 | 12 项单测：贴边阈值/角落/负坐标副屏/可见比例/跨屏/节流/diff/降级；真机待双屏复测 |
-| Agent 接入 | 过 | 只读观察 projcache 推导 8 态；桥接插件提供审批内容、过程与会话终止；安装/更新与桥接状态有单测 |
+| Agent 接入 | 过 | DSH / Codex 只读观察、open-vetta 自有桥接上报；统一插件动作分发、详情会话与桥接审批均有单测 |
 | 主题切换不挪布局 | 过 | 切亮/暗只换 CSS 变量，两屏叠图无位移 |
 | 设置文件的容错 | 过 | 6 项单测：缺文件 / 坏 JSON / 非法值 / 落盘读回 / 三档单调 |
 | 热更新：发现 / 应用 / 版本比较 / 路径穿越 / zip 炸弹 / 角色随包 / 阶段与补查 / 产物自检 | 过 | 29 项单测（`test/update.test.mjs` + `test/update-artifact.test.mjs`） |

@@ -331,6 +331,60 @@ export interface AgentStatus {
   focusKey?: string;
   adapters: AgentAdapterSummary[];
   sessions: AgentSessionSummary[];
+  /** 接入插件目录：观察者插件与主动上报插件统一成一张列表。 */
+  plugins: AgentPluginView[];
+}
+
+/**
+ * 接入插件的两类形态。
+ *
+ * - `observer`：随灵坞安装，只读观察 Agent 的落盘产物（日志/快照），不需要改 Agent；
+ * - `reporter`：由该 Agent 自己的桥接插件主动上报（如 open-vetta）。
+ */
+export type AgentPluginKind = "observer" | "reporter";
+
+/** 每个 Agent 自己维护连接方式：内置观察，或在 Agent 侧安装自己的桥接插件。 */
+export type AgentPluginInstall =
+  | { type: "bundled" }
+  | { type: "bridge"; steps: string[] };
+
+/** 详情页上可做的操作，由主进程声明、渲染层只负责画按钮。 */
+export type AgentPluginActionId =
+  | "link"
+  | "unlink"
+  | "check"
+  | "install"
+  | "open"
+  | "cancel-session"
+  | "open-folder";
+
+export interface AgentPluginView {
+  id: string;
+  name: string;
+  kind: AgentPluginKind;
+  /** 一句话说明它怎么工作。 */
+  summary: string;
+  /** 只读观察的位置（相对用户目录），主动上报插件为空。 */
+  location?: string;
+  install: AgentPluginInstall;
+  linked: boolean;
+  available: boolean;
+  running: boolean;
+  /** 给人看的一行状态。 */
+  status: string;
+  version?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  error?: string;
+  /** 该插件对接到的会话（已按活跃度排序）。 */
+  sessions: AgentSessionSummary[];
+  /** 桥接插件上报的待审批请求；没有该能力时为空。 */
+  approvals?: AgentBridgeApproval[];
+  /** 当前桥接是否允许从会话行终止回合。 */
+  canCancelSessions?: boolean;
+  /** 各通用动作的展示文案由 Agent 插件自己声明。 */
+  actionLabels?: Partial<Record<AgentPluginActionId, string>>;
+  actions: AgentPluginActionId[];
 }
 
 /** Agent 焦点会话的展示上下文（给桌宠气泡与诊断用）。 */
@@ -492,7 +546,7 @@ export interface AgentBridgeStatus {
   sessions: AgentBridgeSession[];
 }
 
-/** 会话控制（终止 / 打开 dsh）的回执。 */
+/** Agent 插件动作与命令的统一回执。 */
 export interface AgentCommandResult {
   ok: boolean;
   message: string;
@@ -666,12 +720,6 @@ export interface DebugStatus extends HostStatus {
   sync: GitHubSyncStatus;
   /** Agent 接入总览（dev-panel 组装的中间态可能暂无此字段）。 */
   agents?: AgentStatus;
-  /** DeepSeek Harness 桥接插件状态（安装/更新）。 */
-  agentPlugin?: AgentPluginStatus;
-  /** DeepSeek Harness 桥接插件的实时状态（会话过程与审批）。 */
-  agentBridge?: AgentBridgeStatus;
-  /** open-vetta 桥接插件状态。 */
-  openVettaPlugin?: OpenVettaPluginStatus;
   /** 应用本体自动更新状态。 */
   appUpdate?: AppUpdateStatus;
 }
@@ -759,12 +807,15 @@ export interface DebugBridge {
   setAgentLink(adapterId: string | null): Promise<DebugStatus>;
   /** 兼容旧调用：等价于 setAgentLink(id) / 断开当前 id。 */
   setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
-  /** 检查 open-vetta 桥接插件更新。 */
-  checkOpenVettaPlugin(): Promise<OpenVettaPluginStatus>;
-  /** 下载 open-vetta 桥接插件安装包并校验 sha256（不自动安装）。 */
-  downloadOpenVettaPlugin(): Promise<OpenVettaPluginStatus>;
-  /** 打开已下载的 open-vetta 插件所在文件夹。 */
-  openOpenVettaPluginFolder(): Promise<boolean>;
+  /**
+   * 执行某个 Agent 插件声明的动作（检查更新、安装/下载、打开、打开目录、终止会话）。
+   * 主进程按 pluginId 路由到各 Agent 自己的实现，面板与 IPC 契约保持统一。
+   */
+  runAgentPluginAction(
+    pluginId: string,
+    action: AgentPluginActionId,
+    payload?: { sessionId?: string },
+  ): Promise<AgentCommandResult>;
   /** 获取角色创作 Skill 全文与哈希。 */
   getCharacterSkill(): Promise<CharacterSkillInfo>;
   /** 复制完整 Skill 规则到剪贴板；可附当前角色参数块。 */
@@ -775,14 +826,6 @@ export interface DebugBridge {
   createCharacterRepoFrom(id: string): Promise<CharacterScaffoldResult>;
   /** 在文件管理器中显示角色目录。 */
   showCharacterFolder(id: string): void;
-  /** 检查 DeepSeek Harness 桥接插件是否有新版本。 */
-  checkAgentPlugin(): Promise<AgentPluginActionResult>;
-  /** 安装或更新 DeepSeek Harness 桥接插件（需重启 dsh 生效）。 */
-  installAgentPlugin(): Promise<AgentPluginActionResult>;
-  /** 终止一个活跃的 DeepSeek Harness 会话当前回合（走桥接插件）。 */
-  cancelAgentSession(sessionId: string): Promise<AgentCommandResult>;
-  /** 唤起 DeepSeek Harness 窗口。 */
-  openDsh(): Promise<AgentCommandResult>;
   /** 检查应用本体更新。 */
   checkAppUpdate(): Promise<AppUpdateStatus>;
   /** 下载已发现的应用更新（macOS 直接下载安装包到“下载”）。 */

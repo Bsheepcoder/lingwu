@@ -249,6 +249,26 @@ test("选中的适配器不可用时保持链接、不自动改选其他 Agent",
   assert.equal(st.adapters.find((x) => x.id === "b").enabled, false);
 });
 
+test("未链接的适配器也会探测，切换前就能看到真实可用性", async () => {
+  const sink = makeSink();
+  const host = new AgentHost({
+    sink,
+    settings: () => settingsFor("a"),
+    now: () => 1000,
+    sweepMs: 1e9,
+  });
+  const a = fakeAdapter("a");
+  const b = fakeAdapter("b", { probe: { available: false, reason: "未安装" } });
+  host.register(a);
+  host.register(b);
+  await host.applySettings();
+  const st = host.status();
+  assert.equal(a.running, true);
+  assert.equal(st.adapters.find((x) => x.id === "b")?.available, false);
+  assert.equal(st.adapters.find((x) => x.id === "b")?.lastError, "未安装");
+  assert.deepEqual(b.log, ["probe"]);
+});
+
 test("断开链接：清空会话、停止适配器并复位", async () => {
   const sink = makeSink();
   let link = "dsh";

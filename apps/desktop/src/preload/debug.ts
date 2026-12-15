@@ -6,7 +6,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type {
   AgentCommandResult,
-  AgentPluginActionResult,
+  AgentPluginActionId,
   AppUpdateStatus,
   ApplyResult,
   CharacterScaffoldInput,
@@ -23,7 +23,6 @@ import type {
   GitHubSyncTestInput,
   GitHubSyncStatus,
   ImportResult,
-  OpenVettaPluginStatus,
   PanelView,
   ThemePref,
   UnifiedState,
@@ -103,12 +102,12 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("agents:set-link", adapterId) as Promise<DebugStatus>,
   setAgentAdapterEnabled: (id: string, on: boolean) =>
     ipcRenderer.invoke("agents:adapter-enabled", id, on) as Promise<DebugStatus>,
-  checkOpenVettaPlugin: () =>
-    ipcRenderer.invoke("agents:vetta-plugin-check") as Promise<OpenVettaPluginStatus>,
-  downloadOpenVettaPlugin: () =>
-    ipcRenderer.invoke("agents:vetta-plugin-download") as Promise<OpenVettaPluginStatus>,
-  openOpenVettaPluginFolder: () =>
-    ipcRenderer.invoke("agents:vetta-plugin-folder") as Promise<boolean>,
+  runAgentPluginAction: (
+    pluginId: string,
+    action: AgentPluginActionId,
+    payload?: { sessionId?: string },
+  ) =>
+    ipcRenderer.invoke("agents:plugin-action", pluginId, action, payload) as Promise<AgentCommandResult>,
   getCharacterSkill: () => ipcRenderer.invoke("characters:skill") as Promise<CharacterSkillInfo>,
   copyCharacterSkill: (targetId?: string) =>
     ipcRenderer.invoke("characters:copy-skill", targetId) as Promise<CharacterSkillCopyResult>,
@@ -117,13 +116,6 @@ const bridge: DebugBridge = {
   createCharacterRepoFrom: (id: string) =>
     ipcRenderer.invoke("characters:create-repo", id) as Promise<CharacterScaffoldResult>,
   showCharacterFolder: (id: string) => ipcRenderer.send("characters:show-folder", id),
-  checkAgentPlugin: () =>
-    ipcRenderer.invoke("agents:plugin-check") as Promise<AgentPluginActionResult>,
-  installAgentPlugin: () =>
-    ipcRenderer.invoke("agents:plugin-install") as Promise<AgentPluginActionResult>,
-  cancelAgentSession: (sessionId: string) =>
-    ipcRenderer.invoke("agents:dsh-cancel", sessionId) as Promise<AgentCommandResult>,
-  openDsh: () => ipcRenderer.invoke("agents:open-dsh") as Promise<AgentCommandResult>,
   checkAppUpdate: () => ipcRenderer.invoke("app-update:check") as Promise<AppUpdateStatus>,
   downloadAppUpdate: () => ipcRenderer.invoke("app-update:download") as Promise<AppUpdateStatus>,
   installAppUpdate: () => ipcRenderer.invoke("app-update:install") as Promise<boolean>,

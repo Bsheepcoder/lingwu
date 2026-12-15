@@ -15,6 +15,8 @@ import { AGENT_SCHEMA, type UnifiedState } from "@desktop-pet/core";
 
 import { deriveHarnessState, type HarnessRows } from "./deepseek-harness.derive";
 import type { DshBridgeClient } from "../dsh-bridge";
+import type { DshPluginService } from "../dsh-plugin";
+import { createDeepSeekHarnessPlugin } from "../plugins/deepseek-harness";
 import { JsonSnapshotWatcher } from "../transports/json-snapshot-watcher";
 import type {
   AdapterContext,
@@ -22,6 +24,7 @@ import type {
   AdapterRuntimeStatus,
   AdapterSessionStatus,
   AgentAdapter,
+  AgentConnectionPlugin,
 } from "../types";
 
 const PROJCACHE_DIR = (): string =>
@@ -49,9 +52,20 @@ function truncate(value: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+export interface DeepSeekHarnessAdapterOptions {
+  bridge?: DshBridgeClient;
+  /** 可选桥接插件的安装/更新服务；不传时只做只读观察。 */
+  pluginService?: DshPluginService;
+  /** 由宿主提供的打开动作。 */
+  openAgent?: () => Promise<void>;
+  /** 显式替换连接插件实现。 */
+  plugin?: AgentConnectionPlugin;
+}
+
 export class DeepSeekHarnessAdapter implements AgentAdapter {
   readonly id = "deepseek-harness";
   readonly displayName = "DeepSeek Harness";
+  readonly pluginConnection: AgentConnectionPlugin;
 
   private watcher: JsonSnapshotWatcher<ProjCache> | undefined;
   private running = false;
@@ -62,8 +76,15 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
   private unsubscribeBridge: (() => void) | undefined;
   private bridgeHeartbeat: NodeJS.Timeout | undefined;
 
-  constructor(opts: { bridge?: DshBridgeClient } = {}) {
+  constructor(opts: DeepSeekHarnessAdapterOptions = {}) {
     this.bridge = opts.bridge;
+    this.pluginConnection =
+      opts.plugin ??
+      createDeepSeekHarnessPlugin({
+        service: opts.pluginService,
+        bridge: opts.bridge,
+        openAgent: opts.openAgent,
+      });
   }
 
   async probe(): Promise<AdapterProbe> {

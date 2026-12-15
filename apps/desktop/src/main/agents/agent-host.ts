@@ -20,7 +20,7 @@ import {
 import type { AgentFocusView, AgentSettings, AgentStatus } from "../../shared/ipc";
 import type { AgentFacts } from "../../shared/perception";
 import { SessionStore, type SessionRecord } from "./session-store";
-import type { AdapterContext, AgentAdapter } from "./types";
+import type { AdapterContext, AgentAdapter, AgentPluginDefinition } from "./types";
 
 /** 编排层只依赖 StateHost 的这两个能力，便于单测用假对象。 */
 export interface AgentSink {
@@ -128,7 +128,17 @@ export class AgentHost {
         rt.running = false;
       }
       this.store.removeByAdapter(rt.adapter.id);
-      rt.available = false;
+      // 未链接的适配器也要探测，列表才能如实显示“可切换”。
+      // 真正的启动仍在下面按 nextLink 进行，避免误开其他 Agent 的副作用。
+      try {
+        const probe = await rt.adapter.probe();
+        rt.available = probe.available;
+        if (probe.available) rt.lastError = undefined;
+        else rt.lastError = probe.reason;
+      } catch (e) {
+        rt.available = false;
+        rt.lastError = message(e);
+      }
     }
 
     if (changed) {
@@ -315,7 +325,19 @@ export class AgentHost {
         ...(rec.evidence ? { evidence: rec.evidence } : {}),
         active: rec.updatedAt >= cutoff,
       })),
+      // 接入插件列表由 main 组装（需要插件服务状态）；这里先给空数组，
+      // 单测与早期调用不会因为缺字段而崩。
+      plugins: [],
     };
+  }
+
+  /** 各 Agent 自己的连接插件；编排层只做汇总，不替它们决定连接方式。 */
+  pluginDefinitions(): AgentPluginDefinition[] {
+    return [...this.runtimes.values()].map(({ adapter }) => ({
+      id: adapter.id,
+      name: adapter.displayName,
+      plugin: adapter.pluginConnection,
+    }));
   }
 }
 

@@ -7,6 +7,75 @@
  */
 
 import type { AgentConfidence, AgentEvent, UnifiedState } from "@desktop-pet/core";
+import type {
+  AgentBridgeApproval,
+  AgentCommandResult,
+  AgentPluginActionId,
+  AgentPluginKind,
+} from "../../shared/ipc";
+
+/** 插件可向面板暴露的能力；具体内容由该插件自己的 inspect 填充。 */
+export type AgentPluginCapability = "approvals" | "cancel-session";
+
+/** 每个 Agent 自己声明的连接插件元数据；灵坞只消费这份统一描述。 */
+export interface AgentPluginDescriptor {
+  kind: AgentPluginKind;
+  summary: string;
+  /** 内置观察器的落盘位置说明。 */
+  observePath?: string;
+  /** Agent 侧桥接插件的安装步骤；内置观察器为空。 */
+  installSteps?: readonly string[];
+  actions: readonly AgentPluginActionId[];
+  /** 各动作的展示文案；没写时由渲染层用默认文案。 */
+  actionLabels?: Partial<Record<AgentPluginActionId, string>>;
+  /** 该 Agent 的桥接能力；由统一插件动作分发器解释。 */
+  capabilities?: readonly AgentPluginCapability[];
+}
+
+export interface AgentPluginActionPayload {
+  sessionId?: string;
+}
+
+/** 适配器当前的运行态；插件读取状态时只需要这几项，不反向依赖编排层。 */
+export interface AgentPluginRuntimeInfo {
+  available: boolean;
+  running: boolean;
+  detail?: string;
+  lastError?: string;
+}
+
+/** 插件按统一结构返回状态；渲染层不再认识任何具体 Agent。 */
+export interface AgentPluginInspection {
+  status?: string;
+  version?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  error?: string;
+  approvals?: AgentBridgeApproval[];
+  canCancelSessions?: boolean;
+}
+
+/**
+ * 每个 Agent 唯一的连接插件接口。
+ *
+ * 元数据、状态读取、动作执行都归插件自己；替换某个 Agent 的插件时，只要换掉
+ * 这个实现，编排层、IPC 与面板都不需要改。
+ */
+export interface AgentConnectionPlugin {
+  readonly descriptor: AgentPluginDescriptor;
+  inspect(runtime: AgentPluginRuntimeInfo): Promise<AgentPluginInspection> | AgentPluginInspection;
+  execute(
+    action: AgentPluginActionId,
+    payload?: AgentPluginActionPayload,
+  ): Promise<AgentCommandResult>;
+}
+
+/** 编排层汇总后的统一条目：适配器提供身份，插件提供连接能力。 */
+export interface AgentPluginDefinition {
+  id: string;
+  name: string;
+  plugin: AgentConnectionPlugin;
+}
 
 /** 探测结果：可用与否 + 原因（用于诊断面板）。 */
 export interface AdapterProbe {
@@ -52,6 +121,8 @@ export interface AgentAdapter {
   /** 稳定 id，如 `deepseek-harness`。 */
   readonly id: string;
   readonly displayName: string;
+  /** 这个 Agent 唯一的连接插件；由适配器持有，可在装配时替换实现。 */
+  readonly pluginConnection: AgentConnectionPlugin;
   /** 探测该 Agent 是否可用（路径/进程等），不产生副作用。 */
   probe(): Promise<AdapterProbe>;
   start(ctx: AdapterContext): Promise<void>;
