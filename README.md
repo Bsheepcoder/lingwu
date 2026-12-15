@@ -15,8 +15,8 @@
 - 本地热更新（渲染层 / 角色 / 开发态主进程产物）与自动回滚
 - 角色远程更新：HTTPS + 强制 sha256 + 可选 Ed25519 签名
 - GitHub 多端同步：设置字段级合并；角色包走 Releases；同步分支不存在时自动创建
-- DeepSeek Harness 接入：只读观察本地会话投影，零配置、无需插件
-- open-vetta 接入：桥接插件自动连接；没有插件时用会话日志兜底
+- DeepSeek Harness / Codex 接入：灵坞内置只读观察插件，零配置；DSH 可选安装自己的桥接增强
+- open-vetta 接入：使用自己的 `lingwu-plugin-vetta` 主动上报；灵坞统一插件接口并支持按 Agent 替换实现
 - 位置感知：贴边/角落/多屏/可见比例（纯派生，不改状态机）
 - 会话气泡：桌宠与面板显示当前会话、等待输入与错误提示
 - 角色创作台：从内置模板一键生成新角色目录
@@ -51,7 +51,7 @@ macOS 的自动更新在当前未签名状态下只能“检查并打开下载�
 npm ci
 npm run dev        # 构建并启动（可加 -- --panel 直接开面板）
 npm run typecheck  # core / 主进程 / 渲染层 三份 tsconfig
-npm test           # 258 项：core 48 + 桌面 210
+npm test           # 287 项：core 48 + 桌面 239
 ```
 
 本仓库没有 ESLint/Prettier/Biome；合并前契约就是 `npm run typecheck && npm test`；改渲染层另跑 `npm run audit:ui -- --strict`。
@@ -60,7 +60,7 @@ npm test           # 258 项：core 48 + 桌面 210
 
 ## Agent 接入
 
-内置适配器：**DeepSeek Harness**（Electron 应用，数据在 `~/.dsh`）与 **open-vetta**。
+内置适配器：**DeepSeek Harness**、**Codex** 与 **open-vetta**。每个 Agent 自己维护唯一的连接插件，灵坞统一提供插件目录、状态视图与动作接口：
 
 DeepSeek Harness 适配器只读观察 `~/.dsh/storages/session_projcache/sessions/*.json` 的会话投影，推导 8 态：
 
@@ -72,9 +72,11 @@ DeepSeek Harness 适配器只读观察 `~/.dsh/storages/session_projcache/sessio
 | 回合结束 / 空闲 | idle |
 | `goal.failure` 非空 | error |
 
-- 只读，不修改 Harness 任何文件，也不需要安装插件或配置钩子。
+- 只读，不修改 Harness 任何文件；可选安装 `lingwu-plugin-dsh` 桥接增强，读取审批、会话过程并终止回合。
+- Codex 只读观察 `~/.codex/sessions/rollout-*.jsonl`，无需安装插件或修改 Codex 配置。
+- open-vetta 使用自己的 `lingwu-plugin-vetta` 桥接插件主动上报；版本检查、下载与安装引导由该插件自己提供。
 - 单只宠物：多个会话按 `STATE_PRIORITY` 取最高优先级会话上屏（平手取最近更新）。
-- 扩展新 Agent：在 `apps/desktop/src/main/agents/adapters/` 增加一个实现 `AgentAdapter` 的适配器，并在 `apps/desktop/src/main/agents/index.ts` 注册；编排层与渲染层无需改动。
+- 扩展新 Agent：在 `apps/desktop/src/main/agents/adapters/` 增加一个实现 `AgentAdapter` 的适配器，并实现自己的 `AgentConnectionPlugin`，在 `apps/desktop/src/main/agents/index.ts` 注册；编排层、IPC 与渲染层无需改动。
 
 ## 角色包
 

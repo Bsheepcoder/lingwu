@@ -1344,6 +1344,59 @@
 	white-space: nowrap;
 }
 
+/* 列表行尾的操作：不换行，避免把状态文字挤成两行 */
+.agent-row-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--space-2);
+	flex: none;
+}
+
+/* 详情页返回入口 */
+.agent-detail-back {
+	display: flex;
+	justify-content: flex-start;
+	margin-bottom: var(--space-1);
+}
+
+/* 详情页头部：标题 + 摘要，跟列表行同一套字号节奏 */
+.agent-detail-head {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-1) var(--space-1) 0;
+}
+
+.agent-detail-name {
+	color: var(--fg);
+	font-family: var(--font-display);
+	font-size: var(--text-title);
+	font-weight: 600;
+	letter-spacing: -0.02em;
+}
+
+.agent-detail-summary {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.6;
+}
+
+.agent-steps {
+	margin: 0;
+	padding-left: var(--space-6);
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.7;
+}
+
+.plugin-error {
+	margin: 0;
+	padding: var(--space-3) var(--space-4);
+	color: var(--danger);
+	font-size: var(--text-body);
+}
+
 .plugin-hint {
 	margin: 0;
 	padding: 0 var(--space-4) var(--space-3);

@@ -4,7 +4,7 @@
 
 ## 验证（没有 linter/formatter）
 
-- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 258 项）。
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 287 项）。
 - 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
 - 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
 
@@ -68,6 +68,7 @@
 - `apps/desktop/src/main/`：窗口、媒体协议 `pet-media://`、状态宿主 `state-host.ts`（唯一写入点）、热更新 `update.ts`。
 - 状态权属在主进程；渲染层只画收到的指令，不持有"当前状态"。
 - Agent 接入在 `src/main/agents/`：`AgentHost`（会话仲裁/心跳）→ `StateHost.apply`。适配器只做"该 Agent → 统一 AgentEvent"，新增 Agent 只加 `adapters/<x>.ts` 并在 `agents/index.ts` 注册，别改渲染层或 AgentHost。DeepSeek Harness 适配器只读观察 `~/.dsh/storages/session_projcache/sessions/*.json`，不顺带写 Harness 文件。
+- 接入插件归每个 Agent 自己维护：适配器持有统一 `AgentConnectionPlugin`（descriptor + inspect + execute），自己负责连接方式、状态与动作；`plugin-view.ts` 只翻译成 `AgentPluginView`，`plugin-actions.ts` 只按 pluginId 通用分发。在 `createAgentHost({ plugins })` 按 Agent id 替换插件实现，不改编排层、IPC 或渲染层；不要再做跨 Agent 的统一提示词上报。
 - 位置感知在 `src/main/perception/`（纯派生在 `packages/core/src/perception.ts`）；感知只读、不改状态机，会话事实由 `AgentHost.onSessions` 投影（单一真相），别在别处另建一套 Agent 状态。
 - 动作组是**数据不是类型**：新增素材改 `states.json`/`character.json`，不改代码。
 - 平台相关的窗口/透明/穿透/拖动逻辑集中在 `src/main/pet-window.ts`，别把新的 `process.platform` 分支散到别的模块。

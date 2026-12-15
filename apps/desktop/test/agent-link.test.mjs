@@ -61,18 +61,9 @@ test("SettingsStore.setAgentLink 互斥并写兼容镜像", async () => {
 
 test("createAgentHost 保留 settings 中的 linkedAdapterId（不被归一化丢失）", async () => {
   const { createAgentHost } = await import("../dist/main/agents/index.js");
-  const adapter = {
-    id: "open-vetta",
-    displayName: "open-vetta",
-    async probe() { return { available: true }; },
-    async start() {},
-    async stop() {},
-    status() { return { id: "open-vetta", displayName: "open-vetta", available: true, running: false, sessions: [] }; },
-  };
   const host = createAgentHost({
     host: { apply() {}, setAgentActive() {} },
     settings: () => ({ agents: { enabled: true, linkedAdapterId: "open-vetta", adapters: {} } }),
-    openVetta: adapter,
   });
   const status = host.status();
   assert.equal(status.linkedAdapterId, "open-vetta");

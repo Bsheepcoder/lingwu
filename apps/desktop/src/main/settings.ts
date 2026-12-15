@@ -66,7 +66,7 @@ export function normalizeSyncConfig(v: unknown): GitHubSyncConfig | undefined {
 }
 
 /** 迁移多选开关时的固定优先级。 */
-const AGENT_LINK_PRIORITY = ["deepseek-harness", "open-vetta"] as const;
+const AGENT_LINK_PRIORITY = ["deepseek-harness", "codex", "open-vetta"] as const;
 
 function mirrorAgentAdapters(
   linked: string | null,
