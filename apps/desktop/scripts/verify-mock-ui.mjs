@@ -1458,6 +1458,12 @@ try {
     await evalJs(`document.getElementById("settings-tab-appearance").dispatchEvent(
       new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })
     )`);
+    await waitFor(`document.getElementById("settings-tab-model").getAttribute("aria-selected") === "true"`);
+    assert.equal(await evalJs(`document.activeElement.id`), "settings-tab-model");
+    assert.equal(await evalJs(`document.getElementById("settings-panel-model").hidden`), false);
+    await evalJs(`document.getElementById("settings-tab-model").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })
+    )`);
     await waitFor(`document.getElementById("settings-tab-sync").getAttribute("aria-selected") === "true"`);
     assert.equal(await evalJs(`document.activeElement.id`), "settings-tab-sync");
     assert.equal(await evalJs(`document.getElementById("settings-panel-sync").hidden`), false);
@@ -1801,7 +1807,7 @@ try {
     await clickCardButton("大肥鱼", "使用");
     await waitFor(`window.__mock.status().character?.id === "dafiyu"`);
 
-    await evalJs(`document.getElementById("l-check-updates").click()`);
+    await clickText(".library-actions", "全部检查");
     await waitCall("checkCharacterUpdates");
     await waitFor(`document.getElementById("toast").textContent.includes("发现 1 个角色更新")`);
 
@@ -1943,7 +1949,7 @@ try {
     );
     assert.equal(
       await evalJs(`document.querySelector(".view-tree .page-back")?.textContent`),
-      "角色库",
+      "角色",
       "深层页应保留上下文返回",
     );
 
