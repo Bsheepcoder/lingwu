@@ -5,6 +5,8 @@ import { mergeSettings, snapshotOf, syncSelection } from "../dist/main/sync-merg
 
 const base = {
   theme: "auto",
+  skin: "jade",
+  pattern: "none",
   scale: 50,
   autostart: false,
   showPet: true,
@@ -17,6 +19,8 @@ test("首次同步：本机有值就用本机，位置不进入文档", () => {
   const local = snapshotOf({ ...base, theme: "light", scale: 70, characterId: "fish" });
   const r = mergeSettings(undefined, local, undefined, "d1", 1000);
   assert.equal(r.doc.fields.theme.value, "light");
+  assert.equal(r.doc.fields.skin.value, "jade");
+  assert.equal(r.doc.fields.pattern.value, "none");
   assert.equal(r.doc.fields.scale.value, 70);
   assert.equal(r.doc.fields.characterId.value, "fish");
   assert.ok(!("position" in r.doc.fields));
@@ -40,6 +44,8 @@ test("首次同步且云端已有文档：整份以云端为基线，本机默�
     schema: 1,
     fields: {
       theme: { value: "dark", at: 900, by: "d2" },
+      skin: { value: "dusk", at: 900, by: "d2" },
+      pattern: { value: "grid", at: 900, by: "d2" },
       scale: { value: 80, at: 900, by: "d2" },
       autostart: { value: false, at: 900, by: "d2" },
       showPet: { value: true, at: 900, by: "d2" },
@@ -48,8 +54,12 @@ test("首次同步且云端已有文档：整份以云端为基线，本机默�
   };
   const r = mergeSettings(remote, local, undefined, "d1", 1000);
   assert.equal(r.apply.theme, "dark");
+  assert.equal(r.apply.skin, "dusk");
+  assert.equal(r.apply.pattern, "grid");
   assert.equal(r.apply.scale, 80);
   assert.equal(r.doc.fields.theme.value, "dark");
+  assert.equal(r.doc.fields.skin.value, "dusk");
+  assert.equal(r.doc.fields.pattern.value, "grid");
   assert.equal(r.doc.fields.scale.value, 80);
   assert.deepEqual(r.pushed, []);
 });
@@ -106,6 +116,81 @@ test("字段级：主题取远端，比例取本机，互不覆盖", () => {
   assert.equal(r.doc.fields.scale.value, 80);
   assert.equal(r.apply.theme, "dark");
   assert.equal(r.apply.scale, undefined);
+});
+
+test("字段级：皮肤与纹理独立合并，互不影响其他外观字段", () => {
+  const local = snapshotOf({
+    ...base,
+    skin: "dusk",
+    pattern: "none",
+    theme: "auto",
+  });
+  const lastSynced = snapshotOf({
+    ...base,
+    skin: "jade",
+    pattern: "none",
+    theme: "auto",
+  });
+  const remote = {
+    schema: 1,
+    fields: {
+      theme: { value: "dark", at: 500, by: "d2" },
+      skin: { value: "tide", at: 500, by: "d2" },
+      pattern: { value: "grid", at: 500, by: "d2" },
+    },
+  };
+  const r = mergeSettings(remote, local, lastSynced, "d1", 1000);
+  assert.equal(r.apply.skin, undefined, "本机刚改过皮肤，不应被远端旧值盖掉");
+  assert.equal(r.doc.fields.skin.value, "dusk");
+  assert.ok(r.pushed.includes("skin"));
+  assert.equal(r.apply.pattern, "grid", "本机未改纹理，应跟随远端");
+  assert.equal(r.doc.fields.pattern.value, "grid");
+  assert.equal(r.apply.theme, "dark");
+});
+
+test("旧版本同步基线缺少新字段：采用远端已有值，不把本机默认值当修改", () => {
+  const local = snapshotOf({ ...base, skin: "jade", pattern: "none" });
+  const oldLastSynced = {
+    theme: "auto",
+    scale: 50,
+    autostart: false,
+    showPet: true,
+  };
+  const remote = {
+    schema: 1,
+    fields: {
+      skin: { value: "violet", at: 900, by: "d2" },
+      pattern: { value: "aurora", at: 900, by: "d2" },
+    },
+  };
+  const r = mergeSettings(remote, local, oldLastSynced, "d1", 1000);
+  assert.equal(r.apply.skin, "violet");
+  assert.equal(r.apply.pattern, "aurora");
+  assert.equal(r.doc.fields.skin.value, "violet");
+  assert.equal(r.doc.fields.pattern.value, "aurora");
+  assert.ok(!r.pushed.includes("skin"));
+  assert.ok(!r.pushed.includes("pattern"));
+});
+
+test("旧版本同步基线且远端没有新字段：本机补写一次且不抢占未来修改", () => {
+  const local = snapshotOf({ ...base, skin: "silver", pattern: "diagonal" });
+  const oldLastSynced = {
+    theme: "auto",
+    scale: 50,
+    autostart: false,
+    showPet: true,
+  };
+  const r = mergeSettings(
+    { schema: 1, fields: { theme: { value: "auto", at: 500, by: "d2" } } },
+    local,
+    oldLastSynced,
+    "d1",
+    1000,
+  );
+  assert.equal(r.doc.fields.skin.value, "silver");
+  assert.equal(r.doc.fields.pattern.value, "diagonal");
+  assert.equal(r.doc.fields.skin.at, 0);
+  assert.equal(r.doc.fields.pattern.at, 0);
 });
 
 test("总开关关闭：两项内容都不参与同步", () => {

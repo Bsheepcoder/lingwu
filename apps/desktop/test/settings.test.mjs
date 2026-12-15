@@ -8,6 +8,8 @@ import {
   BASE_EDGE,
   SCALE_DEFAULT,
   SettingsStore,
+  isPatternPref,
+  isSkinPref,
   isThemePref,
   scaleToEdge,
 } from "../dist/main/settings.js";
@@ -26,6 +28,8 @@ test("没有文件时用默认值：跟随系统、中点、不自启", async ()
     const s = new SettingsStore(path.join(dir, "settings.json"));
     const all = await s.load();
     assert.equal(all.theme, "auto");
+    assert.equal(all.skin, "jade");
+    assert.equal(all.pattern, "none");
     assert.equal(all.scale, SCALE_DEFAULT);
     assert.equal(all.autostart, false);
     assert.equal(all.showPet, true);
@@ -165,6 +169,8 @@ test("不认识的值被忽略，不会把宠物缩成 0", async () => {
       file,
       JSON.stringify({
         theme: "sepia",
+        skin: "neon",
+        pattern: "stars",
         scale: 900,
         autostart: "yes",
         showPet: "no",
@@ -175,6 +181,8 @@ test("不认识的值被忽略，不会把宠物缩成 0", async () => {
     const s = new SettingsStore(file);
     const all = await s.load();
     assert.equal(all.theme, "auto");
+    assert.equal(all.skin, "jade");
+    assert.equal(all.pattern, "none");
     assert.equal(all.scale, SCALE_DEFAULT);
     assert.equal(all.autostart, false);
     assert.equal(all.showPet, true);
@@ -188,6 +196,8 @@ test("改完能落盘并再读回（含位置与在用角色）", async () => {
     const s = new SettingsStore(file);
     await s.load();
     s.setTheme("light");
+    s.setSkin("tide");
+    s.setPattern("waves");
     s.setScale(100);
     s.setAutostart(true);
     s.setShowPet(false);
@@ -198,6 +208,8 @@ test("改完能落盘并再读回（含位置与在用角色）", async () => {
 
     const raw = JSON.parse(await readFile(file, "utf8"));
     assert.equal(raw.theme, "light");
+    assert.equal(raw.skin, "tide");
+    assert.equal(raw.pattern, "waves");
     assert.equal(raw.scale, 100);
     assert.equal(raw.autostart, true);
     assert.equal(raw.showPet, false);
@@ -208,6 +220,8 @@ test("改完能落盘并再读回（含位置与在用角色）", async () => {
     const again = new SettingsStore(file);
     const all = await again.load();
     assert.equal(all.theme, "light");
+    assert.equal(all.skin, "tide");
+    assert.equal(all.pattern, "waves");
     assert.equal(all.showPet, false);
     assert.equal(all.previewCollapsed, true);
     assert.equal(again.edge(), 480);
@@ -286,4 +300,23 @@ test("主题只收三个词", () => {
   assert.equal(isThemePref("dark"), true);
   assert.equal(isThemePref("system"), false);
   assert.equal(isThemePref(undefined), false);
+});
+
+test("皮肤与纹理只收白名单值", () => {
+  assert.equal(isSkinPref("jade"), true);
+  assert.equal(isSkinPref("dusk"), true);
+  assert.equal(isSkinPref("blossom"), true);
+  assert.equal(isSkinPref("tide"), true);
+  assert.equal(isSkinPref("violet"), true);
+  assert.equal(isSkinPref("silver"), true);
+  assert.equal(isSkinPref("neon"), false);
+  assert.equal(isSkinPref(undefined), false);
+  assert.equal(isPatternPref("none"), true);
+  assert.equal(isPatternPref("dots"), true);
+  assert.equal(isPatternPref("grid"), true);
+  assert.equal(isPatternPref("waves"), true);
+  assert.equal(isPatternPref("diagonal"), true);
+  assert.equal(isPatternPref("aurora"), true);
+  assert.equal(isPatternPref("stars"), false);
+  assert.equal(isPatternPref(null), false);
 });

@@ -7,7 +7,14 @@
  *  3. 提供 toast / 导入 / 更新这三个跨视图动作。
  */
 
-import type { ActionView, AppUpdateStatus, DebugStatus, PanelView, ThemePref } from "../../shared/ipc";
+import type {
+  ActionView,
+  AppUpdateStatus,
+  DebugStatus,
+  PanelSettings,
+  PanelView,
+  ThemePref,
+} from "../../shared/ipc";
 import { getDebugBridge } from "./preview";
 import {
   createEmptyView,
@@ -100,6 +107,16 @@ function effectiveTheme(pref: ThemePref): "light" | "dark" {
 
 function applyTheme(pref: ThemePref): void {
   document.documentElement.classList.toggle("light", effectiveTheme(pref) === "light");
+}
+
+function applyAppearance(settings: Pick<PanelSettings, "skin" | "pattern">): void {
+  const root = document.documentElement;
+  const skin = settings.skin ?? "jade";
+  const pattern = settings.pattern ?? "none";
+  if (skin === "jade") delete root.dataset.skin;
+  else root.dataset.skin = skin;
+  if (pattern === "none") delete root.dataset.pattern;
+  else root.dataset.pattern = pattern;
 }
 
 lightQuery.addEventListener("change", () => {
@@ -663,6 +680,7 @@ function applyAppUpdate(next: AppUpdateStatus | undefined): void {
 function render(status: DebugStatus): void {
   latest = status;
   applyTheme(status.settings.theme);
+  applyAppearance(status.settings);
   renderStage(status);
   // 放在 renderStage 之后：收起时要压住刚被 renderStage 重新播放的视频
   applyPreviewCollapsed(status.settings.previewCollapsed === true);

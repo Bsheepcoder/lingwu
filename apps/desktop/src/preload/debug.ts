@@ -24,7 +24,11 @@ import type {
   GitHubSyncTestInput,
   GitHubSyncStatus,
   ImportResult,
+  ModelCapabilityKey,
+  ModelConfigInput,
+  ModelImageInput,
   PanelView,
+  AppearancePatch,
   ThemePref,
   UnifiedState,
 } from "../shared/ipc";
@@ -48,6 +52,8 @@ const bridge: DebugBridge = {
   openCharacterTree: (id: string) =>
     ipcRenderer.invoke("characters:open-tree", id) as Promise<DebugStatus>,
   setTheme: (theme: ThemePref) => ipcRenderer.invoke("settings:theme", theme) as Promise<DebugStatus>,
+  setAppearance: (patch: AppearancePatch) =>
+    ipcRenderer.invoke("settings:appearance", patch) as Promise<DebugStatus>,
   setScale: (pos: number) => ipcRenderer.invoke("settings:scale", pos) as Promise<DebugStatus>,
   setAutostart: (on: boolean) =>
     ipcRenderer.invoke("settings:autostart", on) as Promise<DebugStatus>,
@@ -60,6 +66,14 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("settings:retry-save") as Promise<DebugStatus>,
   setAutoPlay: (on: boolean) => ipcRenderer.invoke("settings:auto-play", on) as Promise<DebugStatus>,
   useCharacter: (id: string) => ipcRenderer.invoke("characters:use", id) as Promise<DebugStatus>,
+  createPersona: (input) => ipcRenderer.invoke("persona:create", input) as Promise<string>,
+  renamePersona: (personaId: string, name: string) =>
+    ipcRenderer.invoke("persona:rename", personaId, name) as Promise<DebugStatus>,
+  deletePersona: (personaId: string) =>
+    ipcRenderer.invoke("persona:delete", personaId) as Promise<DebugStatus>,
+  setPersona: (update) => ipcRenderer.invoke("persona:set", update) as Promise<DebugStatus>,
+  bindPersona: (packageId: string, personaId: string | null) =>
+    ipcRenderer.invoke("persona:bind", packageId, personaId) as Promise<DebugStatus>,
   importPack: () => ipcRenderer.invoke("debug:import") as Promise<ImportResult>,
   importPackFromUrl: (url: string) =>
     ipcRenderer.invoke("import:url", url) as Promise<ImportResult>,
@@ -128,6 +142,14 @@ const bridge: DebugBridge = {
   openAppRelease: () => ipcRenderer.send("app-update:open-release"),
   setAppAutoUpdate: (on: boolean) =>
     ipcRenderer.invoke("settings:app-auto-update", on) as Promise<DebugStatus>,
+  saveModelConfig: (input: ModelConfigInput) =>
+    ipcRenderer.invoke("model:config", input) as Promise<DebugStatus>,
+  setModelCredential: (credential: string) =>
+    ipcRenderer.invoke("model:credential", credential) as Promise<DebugStatus>,
+  clearModelCredential: () =>
+    ipcRenderer.invoke("model:credential-clear") as Promise<DebugStatus>,
+  checkModelCapability: (capability: ModelCapabilityKey, image?: ModelImageInput) =>
+    ipcRenderer.invoke("model:check", capability, image) as Promise<DebugStatus>,
   minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),

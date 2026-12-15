@@ -4,13 +4,46 @@
  * 只有这一份类型，两端都从这里 import —— 任何一侧改字段，另一侧编译期就报错。
  */
 
-import type { AgentConfidence, UnifiedState } from "@desktop-pet/core";
+import type {
+  AgentConfidence,
+  PersonaPreset,
+  PersonaProfile,
+  PersonaTraitKey,
+  PersonaTraits,
+  PersonaType,
+  UnifiedState,
+} from "@desktop-pet/core";
 import type { AgentIconDataUrl } from "./agent-icons";
 import type { PerceptionSnapshot, PlacementCommand } from "./perception";
+import type {
+  ModelCapabilityKey,
+  ModelConfigInput,
+  ModelImageInput,
+  ModelStatus,
+} from "./model";
 
 export type { UnifiedState };
 export type { AgentIconDataUrl } from "./agent-icons";
 export type { PerceptionSnapshot, PlacementCommand } from "./perception";
+export type {
+  ModelAdapterId,
+  ModelCapabilityKey,
+  ModelCapabilityState,
+  ModelCapabilityStatus,
+  ModelConfigInput,
+  ModelConfigView,
+  ModelCredentialState,
+  ModelImageInput,
+  ModelImageMimeType,
+  ModelStatus,
+} from "./model";
+export type {
+  PersonaPreset,
+  PersonaProfile,
+  PersonaTraitKey,
+  PersonaTraits,
+  PersonaType,
+} from "@desktop-pet/core";
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Size = { width: number; height: number };
@@ -217,6 +250,17 @@ export type PanelView = "panel" | "library" | "tree" | "plugins" | "scenes" | "s
 /** 外观偏好。`auto` 跟随系统深浅。 */
 export type ThemePref = "auto" | "light" | "dark";
 
+/** 配色皮肤。明暗模式与皮肤正交，可以自由组合。 */
+export type SkinPref = "jade" | "dusk" | "blossom" | "tide" | "violet" | "silver";
+
+/** 面板背景纹理。只改变氛围，不影响文字与卡片层级。 */
+export type PatternPref = "none" | "dots" | "grid" | "waves" | "diagonal" | "aurora";
+
+export interface AppearancePatch {
+  skin?: SkinPref;
+  pattern?: PatternPref;
+}
+
 /**
  * 存在 userData/settings.json 里的东西。
  *
@@ -226,6 +270,8 @@ export type ThemePref = "auto" | "light" | "dark";
  */
 export interface PanelSettings {
   theme: ThemePref;
+  skin: SkinPref;
+  pattern: PatternPref;
   scale: number;
   autostart: boolean;
   /** 是否在桌面上显示角色。关闭后只保留面板里的预览。 */
@@ -594,6 +640,37 @@ export interface CharacterSummary {
   canRollback: boolean;
 }
 
+export interface PersonaRecordView {
+  id: string;
+  name: string;
+  type: PersonaType;
+  profile: PersonaProfile;
+}
+
+/** 角色包与性格档案的关联；同一份性格可以复用到多个角色包。 */
+export interface PersonaBindingView {
+  packageId: string;
+  roleId: string;
+  personaId?: string;
+}
+
+/** 角色页的「性格」与「关联」共用这一份视图。 */
+export interface PersonaStudioStatus {
+  personas: PersonaRecordView[];
+  bindings: PersonaBindingView[];
+  presets: PersonaPreset[];
+  axes: { id: PersonaTraitKey; lowLabel: string; highLabel: string }[];
+}
+
+export interface PersonaCreateInput {
+  preset?: PersonaType;
+  name?: string;
+}
+
+export type PersonaUpdate =
+  | { personaId: string; preset: PersonaType }
+  | { personaId: string; traits: Partial<PersonaTraits> };
+
 export interface CharacterRef {
   id: string;
   name: string;
@@ -739,12 +816,16 @@ export interface DebugStatus extends HostStatus {
   effectiveVersion?: string;
   /** 角色更新状态。 */
   characterUpdates: CharacterUpdateStatus;
+  /** 多份性格档案及各角色包的关联；没有可解析角色时仍可存在。 */
+  personaStudio?: PersonaStudioStatus;
   /** GitHub 多端同步状态。 */
   sync: GitHubSyncStatus;
   /** Agent 接入总览（dev-panel 组装的中间态可能暂无此字段）。 */
   agents?: AgentStatus;
   /** 应用本体自动更新状态。 */
   appUpdate?: AppUpdateStatus;
+  /** 用户模型的非敏感配置与能力检查结果。 */
+  model?: ModelStatus;
 }
 
 export interface DiagnosticsExportResult {
@@ -770,6 +851,8 @@ export interface DebugBridge {
   /** 打开某个角色的状态树。 */
   openCharacterTree(id: string): Promise<DebugStatus>;
   setTheme(theme: ThemePref): Promise<DebugStatus>;
+  /** 切换配色皮肤或背景纹理；只传需要修改的字段。 */
+  setAppearance(patch: AppearancePatch): Promise<DebugStatus>;
   setScale(pos: number): Promise<DebugStatus>;
   setAutostart(on: boolean): Promise<DebugStatus>;
   setShowPet(on: boolean): Promise<DebugStatus>;
@@ -780,6 +863,16 @@ export interface DebugBridge {
   /** 立即重试写入尚未落盘的设置。 */
   retrySaveSettings(): Promise<DebugStatus>;
   useCharacter(id: string): Promise<DebugStatus>;
+  /** 新建一份性格档案，返回新档案 id；状态随后由主进程推送。 */
+  createPersona(input?: PersonaCreateInput): Promise<string>;
+  /** 重命名性格档案。 */
+  renamePersona(personaId: string, name: string): Promise<DebugStatus>;
+  /** 删除性格档案；仍关联它的角色包会变为未关联。 */
+  deletePersona(personaId: string): Promise<DebugStatus>;
+  /** 切换某份性格的 16 型预设或调整它的四轴数值。 */
+  setPersona(update: PersonaUpdate): Promise<DebugStatus>;
+  /** 给某个角色包关联性格；传 null 解除关联。 */
+  bindPersona(packageId: string, personaId: string | null): Promise<DebugStatus>;
   importPack(): Promise<ImportResult>;
   /** 按 URL 导入角色包（HTTPS）。 */
   importPackFromUrl(url: string): Promise<ImportResult>;
@@ -874,6 +967,17 @@ export interface DebugBridge {
   openAppRelease(): void;
   /** 开关启动自动检查应用更新。 */
   setAppAutoUpdate(on: boolean): Promise<DebugStatus>;
+  /** 保存 OpenAI-compatible 服务地址与模型名；不包含凭据。 */
+  saveModelConfig(input: ModelConfigInput): Promise<DebugStatus>;
+  /** 单独保存凭据；主进程只返回脱敏状态。 */
+  setModelCredential(credential: string): Promise<DebugStatus>;
+  /** 清除本机保存的模型凭据。 */
+  clearModelCredential(): Promise<DebugStatus>;
+  /** 单独检查文本、结构化返回或视觉能力；视觉检查必须带用户选择的测试图。 */
+  checkModelCapability(
+    capability: ModelCapabilityKey,
+    image?: ModelImageInput,
+  ): Promise<DebugStatus>;
   minimizePanel(): void;
   closePanel(): void;
   quit(): void;

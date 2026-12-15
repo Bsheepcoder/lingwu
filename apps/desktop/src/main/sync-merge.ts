@@ -1,13 +1,19 @@
 /**
  * 多端同步的字段级合并。
  *
- * 只合并"用户会调"的五个字段；窗口位置是本机数据，不参与同步。
+ * 只合并"用户会调"的七个字段；窗口位置是本机数据，不参与同步。
  * 每个字段带 updatedAt 与设备 id，冲突时按时间取新——同一秒则本机优先。
  *
  * 纯函数，不碰磁盘/网络，单测直接打。
  */
 
-import type { GitHubSyncConfig, PanelSettings, ThemePref } from "../shared/ipc";
+import type {
+  GitHubSyncConfig,
+  PanelSettings,
+  PatternPref,
+  SkinPref,
+  ThemePref,
+} from "../shared/ipc";
 
 export type SyncFieldValue = ThemePref | number | boolean | string;
 
@@ -21,6 +27,8 @@ export interface SyncSettingsDoc {
   schema: 1;
   fields: {
     theme?: SyncField<ThemePref>;
+    skin?: SyncField<SkinPref>;
+    pattern?: SyncField<PatternPref>;
     scale?: SyncField<number>;
     autostart?: SyncField<boolean>;
     showPet?: SyncField<boolean>;
@@ -30,13 +38,23 @@ export interface SyncSettingsDoc {
 
 export interface LocalSnapshot {
   theme: ThemePref;
+  skin: SkinPref;
+  pattern: PatternPref;
   scale: number;
   autostart: boolean;
   showPet: boolean;
   characterId?: string;
 }
 
-export const SYNC_FIELDS = ["theme", "scale", "autostart", "showPet", "characterId"] as const;
+export const SYNC_FIELDS = [
+  "theme",
+  "skin",
+  "pattern",
+  "scale",
+  "autostart",
+  "showPet",
+  "characterId",
+] as const;
 export type SyncFieldName = (typeof SYNC_FIELDS)[number];
 
 export interface SyncSelection {
@@ -62,6 +80,8 @@ export function syncSelection(
 export function snapshotOf(settings: PanelSettings): LocalSnapshot {
   return {
     theme: settings.theme,
+    skin: settings.skin,
+    pattern: settings.pattern,
     scale: settings.scale,
     autostart: settings.autostart,
     showPet: settings.showPet,
@@ -105,8 +125,15 @@ export function mergeSettings(
 
     // 本机值是否为"有意见"：首次同步时 undefined 的 characterId 不抢远端
     const localHas = localValue !== undefined;
+    // 旧版本的同步基线里没有新增字段（例如皮肤/纹理）。这时本机值只是升级后的
+    // 默认值，不能当成用户刚做的修改去覆盖远端；若远端也没有该字段，本地补写即
+    // 可，时间戳留在 0，后续任何真实修改都能自然胜出。
     const localChanged =
-      lastSynced === undefined ? !firstSyncWithRemote && localHas : localValue !== previous;
+      lastSynced === undefined
+        ? !firstSyncWithRemote && localHas
+        : previous === undefined
+          ? false
+          : localValue !== previous;
     const localAt = localChanged ? now : (remoteField?.at ?? 0);
     // 设备时钟可能超前：未来时间戳不能让远端永久压住本机修改。
     const remoteAt = remoteField ? Math.min(remoteField.at, now) : 0;

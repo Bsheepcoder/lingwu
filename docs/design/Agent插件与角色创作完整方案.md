@@ -6,6 +6,7 @@
 > 术语：**「skill 规则内容」**指角色包创作规则集（完整 `SKILL.md`：`homeport-pack/2` 规范、目录结构、校验、发布与版本维护），不是运行时角色人格提示词。
 
 > **v2 相对 v1 的决策变更**
+> 0. **Agent 接入接口已升级**：每个 Agent 维护自己的连接插件，灵坞只暴露统一 `AgentConnectionPlugin` / `AgentPluginView`；本文 2.8 的旧单 Agent `DebugStatus` / IPC 字段已被 [Agent接入插件统一接口方案.md](Agent接入插件统一接口方案.md) 取代。
 > 1. **删除 open-vetta 配对体系**：没有配对码、没有 `bridge.json`、没有 token 鉴权、没有配对面板；open-vetta 只通过桥接插件上报，插件自动连接本机固定端口段。
 > 2. **删除 open-vetta 日志观察回退与独立配对存储**：open-vetta 不再读取 `~/.vetta` 会话日志（`open-vetta-observer.ts` 删除），统一走 `lingwu-plugin-vetta` 桥接插件；未装插件时明确显示“未连接插件”。
 > 3. 插件仓库/包/id 统一为 `lingwu-plugin-vetta`（旧本地目录 `plugins/lingwu-pet-bridge` 迁出，不保留双源；因尚未发布，无需兼容旧 id/配对存储）。

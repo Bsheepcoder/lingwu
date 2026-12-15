@@ -22,7 +22,15 @@ import {
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
-import { UNIFIED_STATES, type UnifiedState } from "@desktop-pet/core";
+import {
+  PERSONA_DIMENSIONS,
+  PERSONA_PRESETS,
+  UNIFIED_STATES,
+  isPersonaType,
+  parsePersonaTraitsPatch,
+  personaType,
+  type UnifiedState,
+} from "@desktop-pet/core";
 
 import {
   buildExportPack,
@@ -38,6 +46,7 @@ import {
   type ImportedCharacter,
 } from "./character-store";
 import { DevPanel } from "./dev-panel";
+import { CharacterProfileStore } from "./character-profile-store";
 import { AppTray } from "./tray";
 import { PetWindow } from "./pet-window";
 import { PerceptionService } from "./perception";
@@ -48,7 +57,13 @@ import {
   installProcessErrorHandlers,
   redactText,
 } from "./diagnostics";
-import { SettingsStore, isThemePref, isUpdateBehavior } from "./settings";
+import {
+  SettingsStore,
+  isPatternPref,
+  isSkinPref,
+  isThemePref,
+  isUpdateBehavior,
+} from "./settings";
 import {
   allowMediaRoot,
   defaultCharacterRoot,
@@ -58,6 +73,8 @@ import {
 import { StateHost } from "./state-host";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
+import { ModelService } from "./model-service";
+import type { ModelFetch, ModelFetchResponse } from "./model-adapter";
 import { createAgentHost } from "./agents";
 import { buildAgentPlugins } from "./agents/plugin-view";
 import { AgentPluginLifecycle } from "./agents/plugin-lifecycle";
@@ -94,6 +111,7 @@ import type {
   ImportResult,
   PanelView,
   AgentStatus,
+  PersonaStudioStatus,
 } from "../shared/ipc";
 import { parseRepoAddress } from "../shared/repo-address";
 import type { PerceptionSnapshot, PlacementCommand } from "../shared/perception";
@@ -259,6 +277,16 @@ function boot(): void {
   }, () => {
     void panel?.pushStatus();
   });
+  const characterProfiles = new CharacterProfileStore(
+    path.join(userData, "character-profiles.json"),
+    (issue) => {
+      diagnostics.record(
+        issue.event === "character-profile-corrupt" ? "warn" : "error",
+        issue.event,
+        { error: issue.error, data: { file: issue.file, backupPath: issue.backupPath } },
+      );
+    },
+  );
   const settingsWriteError = (): string | undefined => {
     const error = settings.getWriteError();
     return error ? redactText(error.message || String(error)) : undefined;
@@ -336,6 +364,48 @@ function boot(): void {
   );
 
   host.setAutoEnv({ visible: settings.all().showPet });
+  const ensureCurrentRole = async (): Promise<void> => {
+    const packageId = host.getView()?.id;
+    if (!packageId) return;
+    try {
+      await characterProfiles.ensure(packageId);
+    } catch (error) {
+      diagnostics.warn(
+        "character-profile-ensure-failed",
+        { packageId },
+        redactText(error instanceof Error ? error.message : String(error)),
+      );
+    }
+  };
+  const personaStudioStatus = (): PersonaStudioStatus => {
+    const personas = characterProfiles.listPersonas().map((persona) => ({
+      id: persona.id,
+      name: persona.name,
+      type: personaType(persona.profile),
+      profile: persona.profile,
+    }));
+    const validIds = new Set(personas.map((persona) => persona.id));
+    const bindings = characterProfiles.listCharacters().map((character) => ({
+      packageId: character.packageId,
+      roleId: character.id,
+      ...(character.personaId && validIds.has(character.personaId)
+        ? { personaId: character.personaId }
+        : {}),
+    }));
+    return {
+      personas,
+      bindings,
+      presets: PERSONA_PRESETS.map((preset) => ({
+        ...preset,
+        traits: { ...preset.traits },
+      })),
+      axes: PERSONA_DIMENSIONS.map((axis) => ({
+        id: axis.id,
+        lowLabel: axis.lowLabel,
+        highLabel: axis.highLabel,
+      })),
+    };
+  };
   powerMonitor.on("lock-screen", () => host.setAutoEnv({ locked: true }));
   powerMonitor.on("suspend", () => host.setAutoEnv({ locked: true }));
   powerMonitor.on("unlock-screen", () => host.setAutoEnv({ locked: false }));
@@ -435,6 +505,13 @@ function boot(): void {
   /** Electron 的 net.fetch 走系统代理/证书；类型对齐成可注入的 FetchLike。 */
   const netFetch: FetchLike = (url, init) =>
     net.fetch(url, init as unknown as RequestInit) as unknown as Promise<FetchResponse>;
+  const modelFetch: ModelFetch = (url, init) =>
+    net.fetch(url, init as unknown as RequestInit) as unknown as Promise<ModelFetchResponse>;
+  const model = new ModelService({
+    configFile: path.join(userData, "model-config.json"),
+    credentialFile: path.join(userData, "model-credential.bin"),
+    fetchImpl: modelFetch,
+  });
 
   /** 安装成功后，如果换的正是当前角色，直接把内存里的资源换掉，避免画面停在旧包。 */
   const refreshInstalledCharacter = (installed: ImportedCharacter): void => {
@@ -582,6 +659,8 @@ function boot(): void {
     getSettings: () => settings.all(),
     applySettings: (patch) => {
       if (patch.theme && isThemePref(patch.theme)) settings.setTheme(patch.theme);
+      if (patch.skin && isSkinPref(patch.skin)) settings.setSkin(patch.skin);
+      if (patch.pattern && isPatternPref(patch.pattern)) settings.setPattern(patch.pattern);
       if (typeof patch.scale === "number") {
         restorePos = undefined;
         settings.setScale(patch.scale);
@@ -725,6 +804,7 @@ function boot(): void {
           view: "panel" as PanelView,
           treeCharacterId: undefined,
           characters: await listCharacters(),
+          personaStudio: personaStudioStatus(),
         };
     const agentState = await agentStateWithPlugins();
     return {
@@ -732,7 +812,9 @@ function boot(): void {
       appVersion: APP_VERSION,
       effectiveVersion: updates.get().current,
       characterUpdates: characterUpdates.status(),
+      personaStudio: personaStudioStatus(),
       sync: sync.getStatus(),
+      model: await model.getStatus(),
       perception: perception?.snapshot(),
       agents: agentState,
       appUpdate: appUpdate.status(),
@@ -852,6 +934,7 @@ function boot(): void {
     installAppMenu();
 
     await settings.load();
+    await characterProfiles.load();
     await agentPluginLifecycle.init();
     await updates.init();
     await updates.check();
@@ -927,7 +1010,10 @@ function boot(): void {
        */
       onCharacterImported: () => {
         const id = host.getView()?.id;
-        if (id) settings.setCharacterId(id);
+        if (id) {
+          settings.setCharacterId(id);
+          void ensureCurrentRole().then(() => panel?.pushStatus());
+        }
         pet?.send({ type: "set-playback", playing: true });
       },
       listCharacters,
@@ -948,6 +1034,7 @@ function boot(): void {
           perception: perception?.snapshot(),
           agents: agentState,
           appUpdate: appUpdate.status(),
+          personaStudio: personaStudioStatus(),
           settingsSaveError: settingsWriteError(),
         };
       },
@@ -961,6 +1048,7 @@ function boot(): void {
       current = (await loadInstalled(charactersRoot)) ?? (await loadBuiltinCharacter(builtinRoot));
     }
     if (current) host.setCharacter(current);
+    await ensureCurrentRole();
     console.log(`[pack] 当前角色：${current ? `${current.view.name}（${current.view.id}）` : "无"}`);
 
     await pet.load(path.join(rendererRoot, "pet", "index.html"));
@@ -1155,6 +1243,16 @@ function boot(): void {
       settings.setTheme(theme);
       // 桌宠页不在面板里，必须单独通知，否则只有面板变、悬停按钮不变。
       pet?.send({ type: "set-theme", theme });
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:appearance", async (_e, patch: unknown) => {
+    if (patch && typeof patch === "object" && !Array.isArray(patch)) {
+      const next = patch as { skin?: unknown; pattern?: unknown };
+      if (isSkinPref(next.skin)) settings.setSkin(next.skin);
+      if (isPatternPref(next.pattern)) settings.setPattern(next.pattern);
     }
     await panel?.pushStatus();
     return status();
@@ -1538,12 +1636,77 @@ function boot(): void {
       if (loaded) {
         host.setCharacter(loaded);
         settings.setCharacterId(loaded.view.id);
+        await ensureCurrentRole();
         pet?.send({ type: "set-playback", playing: true });
       } else {
         console.error(`[pack] 切换角色失败：${id}`);
         diagnostics.warn("character-use-failed", { id });
         panel?.toast(`「${id}」加载失败，还在用上一只`, "error");
       }
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("persona:create", async (_e, input: unknown) => {
+    if (input !== undefined && input !== null && typeof input !== "object") {
+      throw new Error("性格创建参数不合法");
+    }
+    const value = (input ?? {}) as { preset?: unknown; name?: unknown };
+    if (value.preset !== undefined && !isPersonaType(value.preset)) {
+      throw new Error("未知性格类型");
+    }
+    if (value.name !== undefined && typeof value.name !== "string") {
+      throw new Error("性格名称不合法");
+    }
+    const persona = await characterProfiles.createPersona(
+      isPersonaType(value.preset) ? value.preset : "ENFP",
+      typeof value.name === "string" ? value.name : undefined,
+    );
+    await panel?.pushStatus();
+    return persona.id;
+  });
+
+  ipcMain.handle("persona:rename", async (_e, personaId: unknown, name: unknown) => {
+    if (typeof personaId !== "string" || !personaId.trim()) throw new Error("缺少性格档案");
+    if (typeof name !== "string" || !name.trim()) throw new Error("性格名称不能为空");
+    await characterProfiles.renamePersona(personaId, name);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("persona:delete", async (_e, personaId: unknown) => {
+    if (typeof personaId !== "string" || !personaId.trim()) throw new Error("缺少性格档案");
+    await characterProfiles.deletePersona(personaId);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("persona:bind", async (_e, packageId: unknown, personaId: unknown) => {
+    if (typeof packageId !== "string" || !packageId.trim()) throw new Error("缺少角色包");
+    if (personaId !== null && (typeof personaId !== "string" || !personaId.trim())) {
+      throw new Error("性格档案不合法");
+    }
+    await characterProfiles.bindPersona(
+      packageId,
+      personaId === null ? null : personaId.trim(),
+    );
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("persona:set", async (_e, update: unknown) => {
+    if (!update || typeof update !== "object") throw new Error("性格设置格式不合法");
+    const value = update as { personaId?: unknown; preset?: unknown; traits?: unknown };
+    if (typeof value.personaId !== "string" || !value.personaId.trim()) {
+      throw new Error("缺少性格档案");
+    }
+    if (isPersonaType(value.preset)) {
+      await characterProfiles.setPersonaPreset(value.personaId, value.preset);
+    } else {
+      const patch = parsePersonaTraitsPatch(value.traits);
+      if (!patch) throw new Error("性格数值不合法");
+      await characterProfiles.updatePersonaTraits(value.personaId, patch);
     }
     await panel?.pushStatus();
     return status();
@@ -1638,6 +1801,31 @@ function boot(): void {
       appUpdate.syncSchedule();
     }
     await panel?.pushStatus();
+    return status();
+  });
+
+  // ── IPC：用户模型与凭据 ──────────────────────────────────
+  ipcMain.handle("model:config", async (_e, input: unknown) => {
+    await model.saveConfig(input);
+    void panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("model:credential", async (_e, credential: unknown) => {
+    await model.setCredential(credential);
+    void panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("model:credential-clear", async () => {
+    await model.clearCredential();
+    void panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("model:check", async (_e, capability: unknown, image: unknown) => {
+    await model.checkCapability(capability, image);
+    void panel?.pushStatus();
     return status();
   });
 
@@ -1781,7 +1969,7 @@ function boot(): void {
     if (!pet) return;
     pet.popupMenu([
       { label: "打开面板…", click: () => panel?.open("panel") },
-      { label: "角色库…", click: () => panel?.open("library") },
+      { label: "角色…", click: () => panel?.open("library") },
       {
         label: "隐藏桌宠",
         click: () => hidePet(true),
@@ -1838,7 +2026,7 @@ function boot(): void {
     const visible = settings.all().showPet;
     return [
       { label: "打开面板…", click: () => panel?.open("panel") },
-      { label: "角色库…", click: () => panel?.open("library") },
+      { label: "角色…", click: () => panel?.open("library") },
       {
         label: visible ? "隐藏桌宠" : "显示桌宠",
         click: () => {
@@ -1970,6 +2158,24 @@ ${probe}
     if (png) await writeFile(path.join(opts.outDir, `${view}.png`), png);
     report.push({ view, data });
   }
+
+  // 新增的设置分类也要量：默认只落在首屏，模型页有独立输入、状态卡与能力按钮。
+  panel.setView("settings");
+  await wait(250);
+  await panel.evaluate(
+    `document.querySelector('[data-settings-tab="model"]')?.click(), true`,
+  );
+  await wait(250);
+  const modelSettings = await panel.evaluate(`(() => {
+${probe}
+})()`);
+  const modelPng = await panel.capturePng();
+  if (modelPng) await writeFile(path.join(opts.outDir, "settings-model.png"), modelPng);
+  report.push({
+    view: "settings/model",
+    activeView: "settings",
+    data: modelSettings,
+  });
 
   // 操作回执：出现要可见、要在窗口内、几秒后要自己消失
   const toastCheck = await panel.evaluate(`(async () => {

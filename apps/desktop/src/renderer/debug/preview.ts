@@ -8,6 +8,7 @@
 
 import type {
   ActionView,
+  AppearancePatch,
   AgentPluginActionId,
   AgentPluginView,
   AgentSessionSummary,
@@ -17,11 +18,23 @@ import type {
   CharacterSummary,
   DebugBridge,
   DebugStatus,
+  ModelStatus,
   PanelView,
+  PatternPref,
+  PersonaUpdate,
   SceneView,
+  SkinPref,
   ThemePref,
   UnifiedState,
 } from "../../shared/ipc";
+import {
+  PERSONA_DIMENSIONS,
+  PERSONA_PRESETS,
+  createPersonaProfile,
+  isPersonaType,
+  personaType,
+  updatePersonaTraits,
+} from "@desktop-pet/core";
 import type { PerceptionSnapshot } from "../../shared/perception";
 import {
   CODEX_ICON,
@@ -281,7 +294,14 @@ const PERCEPTION: PerceptionSnapshot = {
   agents: [],
 };
 
-function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
+function initialStatus(
+  view: PanelView,
+  theme: ThemePref,
+  skin: SkinPref,
+  pattern: PatternPref,
+): DebugStatus {
+  const persona = createPersonaProfile("ENFP");
+  const steady = createPersonaProfile("ISTJ");
   return {
     view,
     state: "offline",
@@ -303,6 +323,8 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
     },
     settings: {
       theme,
+      skin,
+      pattern,
       scale: 50,
       autostart: false,
       showPet: true,
@@ -346,7 +368,54 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
     appVersion: "0.1.1",
     effectiveVersion: "0.1.1",
     characterUpdates: { enabled: true, behavior: "download", lastCheckAt: undefined, entries: [] },
+    personaStudio: {
+      personas: [
+        {
+          id: "preview-persona-enfp",
+          name: "好奇联结",
+          type: personaType(persona),
+          profile: persona,
+        },
+        {
+          id: "preview-persona-istj",
+          name: "稳当执行",
+          type: personaType(steady),
+          profile: steady,
+        },
+      ],
+      bindings: [
+        {
+          packageId: SUMMARY.id,
+          roleId: "preview-role",
+          personaId: "preview-persona-enfp",
+        },
+      ],
+      presets: PERSONA_PRESETS.map((preset) => ({
+        ...preset,
+        traits: { ...preset.traits },
+      })),
+      axes: PERSONA_DIMENSIONS.map((axis) => ({
+        id: axis.id,
+        lowLabel: axis.lowLabel,
+        highLabel: axis.highLabel,
+      })),
+    },
     sync: { configured: false, connected: false, syncing: false },
+    model: {
+      configured: true,
+      hasCredential: true,
+      credentialState: "stored",
+      config: {
+        adapterId: "openai-compatible",
+        baseUrl: "https://api.example.com/v1",
+        model: "example-model",
+      },
+      capabilities: {
+        text: { status: "verified", checkedAt: Date.now() - 60_000 },
+        structured: { status: "verified", checkedAt: Date.now() - 50_000 },
+        vision: { status: "unverified" },
+      },
+    },
     perception: PERCEPTION,
     appUpdate: {
       enabled: true,
@@ -386,6 +455,8 @@ export function createPreviewBridge(): PreviewBridge {
   const params = new URLSearchParams(window.location.search);
   const requestedView = params.get("view");
   const requestedTheme = params.get("theme");
+  const requestedSkin = params.get("skin");
+  const requestedPattern = params.get("pattern");
   const view: PanelView =
     requestedView === "library" ||
     requestedView === "tree" ||
@@ -395,7 +466,23 @@ export function createPreviewBridge(): PreviewBridge {
       ? requestedView
       : "panel";
   const theme: ThemePref = requestedTheme === "light" || requestedTheme === "dark" ? requestedTheme : "auto";
-  let status = initialStatus(view, theme);
+  const skin: SkinPref =
+    requestedSkin === "dusk" ||
+    requestedSkin === "blossom" ||
+    requestedSkin === "tide" ||
+    requestedSkin === "violet" ||
+    requestedSkin === "silver"
+      ? requestedSkin
+      : "jade";
+  const pattern: PatternPref =
+    requestedPattern === "dots" ||
+    requestedPattern === "grid" ||
+    requestedPattern === "waves" ||
+    requestedPattern === "diagonal" ||
+    requestedPattern === "aurora"
+      ? requestedPattern
+      : "none";
+  let status = initialStatus(view, theme, skin, pattern);
   const statusListeners: ((s: DebugStatus) => void)[] = [];
   const toastListeners: ((t: { text: string; kind: "ok" | "error" }) => void)[] = [];
 
@@ -481,6 +568,11 @@ export function createPreviewBridge(): PreviewBridge {
     },
     async setTheme(theme: ThemePref): Promise<DebugStatus> {
       status = { ...status, settings: { ...status.settings, theme } };
+      emit();
+      return snapshot();
+    },
+    async setAppearance(patch: AppearancePatch): Promise<DebugStatus> {
+      status = { ...status, settings: { ...status.settings, ...patch } };
       emit();
       return snapshot();
     },
@@ -664,6 +756,115 @@ export function createPreviewBridge(): PreviewBridge {
       if (hit) toast(`预览模式：继续用「${hit.name}」`);
       return snapshot();
     },
+    async createPersona(input): Promise<string> {
+      const studio = status.personaStudio;
+      if (!studio) return "";
+      const preset = isPersonaType(input?.preset) ? input.preset : "ENFP";
+      const profile = createPersonaProfile(preset);
+      const id = `preview-persona-${Date.now()}`;
+      const used = new Set(studio.personas.map((item) => item.name));
+      let name = input?.name?.trim() || studio.presets.find((item) => item.id === preset)?.name || "新性格";
+      if (used.has(name)) {
+        let index = 2;
+        while (used.has(`${name} ${index}`)) index += 1;
+        name = `${name} ${index}`;
+      }
+      status = {
+        ...status,
+        personaStudio: {
+          ...studio,
+          personas: [
+            ...studio.personas,
+            { id, name, type: personaType(profile), profile },
+          ],
+        },
+      };
+      emit();
+      return id;
+    },
+    async renamePersona(personaId: string, name: string): Promise<DebugStatus> {
+      const studio = status.personaStudio;
+      const clean = name.trim();
+      if (studio && clean) {
+        status = {
+          ...status,
+          personaStudio: {
+            ...studio,
+            personas: studio.personas.map((persona) =>
+              persona.id === personaId ? { ...persona, name: clean } : persona,
+            ),
+          },
+        };
+        emit();
+      }
+      return snapshot();
+    },
+    async deletePersona(personaId: string): Promise<DebugStatus> {
+      const studio = status.personaStudio;
+      if (studio) {
+        status = {
+          ...status,
+          personaStudio: {
+            ...studio,
+            personas: studio.personas.filter((persona) => persona.id !== personaId),
+            bindings: studio.bindings.map((binding) =>
+              binding.personaId === personaId ? { ...binding, personaId: undefined } : binding,
+            ),
+          },
+        };
+        emit();
+      }
+      return snapshot();
+    },
+    async setPersona(update: PersonaUpdate): Promise<DebugStatus> {
+      const studio = status.personaStudio;
+      const target = studio?.personas.find((persona) => persona.id === update.personaId);
+      if (studio && target) {
+        let profile = target.profile;
+        if ("preset" in update && isPersonaType(update.preset)) {
+          profile = createPersonaProfile(update.preset);
+        } else if ("traits" in update) {
+          profile = updatePersonaTraits(profile, update.traits);
+        }
+        status = {
+          ...status,
+          personaStudio: {
+            ...studio,
+            personas: studio.personas.map((persona) =>
+              persona.id === update.personaId
+                ? { ...persona, type: personaType(profile), profile }
+                : persona,
+            ),
+          },
+        };
+        emit();
+      }
+      return snapshot();
+    },
+    async bindPersona(packageId: string, personaId: string | null): Promise<DebugStatus> {
+      const studio = status.personaStudio;
+      if (studio) {
+        const exists = studio.bindings.some((binding) => binding.packageId === packageId);
+        const next = studio.bindings.map((binding) =>
+          binding.packageId === packageId
+            ? { ...binding, personaId: personaId ?? undefined }
+            : binding,
+        );
+        if (!exists) {
+          next.push({
+            packageId,
+            roleId: `preview-role-${packageId}`,
+            personaId: personaId ?? undefined,
+          });
+        }
+        status = {
+          ...status,
+          personaStudio: { ...studio, bindings: next },
+        };
+        emit();
+      }
+      return snapshot();
+    },
     async importPack() {
       await delay(260);
       return {
@@ -817,6 +1018,104 @@ export function createPreviewBridge(): PreviewBridge {
     },
     onToast(cb): void {
       toastListeners.push(cb);
+    },
+    async saveModelConfig(input) {
+      const previous = status.model;
+      const addressChanged = previous?.config?.baseUrl !== input.baseUrl.trim();
+      const next: ModelStatus = {
+        configured: true,
+        hasCredential: addressChanged ? false : Boolean(previous?.hasCredential),
+        credentialState: addressChanged ? "missing" : previous?.credentialState ?? "missing",
+        config: {
+          adapterId: "openai-compatible",
+          baseUrl: input.baseUrl.trim(),
+          model: input.model.trim(),
+        },
+        capabilities: {
+          text: { status: "unverified" },
+          structured: { status: "unverified" },
+          vision: { status: "unverified" },
+        },
+      };
+      status = { ...status, model: next };
+      toast(
+        addressChanged
+          ? "预览模式：已保存配置并清除旧凭据"
+          : "预览模式：模型配置只保存在当前会话",
+      );
+      emit();
+      return snapshot();
+    },
+    async setModelCredential(credential) {
+      if (!credential.trim()) {
+        toast("请输入模型凭据", "error");
+        return snapshot();
+      }
+      const current = status.model;
+      if (!current?.configured) {
+        toast("请先保存模型配置", "error");
+        return snapshot();
+      }
+      status = {
+        ...status,
+        model: {
+          ...current,
+          hasCredential: true,
+          credentialState: "stored",
+          capabilities: {
+            text: { status: "unverified" },
+            structured: { status: "unverified" },
+            vision: { status: "unverified" },
+          },
+        },
+      };
+      toast("预览模式：凭据不会写入磁盘，也不会回显");
+      emit();
+      return snapshot();
+    },
+    async clearModelCredential() {
+      const current = status.model;
+      if (!current) return snapshot();
+      status = {
+        ...status,
+        model: {
+          ...current,
+          hasCredential: false,
+          credentialState: "missing",
+          capabilities: {
+            text: { status: "unverified" },
+            structured: { status: "unverified" },
+            vision: { status: "unverified" },
+          },
+        },
+      };
+      toast("预览模式：已模拟移除凭据");
+      emit();
+      return snapshot();
+    },
+    async checkModelCapability(capability, image) {
+      const current = status.model;
+      if (!current?.configured || !current.hasCredential) {
+        toast("先保存模型配置和凭据", "error");
+        return snapshot();
+      }
+      if (capability === "vision" && !image) {
+        toast("视觉能力检查需要测试图", "error");
+        return snapshot();
+      }
+      status = {
+        ...status,
+        model: {
+          ...current,
+          capabilities: {
+            ...current.capabilities,
+            [capability]: { status: "verified", checkedAt: Date.now() },
+          },
+        },
+      };
+      toast("预览模式：已模拟能力检查通过");
+      emit();
+      return snapshot();
     },
     minimizePanel(): void {
       toast("预览模式：窗口不会最小化");

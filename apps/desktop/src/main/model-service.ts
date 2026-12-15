@@ -1,0 +1,500 @@
+/**
+ * 用户模型服务：持久化非敏感配置、管理本机凭据、执行能力检查与方案请求。
+ *
+ * 模型配置不进入 settings.json，因此不会随 GitHub 同步；凭据只进 safeStorage
+ * 加密文件，状态与返回值都不包含明文。能力检查按配置目标保存，地址、模型或
+ * 凭据变化都会使旧结果失效。
+ */
+
+import { readFile } from "node:fs/promises";
+
+import type { ModelPromptContext } from "@desktop-pet/core";
+
+import {
+  MODEL_CAPABILITIES,
+  OPENAI_COMPATIBLE_ADAPTER_ID,
+  type ModelCapabilityKey,
+  type ModelCapabilityState,
+  type ModelCredentialState,
+  type ModelStatus,
+} from "../shared/model";
+import { writeFileAtomic } from "./atomic-file";
+import {
+  OpenAiCompatibleModelAdapter,
+  type ModelFailure,
+  type ModelFetch,
+  type ModelProposalResult,
+} from "./model-adapter";
+import { ModelCredentialStore, type CredentialReadResult } from "./model-credential-store";
+import {
+  DEFAULT_MODEL_TIMEOUT_MS,
+  ModelInputError,
+  modelConfigView,
+  modelTargetFingerprint,
+  normalizeModelBaseUrl,
+  normalizeModelCredential,
+  normalizeModelName,
+  parseModelConfigInput,
+  parseModelImage,
+} from "./model-target";
+import type { ModelConfigView } from "../shared/model";
+
+interface PersistedCheck {
+  status: "verified" | "failed";
+  checkedAt: number;
+  error?: string;
+}
+
+interface PersistedModelConfig extends ModelConfigView {
+  version: 1;
+  targetFingerprint: string;
+  checks: Partial<Record<ModelCapabilityKey, PersistedCheck>>;
+}
+
+interface CredentialSnapshot {
+  state: ModelCredentialState;
+  hasCredential: boolean;
+  error?: string;
+}
+
+type PreparedTarget =
+  | {
+      ok: true;
+      config: ModelConfigView;
+      generation: number;
+      credential: string;
+    }
+  | { ok: false; message: string };
+
+export interface ModelServiceOptions {
+  configFile: string;
+  credentialFile: string;
+  fetchImpl: ModelFetch;
+  timeoutMs?: number;
+  now?: () => number;
+}
+
+function emptyCapabilities(): Record<ModelCapabilityKey, ModelCapabilityState> {
+  return {
+    text: { status: "unverified" },
+    structured: { status: "unverified" },
+    vision: { status: "unverified" },
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseCapability(raw: unknown): ModelCapabilityKey {
+  if (
+    typeof raw === "string" &&
+    (MODEL_CAPABILITIES as readonly string[]).includes(raw)
+  ) {
+    return raw as ModelCapabilityKey;
+  }
+  throw new ModelInputError("未知的模型能力类型");
+}
+
+function storedError(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.trim().replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 240);
+  return text || undefined;
+}
+
+function credentialSnapshot(result: CredentialReadResult): CredentialSnapshot {
+  if (result.value) {
+    return { state: "stored", hasCredential: true };
+  }
+  if (result.unavailable) {
+    return {
+      state: "unavailable",
+      hasCredential: false,
+      ...(result.error ? { error: result.error } : {}),
+    };
+  }
+  if (result.error) {
+    return {
+      state: "error",
+      hasCredential: false,
+      error: result.error,
+    };
+  }
+  return { state: "missing", hasCredential: false };
+}
+
+function copyFailure(result: ModelFailure): ModelFailure {
+  return { ok: false, code: result.code, message: result.message };
+}
+
+export class ModelService {
+  private readonly adapter: OpenAiCompatibleModelAdapter;
+  private readonly credentialStore: ModelCredentialStore;
+  private loaded: Promise<void> | undefined;
+  private mutationTail: Promise<void> = Promise.resolve();
+  private generation = 0;
+  private config: ModelConfigView | undefined;
+  private checks: Partial<Record<ModelCapabilityKey, PersistedCheck>> = {};
+  private credential: CredentialSnapshot = { state: "missing", hasCredential: false };
+  private configError: string | undefined;
+
+  constructor(private readonly options: ModelServiceOptions) {
+    this.adapter = new OpenAiCompatibleModelAdapter(
+      options.fetchImpl,
+      options.timeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS,
+    );
+    this.credentialStore = new ModelCredentialStore(options.credentialFile);
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.mutationTail.then(task, task);
+    this.mutationTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private ensureLoaded(): Promise<void> {
+    if (!this.loaded) this.loaded = this.load();
+    return this.loaded;
+  }
+
+  private async load(): Promise<void> {
+    this.config = undefined;
+    this.checks = {};
+    this.configError = undefined;
+    try {
+      const text = await readFile(this.options.configFile, "utf8");
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed) || parsed.version !== 1) {
+        throw new Error("unsupported model config");
+      }
+      if (parsed.adapterId !== OPENAI_COMPATIBLE_ADAPTER_ID) {
+        throw new Error("unsupported model adapter");
+      }
+      const config = modelConfigView(
+        normalizeModelBaseUrl(parsed.baseUrl),
+        normalizeModelName(parsed.model),
+      );
+      const fingerprint = modelTargetFingerprint(config);
+      if (parsed.targetFingerprint !== fingerprint) {
+        throw new Error("model config fingerprint mismatch");
+      }
+      const checks: Partial<Record<ModelCapabilityKey, PersistedCheck>> = {};
+      if (isRecord(parsed.checks)) {
+        for (const key of MODEL_CAPABILITIES) {
+          const raw = parsed.checks[key];
+          if (!isRecord(raw)) continue;
+          if (
+            (raw.status !== "verified" && raw.status !== "failed") ||
+            typeof raw.checkedAt !== "number" ||
+            !Number.isFinite(raw.checkedAt)
+          ) {
+            continue;
+          }
+          const error = raw.status === "failed" ? storedError(raw.error) : undefined;
+          checks[key] = {
+            status: raw.status,
+            checkedAt: raw.checkedAt,
+            ...(error ? { error } : {}),
+          };
+        }
+      }
+      this.config = config;
+      this.checks = checks;
+    } catch (error) {
+      const code = isRecord(error) && "code" in error ? String(error.code) : "";
+      if (code === "ENOENT") {
+        this.configError = undefined;
+      } else {
+        this.configError =
+          code === "EACCES" || code === "EPERM"
+            ? "无法读取模型配置，请检查文件权限"
+            : "模型配置文件损坏或格式过旧，请重新保存配置";
+      }
+    }
+    await this.refreshCredential();
+  }
+
+  private async refreshCredential(): Promise<void> {
+    this.credential = credentialSnapshot(await this.credentialStore.read());
+  }
+
+  private clearChecks(): void {
+    this.checks = {};
+  }
+
+  private capabilities(): Record<ModelCapabilityKey, ModelCapabilityState> {
+    const out = emptyCapabilities();
+    for (const key of MODEL_CAPABILITIES) {
+      const item = this.checks[key];
+      if (!item) continue;
+      out[key] = {
+        status: item.status,
+        checkedAt: item.checkedAt,
+        ...(item.error ? { error: item.error } : {}),
+      };
+    }
+    return out;
+  }
+
+  private status(): ModelStatus {
+    return {
+      configured: Boolean(this.config),
+      ...(this.configError ? { configError: this.configError } : {}),
+      hasCredential: this.credential.hasCredential,
+      credentialState: this.credential.state,
+      ...(this.credential.error ? { credentialError: this.credential.error } : {}),
+      ...(this.config ? { config: { ...this.config } } : {}),
+      capabilities: this.capabilities(),
+    };
+  }
+
+  private persisted(): PersistedModelConfig | undefined {
+    if (!this.config) return undefined;
+    const checks: Partial<Record<ModelCapabilityKey, PersistedCheck>> = {};
+    for (const key of MODEL_CAPABILITIES) {
+      const item = this.checks[key];
+      if (!item) continue;
+      checks[key] = {
+        status: item.status,
+        checkedAt: item.checkedAt,
+        ...(item.error ? { error: item.error } : {}),
+      };
+    }
+    return {
+      version: 1,
+      ...this.config,
+      targetFingerprint: modelTargetFingerprint(this.config),
+      checks,
+    };
+  }
+
+  private async persist(): Promise<void> {
+    const data = this.persisted();
+    if (!data) return;
+    await writeFileAtomic(this.options.configFile, `${JSON.stringify(data, null, 2)}\n`);
+  }
+
+  async getStatus(): Promise<ModelStatus> {
+    await this.ensureLoaded();
+    return this.status();
+  }
+
+  async saveConfig(raw: unknown): Promise<ModelStatus> {
+    const input = parseModelConfigInput(raw);
+    return this.enqueue(async () => {
+      await this.ensureLoaded();
+      const previous = this.config;
+      const previousError = this.configError;
+      const unchanged =
+        previous !== undefined &&
+        previous.baseUrl === input.baseUrl &&
+        previous.model === input.model;
+      if (unchanged) {
+        await this.refreshCredential();
+        return this.status();
+      }
+
+      const nextConfig = modelConfigView(input.baseUrl, input.model);
+      const addressChanged = !previous || previous.baseUrl !== input.baseUrl || Boolean(previousError);
+      if (addressChanged) {
+        await this.credentialStore.clear();
+      }
+
+      const previousChecks = this.checks;
+      const previousCredential = this.credential;
+      this.config = nextConfig;
+      this.checks = {};
+      this.configError = undefined;
+      this.generation += 1;
+      try {
+        await this.persist();
+      } catch {
+        this.config = previous;
+        this.checks = addressChanged ? {} : previousChecks;
+        this.configError = previousError;
+        this.credential = addressChanged
+          ? { state: "missing", hasCredential: false }
+          : previousCredential;
+        await this.refreshCredential();
+        if (previous && addressChanged) {
+          try {
+            await this.persist();
+          } catch {
+            /* 旧文件仍在磁盘上；内存已回滚，失败原因由下面统一返回 */
+          }
+        }
+        throw new Error("模型配置写入失败，请检查磁盘权限或剩余空间");
+      }
+      await this.refreshCredential();
+      return this.status();
+    });
+  }
+
+  async setCredential(raw: unknown): Promise<ModelStatus> {
+    const credential = normalizeModelCredential(raw);
+    return this.enqueue(async () => {
+      await this.ensureLoaded();
+      if (!this.config) throw new Error("请先保存模型服务地址和模型名");
+
+      this.generation += 1;
+      const previousChecks = this.checks;
+      this.clearChecks();
+      try {
+        await this.persist();
+      } catch {
+        this.checks = previousChecks;
+        throw new Error("模型配置写入失败，凭据未变更");
+      }
+      try {
+        await this.credentialStore.set(credential);
+      } catch (error) {
+        await this.refreshCredential();
+        throw error;
+      }
+      await this.refreshCredential();
+      return this.status();
+    });
+  }
+
+  async clearCredential(): Promise<ModelStatus> {
+    return this.enqueue(async () => {
+      await this.ensureLoaded();
+      this.generation += 1;
+      const previousChecks = this.checks;
+      this.clearChecks();
+      if (this.config) {
+        try {
+          await this.persist();
+        } catch {
+          this.checks = previousChecks;
+          throw new Error("模型配置写入失败，凭据未移除");
+        }
+      }
+      await this.credentialStore.clear();
+      await this.refreshCredential();
+      return this.status();
+    });
+  }
+
+  private async readCredentialForRequest(): Promise<string | undefined> {
+    const result = await this.credentialStore.read();
+    this.credential = credentialSnapshot(result);
+    return result.value;
+  }
+
+  /**
+   * 在同一串行区里取得配置、代号和凭据，保证发送请求时两者属于同一个目标。
+   * 真正的网络等待放在串行区之外，用户保存配置不会被模型响应阻塞。
+   */
+  private snapshotTarget(requireStructured: boolean): Promise<PreparedTarget> {
+    return this.enqueue(async () => {
+      await this.ensureLoaded();
+      if (!this.config) {
+        return { ok: false, message: "请先保存模型配置并填写凭据" };
+      }
+      if (requireStructured && this.checks.structured?.status !== "verified") {
+        return {
+          ok: false,
+          message: "结构化方案能力尚未通过检查，本次不请求模型",
+        };
+      }
+      const config = { ...this.config };
+      const generation = this.generation;
+      const credential = await this.readCredentialForRequest();
+      if (!credential) {
+        return {
+          ok: false,
+          message: this.credential.error ?? "请先保存模型凭据",
+        };
+      }
+      return { ok: true, config, generation, credential };
+    });
+  }
+
+  async checkCapability(rawCapability: unknown, rawImage?: unknown): Promise<ModelStatus> {
+    const capability = parseCapability(rawCapability);
+    if (capability === "vision") {
+      if (rawImage === undefined) {
+        throw new ModelInputError("视觉能力检查必须选择一张测试图");
+      }
+    } else if (rawImage !== undefined) {
+      throw new ModelInputError("只有视觉能力检查可以附带图片");
+    }
+    const image = capability === "vision" ? parseModelImage(rawImage) : undefined;
+
+    const prepared = await this.snapshotTarget(false);
+    if (!prepared.ok) throw new Error(prepared.message);
+    const result = await this.adapter.probe(
+      capability,
+      { config: prepared.config, credential: prepared.credential },
+      image,
+    );
+
+    return this.enqueue(async () => {
+      if (
+        this.generation !== prepared.generation ||
+        !this.config ||
+        this.config.baseUrl !== prepared.config.baseUrl ||
+        this.config.model !== prepared.config.model
+      ) {
+        return this.status();
+      }
+
+      this.checks = {
+        ...this.checks,
+        [capability]: result.ok
+          ? { status: "verified", checkedAt: this.now() }
+          : {
+              status: "failed",
+              checkedAt: this.now(),
+              error: storedError(result.message) ?? "能力检查未通过",
+            },
+      };
+      await this.persist();
+      return this.status();
+    });
+  }
+
+  /**
+   * 供主动链路取得严格 JSON 方案。只有结构化能力检查通过后才会发起请求。
+   */
+  async propose(
+    context: ModelPromptContext,
+    signal?: AbortSignal,
+  ): Promise<ModelProposalResult> {
+    if (
+      !context ||
+      context.version !== 1 ||
+      typeof context.system !== "string" ||
+      typeof context.user !== "string"
+    ) {
+      throw new ModelInputError("模型上下文格式无效");
+    }
+    const prepared = await this.snapshotTarget(true);
+    if (!prepared.ok) {
+      return { ok: false, code: "unavailable", message: prepared.message };
+    }
+    const result = await this.adapter.propose(
+      context,
+      { config: prepared.config, credential: prepared.credential },
+      signal,
+    );
+    if (this.generation !== prepared.generation) {
+      return {
+        ok: false,
+        code: "cancelled",
+        message: "模型配置已变更，本次结果已丢弃",
+      };
+    }
+    return result.ok
+      ? { ok: true, proposal: result.proposal }
+      : copyFailure(result);
+  }
+}
