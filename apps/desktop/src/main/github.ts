@@ -303,18 +303,27 @@ export class GitHubClient {
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       throwIfAborted(init.signal);
-      const timeout = AbortSignal.timeout(this.retry.timeoutMs);
-      const requestSignal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+      const timeout = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        timeout.abort();
+      }, this.retry.timeoutMs);
+      const requestSignal = init.signal
+        ? AbortSignal.any([init.signal, timeout.signal])
+        : timeout.signal;
       let res: FetchResponse;
+      let responseArrived = false;
       try {
         res = await this.fetchImpl(url, {
           ...init,
           headers,
           signal: requestSignal,
         });
+        responseArrived = true;
       } catch (error) {
         if (init.signal?.aborted) throw abortError(init.signal);
-        const reason: GitHubRequestFailureReason = timeout.aborted ? "timeout" : "network";
+        const reason: GitHubRequestFailureReason = timedOut ? "timeout" : "network";
         const message = `${policy.label}失败：${
           reason === "timeout"
             ? "请求超时"
@@ -353,6 +362,9 @@ export class GitHubClient {
           0,
           attempt,
         );
+      } finally {
+        if (responseArrived) timer.unref?.();
+        else clearTimeout(timer);
       }
 
       if (init.signal?.aborted) throw abortError(init.signal);
