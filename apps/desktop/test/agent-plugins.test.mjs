@@ -193,7 +193,7 @@ test("每个 Agent 自己声明唯一的连接插件与动作", () => {
   assert.ok(vetta.installSteps.length >= 2);
   assert.equal(vetta.actions.includes("open-folder"), true);
   assert.equal(dsh.capabilities.includes("approvals"), true);
-  assert.deepEqual(codex.actions, ["link", "unlink"]);
+  assert.deepEqual(codex.actions, ["link", "unlink", "uninstall"]);
 });
 
 test("编排层把各适配器持有的连接插件汇总成统一目录", () => {
@@ -216,6 +216,7 @@ test("观察者插件详情携带自己的会话、位置与桥接能力", async
   const list = await buildAgentPlugins({
     agents: agents(),
     definitions: makeDefinitions(),
+    isPluginInstalled: () => true,
   });
   const dsh = list.find((p) => p.id === "deepseek-harness");
   assert.equal(dsh.kind, "observer");
@@ -244,6 +245,7 @@ test("open-vetta 使用自己的桥接插件、版本与会话", async () => {
       })),
     }),
     definitions: makeDefinitions(),
+    isPluginInstalled: () => true,
   });
   const vetta = list.find((p) => p.id === "open-vetta");
   assert.equal(vetta.kind, "reporter");
@@ -255,7 +257,14 @@ test("open-vetta 使用自己的桥接插件、版本与会话", async () => {
   assert.equal(vetta.latestVersion, "0.1.1");
   assert.equal(vetta.updateAvailable, true);
   assert.equal(vetta.sessions.length, 1);
-  assert.deepEqual(vetta.actions, ["link", "unlink", "check", "install", "open-folder"]);
+  assert.deepEqual(vetta.actions, [
+    "link",
+    "unlink",
+    "uninstall",
+    "check",
+    "install",
+    "open-folder",
+  ]);
   assert.equal(vetta.actionLabels.install, "下载安装包");
 });
 
@@ -263,6 +272,7 @@ test("总闸关闭时不下发链接/断开动作", async () => {
   const list = await buildAgentPlugins({
     agents: agents({ enabled: false }),
     definitions: makeDefinitions(),
+    isPluginInstalled: () => true,
   });
   for (const p of list) {
     assert.equal(p.actions.includes("link"), false);
@@ -274,6 +284,7 @@ test("桥接未连接时不暴露审批与终止能力", async () => {
   const list = await buildAgentPlugins({
     agents: agents(),
     definitions: makeDefinitions({ bridgeConnected: false }),
+    isPluginInstalled: () => true,
   });
   const dsh = list.find((p) => p.id === "deepseek-harness");
   assert.equal(dsh.approvals, undefined);
@@ -305,6 +316,7 @@ test("替换连接插件只改实现：视图与动作自动跟随，无需改�
       ),
     }),
     definitions: [definition],
+    isPluginInstalled: () => true,
   });
   const codex = list.find((p) => p.id === "codex");
   assert.equal(codex.summary, "替换后的 Codex 连接方式");
@@ -315,6 +327,28 @@ test("替换连接插件只改实现：视图与动作自动跟随，无需改�
 
   const result = await dispatchAgentPluginAction([definition], "codex", "check");
   assert.deepEqual(result, { ok: true, message: "custom:check" });
+});
+
+test("默认未安装：视图如实标记并阻止把运行态当成已连接", async () => {
+  const list = await buildAgentPlugins({
+    agents: agents({
+      linkedAdapterId: null,
+      adapters: agents().adapters.map((a) => ({
+        ...a,
+        enabled: false,
+        running: false,
+      })),
+      sessions: [],
+    }),
+    definitions: makeDefinitions(),
+    isPluginInstalled: () => false,
+  });
+  for (const plugin of list) {
+    assert.equal(plugin.installed, false);
+    assert.equal(plugin.connected, false);
+    assert.equal(plugin.linked, false);
+    assert.match(plugin.status, /尚未安装/);
+  }
 });
 
 test("装配层按 Agent id 替换连接插件，统一目录与动作分发自动跟随", async () => {

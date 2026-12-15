@@ -41,6 +41,8 @@ export interface AgentHostOptions {
   activeWindowMs?: number;
   /** 清理陈旧会话的周期（默认 30s）。 */
   sweepMs?: number;
+  /** 插件安装态门槛；默认放行，生产路径由本机安装账本提供。 */
+  isPluginInstalled?: (id: string) => boolean;
 }
 
 interface AdapterRuntime {
@@ -79,7 +81,9 @@ export class AgentHost {
   private linkedId(): string | undefined {
     const s = this.opts.settings();
     const id = s.linkedAdapterId ?? undefined;
-    return typeof id === "string" && id.trim() ? id.trim() : undefined;
+    if (typeof id !== "string" || !id.trim()) return undefined;
+    const clean = id.trim();
+    return (this.opts.isPluginInstalled?.(clean) ?? true) ? clean : undefined;
   }
 
   private isEnabled(id: string): boolean {

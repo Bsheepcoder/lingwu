@@ -1,8 +1,9 @@
 /**
  * DeepSeek Harness 的连接插件。
  *
- * 只读观察是默认底座；可选的 lingwu-plugin-dsh 由这里负责检查、安装、审批与会话
- * 控制。适配器只注入桥接客户端与插件服务，灵坞其余层只看到统一的连接插件接口。
+ * 连接时按需安装灵坞本机的只读观察插件；可选的 lingwu-plugin-dsh 由这里负责检查、
+ * 安装、审批与会话控制。适配器只注入桥接客户端与插件服务，灵坞其余层只看到统一
+ * 的连接插件接口。
  */
 
 import type {
@@ -35,7 +36,7 @@ function errorText(error: unknown): string {
 export function createDeepSeekHarnessPlugin(
   opts: DeepSeekHarnessPluginOptions = {},
 ): AgentConnectionPlugin {
-  const actions: AgentPluginActionId[] = ["link", "unlink"];
+  const actions: AgentPluginActionId[] = ["link", "unlink", "uninstall"];
   if (opts.service) actions.push("check", "install");
   if (opts.openAgent) actions.push("open");
   if (opts.bridge) actions.push("cancel-session");
@@ -47,6 +48,8 @@ export function createDeepSeekHarnessPlugin(
     const bridge = opts.bridge?.snapshot();
     const connected = bridge?.connected === true;
     let state: AgentPluginInspection = {
+      installed: runtime.running,
+      connected: runtime.running,
       ...(runtime.detail ? { status: runtime.detail } : {}),
       ...(runtime.lastError ? { error: runtime.lastError } : {}),
     };
@@ -56,18 +59,21 @@ export function createDeepSeekHarnessPlugin(
       const parts: string[] = [];
       if (runtime.detail) parts.push(runtime.detail);
       if (!p.profileReady) parts.push("先启动一次 DeepSeek Harness 生成 desktop profile");
-      if (!p.installed) parts.push("桥接插件未安装");
+      if (!p.installed) parts.push("可选桥接插件未安装");
       else {
-        parts.push(`桥接插件 v${p.installedVersion ?? "?"}`);
+        parts.push(`可选桥接插件 v${p.installedVersion ?? "?"}`);
         if (p.updateAvailable) parts.push(`有更新 v${p.latestVersion}`);
         if (!p.enabled) parts.push("未登记到 desktop profile（重装可修复）");
       }
       if (p.restartRequired) parts.push("重启 DSH 后生效");
       state = {
+        installed: p.installed || runtime.running,
+        connected: runtime.running,
         ...(parts.length ? { status: parts.join(" · ") } : {}),
         ...(p.installedVersion ? { version: p.installedVersion } : {}),
         ...(p.latestVersion ? { latestVersion: p.latestVersion } : {}),
         updateAvailable: p.updateAvailable,
+        ...(p.restartRequired ? { restartRequired: true } : {}),
         ...(p.error ? { error: p.error } : runtime.lastError ? { error: runtime.lastError } : {}),
       };
     }
@@ -114,7 +120,8 @@ export function createDeepSeekHarnessPlugin(
   return {
     descriptor: {
       kind: "observer",
-      summary: "只读观察会话投影，零配置；装了桥接插件后可读取审批与过程，并支持终止回合。",
+      summary:
+        "连接时安装本机观察插件，只读会话投影；可另装桥接插件读取审批与过程，并支持终止回合。",
       observePath: "~/.dsh/storages/session_projcache/sessions",
       actions,
       actionLabels: {
@@ -125,6 +132,10 @@ export function createDeepSeekHarnessPlugin(
       capabilities,
     },
     inspect,
+    prepare: async () => ({
+      ok: true,
+      message: "只读观察插件已准备安装，可随后读取 DeepSeek Harness 会话投影",
+    }),
     execute,
   };
 }

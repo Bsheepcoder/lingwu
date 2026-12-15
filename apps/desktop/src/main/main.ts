@@ -54,6 +54,8 @@ import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { createAgentHost } from "./agents";
 import { buildAgentPlugins } from "./agents/plugin-view";
+import { AgentPluginLifecycle } from "./agents/plugin-lifecycle";
+import { AgentPluginStore } from "./agents/plugin-store";
 import {
   dispatchAgentPluginAction,
   isAgentPluginActionId,
@@ -336,6 +338,9 @@ function boot(): void {
 
   // Agent 接入：装配适配器与宿主能力；连接方式、状态与动作由各适配器自己的插件实现。
   const dshBridge = new DshBridgeClient();
+  const agentPluginStore = new AgentPluginStore(
+    path.join(userData, "agent-plugins", "installed.json"),
+  );
   const dshPluginService = new DshPluginService({ fetchImpl: netFetch });
   const openVettaPluginService = new PluginVettaService({
     fetchImpl: netFetch,
@@ -347,6 +352,7 @@ function boot(): void {
     onChange: () => void panel?.pushStatus(),
     // 会话表是唯一真相：投影给感知层，避免两套 Agent 模型分叉。
     onSessions: (facts) => perception?.setAgents(facts),
+    isPluginInstalled: (id) => agentPluginStore.isInstalled(id),
     dshBridge,
     dshPluginService,
     openDsh: async () => {
@@ -362,6 +368,23 @@ function boot(): void {
       },
     },
   });
+  const syncDshBridge = (): void => {
+    const current = agents.status();
+    if (current.enabled && current.linkedAdapterId === "deepseek-harness") dshBridge.start();
+    else dshBridge.stop();
+  };
+  const applyAgentSettings = async (): Promise<void> => {
+    await agents.applySettings();
+    syncDshBridge();
+  };
+  const agentPluginLifecycle = new AgentPluginLifecycle({
+    definitions: () => agents.pluginDefinitions(),
+    store: agentPluginStore,
+    linkedId: () => settings.all().agents?.linkedAdapterId,
+    enabled: () => settings.all().agents?.enabled === true,
+    setLink: (id) => settings.setAgentLink(id),
+    apply: applyAgentSettings,
+  });
 
   /**
    * Agent 状态 + 接入插件列表。
@@ -376,6 +399,7 @@ function boot(): void {
       plugins: await buildAgentPlugins({
         agents: base,
         definitions: agents.pluginDefinitions(),
+        isPluginInstalled: (id) => agentPluginLifecycle.isInstalled(id),
       }),
     };
   };
@@ -622,6 +646,7 @@ function boot(): void {
     installAppMenu();
 
     await settings.load();
+    await agentPluginLifecycle.init();
     await updates.init();
     await updates.check();
 
@@ -774,8 +799,7 @@ function boot(): void {
 
     host.start();
     // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。
-    void agents.start();
-    dshBridge.start();
+    void agents.start().then(syncDshBridge);
     // 只在打包态且开启自动检查时才会真正排期（dev 态空转无害）。
     appUpdate.start();
     powerMonitor.on("resume", () => void appUpdate.checkIfStale());
@@ -1286,16 +1310,19 @@ function boot(): void {
   ipcMain.handle("agents:set-enabled", async (_e, on: unknown) => {
     if (typeof on === "boolean") {
       settings.setAgentsEnabled(on);
-      await agents.applySettings();
+      await applyAgentSettings();
     }
     await panel?.pushStatus();
     return status();
   });
 
   ipcMain.handle("agents:set-link", async (_e, adapterId: unknown) => {
-    if (adapterId === null || typeof adapterId === "string") {
-      settings.setAgentLink(adapterId === null ? null : adapterId);
-      await agents.applySettings();
+    if (adapterId === null) {
+      settings.setAgentLink(null);
+      await applyAgentSettings();
+    } else if (typeof adapterId === "string" && adapterId.trim()) {
+      const result = await agentPluginLifecycle.connect(adapterId.trim());
+      if (!result.ok) throw new Error(result.message);
     }
     await panel?.pushStatus();
     return status();
@@ -1303,8 +1330,13 @@ function boot(): void {
 
   ipcMain.handle("agents:adapter-enabled", async (_e, id: unknown, on: unknown) => {
     if (typeof id === "string" && typeof on === "boolean") {
-      settings.setAgentAdapterEnabled(id, on);
-      await agents.applySettings();
+      if (on) {
+        const result = await agentPluginLifecycle.connect(id);
+        if (!result.ok) throw new Error(result.message);
+      } else if (settings.all().agents?.linkedAdapterId === id) {
+        settings.setAgentLink(null);
+        await applyAgentSettings();
+      }
     }
     await panel?.pushStatus();
     return status();
@@ -1316,12 +1348,17 @@ function boot(): void {
       if (typeof id !== "string" || !isAgentPluginActionId(action)) {
         return { ok: false, message: "插件或动作参数不合法" };
       }
-      const result = await dispatchAgentPluginAction(
-        agents.pluginDefinitions(),
-        id,
-        action,
-        payload && typeof payload === "object" ? (payload as AgentPluginActionPayload) : undefined,
-      );
+      const result =
+        action === "uninstall"
+          ? await agentPluginLifecycle.uninstall(id)
+          : await dispatchAgentPluginAction(
+              agents.pluginDefinitions(),
+              id,
+              action,
+              payload && typeof payload === "object"
+                ? (payload as AgentPluginActionPayload)
+                : undefined,
+            );
       await panel?.pushStatus();
       return result;
     },

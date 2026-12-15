@@ -29,6 +29,8 @@ export interface CreateAgentHostOptions {
   onChange?: () => void;
   /** 会话投影给感知层（AgentFacts）；感知服务晚于本函数创建时用闭包读取。 */
   onSessions?: (facts: AgentFacts[]) => void;
+  /** 本机插件安装账本；未安装的 Agent 即使配置里残留链接也不会启动。 */
+  isPluginInstalled?: (id: string) => boolean;
   /** lingwu-plugin-dsh 的本机桥接；没装插件时为空连接，projcache 观察器兜底。 */
   dshBridge?: DshBridgeClient;
   /** lingwu-plugin-dsh 的检查/安装服务；由适配器自己的连接插件持有。 */
@@ -50,6 +52,7 @@ export function createAgentHost(opts: CreateAgentHostOptions): AgentHost {
     settings: () => normalizeAgents(opts.settings().agents),
     onChange: opts.onChange,
     onSessions: opts.onSessions,
+    isPluginInstalled: opts.isPluginInstalled,
   });
   const dshPlugin = opts.plugins?.["deepseek-harness"];
   const codexPlugin = opts.plugins?.codex;

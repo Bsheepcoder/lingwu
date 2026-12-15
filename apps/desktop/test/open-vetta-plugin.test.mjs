@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -97,6 +97,111 @@ test("sha256 不匹配时拒绝下载并记录错误", async () => {
     const st = svc.status({ connected: false });
     assert.equal(st.downloadedPath, undefined);
     assert.match(st.error, /sha256/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("下载完成后新实例可从磁盘恢复安装包，且恢复过程不联网", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lingwu-plugin-"));
+  try {
+    const { fetchImpl } = fetchFixture(manifest());
+    const svc = new PluginVettaService({ fetchImpl, downloadDir: dir, now: () => 123 });
+    await svc.download();
+
+    const again = new PluginVettaService({
+      fetchImpl: async () => {
+        throw new Error("恢复状态不应发起网络请求");
+      },
+      downloadDir: dir,
+    });
+    const st = again.status({ connected: false });
+    assert.equal(st.connected, false);
+    assert.equal(st.downloadedPath, svc.status({ connected: false }).downloadedPath);
+    assert.equal(st.latestVersion, "0.1.0");
+    assert.equal(st.installedVersion, undefined);
+    assert.equal(again.folder(), path.dirname(st.downloadedPath));
+    assert.deepEqual(new Uint8Array(await readFile(st.downloadedPath)), PKG);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("下载元数据损坏或指向缺失文件时安全忽略", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lingwu-plugin-"));
+  try {
+    await writeFile(path.join(dir, ".download.json"), "{ not-json", "utf8");
+    const corrupt = new PluginVettaService({
+      fetchImpl: async () => {
+        throw new Error("不应联网");
+      },
+      downloadDir: dir,
+    });
+    assert.equal(corrupt.status({ connected: false }).downloadedPath, undefined);
+    assert.equal(corrupt.status({ connected: false }).error, undefined);
+    assert.equal(corrupt.folder(), dir);
+
+    await writeFile(
+      path.join(dir, ".download.json"),
+      JSON.stringify({ schema: "lingwu-plugin-download/1", manifest: manifest("0.2.0") }),
+      "utf8",
+    );
+    const stale = new PluginVettaService({
+      fetchImpl: async () => {
+        throw new Error("不应联网");
+      },
+      downloadDir: dir,
+    });
+    assert.equal(stale.status({ connected: false }).downloadedPath, undefined);
+    assert.equal(stale.status({ connected: false }).latestVersion, undefined);
+
+    const tamperedManifest = manifest("0.3.0");
+    const tamperedDir = path.join(dir, "0.3.0");
+    await mkdir(tamperedDir, { recursive: true });
+    await writeFile(
+      path.join(tamperedDir, tamperedManifest.asset.name),
+      new Uint8Array(PKG.byteLength).fill(1),
+    );
+    await writeFile(
+      path.join(dir, ".download.json"),
+      JSON.stringify({ schema: "lingwu-plugin-download/1", manifest: tamperedManifest }),
+      "utf8",
+    );
+    const tampered = new PluginVettaService({
+      fetchImpl: async () => {
+        throw new Error("不应联网");
+      },
+      downloadDir: dir,
+    });
+    assert.equal(tampered.status({ connected: false }).downloadedPath, undefined);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("removeDownload 清理当前安装包与元数据，重启后不会恢复", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "lingwu-plugin-"));
+  try {
+    const { fetchImpl } = fetchFixture(manifest());
+    const svc = new PluginVettaService({ fetchImpl, downloadDir: dir });
+    await svc.download();
+    const downloadedPath = svc.status({ connected: false }).downloadedPath;
+    assert.ok(downloadedPath);
+
+    await svc.removeDownload();
+    assert.equal(svc.status({ connected: false }).downloadedPath, undefined);
+    assert.equal(svc.folder(), dir);
+    await assert.rejects(stat(downloadedPath), /ENOENT/);
+    await assert.rejects(stat(path.join(dir, ".download.json")), /ENOENT/);
+
+    const again = new PluginVettaService({
+      fetchImpl: async () => {
+        throw new Error("不应联网");
+      },
+      downloadDir: dir,
+    });
+    assert.equal(again.status({ connected: false }).downloadedPath, undefined);
+    assert.equal(again.status({ connected: false }).latestVersion, undefined);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

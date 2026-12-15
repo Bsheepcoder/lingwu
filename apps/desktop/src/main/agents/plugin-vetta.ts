@@ -7,7 +7,8 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { readFileSync, statSync } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { OpenVettaPluginStatus } from "../../shared/ipc";
@@ -20,8 +21,11 @@ export const VETTA_PLUGIN_MANIFEST_URL = `https://github.com/${VETTA_PLUGIN_REPO
 export const VETTA_PLUGIN_MANIFEST_FALLBACK = `https://raw.githubusercontent.com/${VETTA_PLUGIN_REPO}/main/latest.json`;
 
 const RELEASE_SCHEMA = "lingwu-plugin-release/1";
+const DOWNLOAD_SCHEMA = "lingwu-plugin-download/1";
+const DOWNLOAD_META_FILE = ".download.json";
 const SHA256_RE = /^[0-9a-f]{64}$/i;
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const PACKAGE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.vettapkg$/;
 
 export interface PluginReleaseAsset {
   name: string;
@@ -69,7 +73,7 @@ export function parsePluginRelease(raw: unknown): PluginReleaseManifest {
   const name = typeof a.name === "string" ? a.name.trim() : "";
   const url = typeof a.url === "string" ? a.url.trim() : "";
   const sha256 = typeof a.sha256 === "string" ? a.sha256.trim() : "";
-  if (!name || !name.endsWith(".vettapkg")) throw new Error("插件安装包名必须是 .vettapkg");
+  if (!name || !PACKAGE_NAME_RE.test(name)) throw new Error("插件安装包名必须是合法的 .vettapkg");
   if (!/^https:\/\//i.test(url)) throw new Error("插件安装包地址必须是 HTTPS");
   if (!SHA256_RE.test(sha256)) throw new Error("插件安装包缺少合法 sha256");
   const size = typeof a.size === "number" && Number.isFinite(a.size) && a.size > 0 ? a.size : undefined;
@@ -104,6 +108,65 @@ export class PluginVettaService {
     this.manifestUrl = opts.manifestUrl ?? VETTA_PLUGIN_MANIFEST_URL;
     this.now = opts.now ?? (() => Date.now());
     this.timeoutMs = opts.timeoutMs ?? 15_000;
+    this.restoreDownload();
+  }
+
+  private metaPath(): string {
+    return path.join(this.downloadDir, DOWNLOAD_META_FILE);
+  }
+
+  private destinationFor(manifest: PluginReleaseManifest): string {
+    const root = path.resolve(this.downloadDir);
+    const dest = path.resolve(root, manifest.version, manifest.asset.name);
+    if (path.dirname(dest) !== path.join(root, manifest.version)) {
+      throw new Error("插件安装包落盘路径不合法");
+    }
+    return dest;
+  }
+
+  /** 从上次成功下载的元数据恢复安装包；损坏或文件丢失时静默忽略。 */
+  private restoreDownload(): void {
+    try {
+      const raw = JSON.parse(readFileSync(this.metaPath(), "utf8")) as unknown;
+      if (!raw || typeof raw !== "object") return;
+      const record = raw as { schema?: unknown; manifest?: unknown };
+      if (record.schema !== DOWNLOAD_SCHEMA) return;
+      const manifest = parsePluginRelease(record.manifest);
+      const dest = this.destinationFor(manifest);
+      const stat = statSync(dest);
+      if (!stat.isFile()) return;
+      if (manifest.asset.size !== undefined && stat.size !== manifest.asset.size) return;
+      const hash = createHash("sha256").update(readFileSync(dest)).digest("hex");
+      if (hash !== manifest.asset.sha256.toLowerCase()) return;
+      this.latest = manifest;
+      this.downloadedPath = dest;
+    } catch {
+      /* 首次运行、元数据损坏或安装包已被清理：都按没有下载过处理。 */
+    }
+  }
+
+  private async persistDownload(manifest: PluginReleaseManifest): Promise<void> {
+    const meta = this.metaPath();
+    const tmp = `${meta}.${process.pid}-${Date.now()}.tmp`;
+    try {
+      await writeFile(
+        tmp,
+        `${JSON.stringify({ schema: DOWNLOAD_SCHEMA, manifest }, null, 2)}\n`,
+        "utf8",
+      );
+      await rename(tmp, meta);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
+  }
+
+  private async removeDownloadedDir(file: string | undefined): Promise<void> {
+    if (!file) return;
+    const root = path.resolve(this.downloadDir);
+    const dir = path.dirname(path.resolve(file));
+    if (dir === root || !dir.startsWith(`${root}${path.sep}`)) return;
+    await rm(dir, { recursive: true, force: true });
   }
 
   status(adapter: AdapterHandshake): OpenVettaPluginStatus {
@@ -167,6 +230,7 @@ export class PluginVettaService {
       return;
     }
     this.downloading = true;
+    const previous = this.downloadedPath;
     try {
       const res = await this.fetchImpl(manifest.asset.url, {
         method: "GET",
@@ -181,19 +245,32 @@ export class PluginVettaService {
       if (hash !== manifest.asset.sha256.toLowerCase()) {
         throw new Error("安装包 sha256 校验失败");
       }
-      const dir = path.join(this.downloadDir, manifest.version);
+      const dest = this.destinationFor(manifest);
+      const dir = path.dirname(dest);
       await mkdir(dir, { recursive: true });
-      const dest = path.join(dir, manifest.asset.name);
       const tmp = `${dest}.download`;
       await writeFile(tmp, bytes);
-      const { rename } = await import("node:fs/promises");
       await rename(tmp, dest);
+      await this.persistDownload(manifest);
       this.downloadedPath = dest;
+      this.latest = manifest;
       this.error = undefined;
+      if (previous && path.resolve(previous) !== dest) {
+        await this.removeDownloadedDir(previous).catch(() => {});
+      }
     } catch (e) {
       this.error = `下载插件失败：${e instanceof Error ? e.message : String(e)}`;
     } finally {
       this.downloading = false;
     }
+  }
+
+  /** 移除当前已下载的安装包与恢复元数据；下次连接会重新按需下载。 */
+  async removeDownload(): Promise<void> {
+    const file = this.downloadedPath;
+    await rm(this.metaPath(), { force: true });
+    await this.removeDownloadedDir(file);
+    this.downloadedPath = undefined;
+    this.error = undefined;
   }
 }

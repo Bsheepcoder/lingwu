@@ -1389,9 +1389,9 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
 /**
  * Agent 接入：统一列表 + 插件详情。
  *
- * 列表按「观察者插件 / 主动上报插件」分组：前者是灵坞内置的只读观察方案，
- * 后者是某个 Agent 自己的桥接插件（例如 open-vetta 的 lingwu-plugin-vetta）。
- * 每个 Agent 自己声明连接方式与动作，灵坞用同一份接口展示和执行。
+ * 列表按「观察者插件 / 主动上报插件」分组：前者在连接时按需安装到灵坞，
+ * 后者由某个 Agent 自己的桥接插件主动上报（例如 open-vetta）。
+ * 每个 Agent 自己声明安装、连接方式与动作，灵坞用同一份接口展示和执行。
  */
 export function createPluginsView(ctx: ViewContext): ViewInstance {
   const el = makeView("plugins");
@@ -1407,10 +1407,51 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   let selected: string | undefined;
   let sig = "";
   let current: DebugStatus | undefined;
-  const autoChecked = new Set<string>();
 
   const clip = (text: string, max: number): string =>
     text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+  const startConnect = (p: AgentPluginView, trigger: HTMLButtonElement): void => {
+    trigger.disabled = true;
+    void ctx.bridge
+      .setAgentLink(p.id)
+      .then(() =>
+        ctx.toast(
+          p.installed
+            ? `已启用 ${p.name} 接入`
+            : p.install.type === "bridge"
+              ? `安装包已就绪并已启用 ${p.name} 接入`
+              : `已安装并启用 ${p.name} 接入`,
+          "ok",
+        ),
+      )
+      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 连接失败`), "error"))
+      .finally(() => {
+        trigger.disabled = false;
+      });
+  };
+
+  const startDisconnect = (p: AgentPluginView, trigger?: HTMLButtonElement): void => {
+    if (trigger) trigger.disabled = true;
+    void ctx.bridge
+      .setAgentLink(null)
+      .then(() => ctx.toast(`已断开 ${p.name}`, "ok"))
+      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 断开失败`), "error"))
+      .finally(() => {
+        if (trigger) trigger.disabled = false;
+      });
+  };
+
+  const startUninstall = (p: AgentPluginView, trigger: HTMLButtonElement): void => {
+    trigger.disabled = true;
+    void ctx.bridge
+      .runAgentPluginAction(p.id, "uninstall")
+      .then((result) => ctx.toast(result.message, result.ok ? "ok" : "error"))
+      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 卸载失败`), "error"))
+      .finally(() => {
+        trigger.disabled = false;
+      });
+  };
 
   const openList = (): void => {
     selected = undefined;
@@ -1470,18 +1511,29 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       },
     });
     master.set(agents.enabled);
+    const installedCount = agents.plugins.filter((p) => p.installed).length;
     const linkedSummary = !agents.enabled
       ? "总闸已关闭，不会启动任何接入插件"
       : linkedId
         ? `当前链接：${agents.adapters.find((a) => a.id === linkedId)?.displayName ?? linkedId}`
-        : "未链接任何 Agent；桌宠会走自动流转";
+        : installedCount > 0
+          ? `已安装 ${installedCount} 个插件，当前未连接 Agent`
+          : "尚未安装插件；连接 Agent 时会按需安装";
     body.append(
       card("agent-hero", settingRow({ title: "Agent 接入", sub: linkedSummary, control: master.el })),
     );
 
     const groups: { kind: AgentPluginKind; label: string; note: string }[] = [
-      { kind: "observer", label: "观察者插件", note: "随灵坞安装，只读观察，不改 Agent" },
-      { kind: "reporter", label: "主动上报插件", note: "由 Agent 自己的桥接插件主动上报" },
+      {
+        kind: "observer",
+        label: "观察者插件",
+        note: "连接时按需安装到灵坞，只读观察，不改 Agent",
+      },
+      {
+        kind: "reporter",
+        label: "主动上报插件",
+        note: "由 Agent 自己的插件主动上报",
+      },
     ];
     for (const group of groups) {
       const items = agents.plugins.filter((p) => p.kind === group.kind);
@@ -1514,50 +1566,37 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     const row = h("div", { class: `agent-link-card${p.linked ? " active" : ""}` });
     const copy = h("div", { class: "agent-link-copy" });
     const titleRow = h("div", { class: "agent-link-title-row" });
+    const state = pluginStatusState(p, agents.enabled);
     titleRow.append(
       h("span", { class: "agent-link-name", text: p.name }),
       badge(p.kind === "observer" ? "观察者" : "主动上报", p.kind === "observer" ? "muted" : "default"),
-      badge(
-        !agents.enabled
-          ? "已暂停"
-          : !p.available
-            ? "不可用"
-            : p.linked
-              ? "已链接"
-              : p.running
-                ? "运行中"
-                : "可用",
-        p.linked ? "accent" : "muted",
-      ),
+      badge(state.text, state.tone),
     );
     copy.append(titleRow, h("p", { class: "agent-link-state", text: p.status }));
 
     const tail = h("div", { class: "agent-row-actions" });
     if (p.linked && p.actions.includes("unlink")) {
-      tail.append(
-        button({
-          label: "断开",
-          variant: "field",
-          onClick: () => {
-            void ctx.bridge
-              .setAgentLink(null)
-              .then(() => ctx.toast(`已断开 ${p.name}`, "ok"))
-              .catch(() => ctx.toast("断开失败", "error"));
-          },
-        }),
-      );
-    } else if (!p.linked && p.actions.includes("link")) {
-      const link = button({
-        label: "链接",
+      let disconnect: HTMLButtonElement;
+      disconnect = button({
+        label: "断开",
         variant: "field",
-        onClick: () => {
-          link.disabled = true;
-          void ctx.bridge
-            .setAgentLink(p.id)
-            .then(() => ctx.toast(`已切换为由 ${p.name} 驱动，旧 Agent 已断开`, "ok"))
-            .catch(() => ctx.toast("切换失败", "error"));
-        },
+        onClick: () => startDisconnect(p, disconnect),
       });
+      tail.append(disconnect);
+    } else if (!p.linked && p.actions.includes("link")) {
+      let link: HTMLButtonElement;
+      link = agents.enabled
+        ? button({
+            label: pluginConnectLabel(p),
+            variant: p.installed ? "field" : "primary",
+            onClick: () => startConnect(p, link),
+          })
+        : button({
+            label: "先开启总闸",
+            variant: "field",
+            disabled: true,
+            onClick: () => {},
+          });
       tail.append(link);
     } else if (!agents.enabled) {
       tail.append(button({ label: "先开启总闸", variant: "field", disabled: true, onClick: () => {} }));
@@ -1592,10 +1631,15 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     );
     const head = h("div", { class: "agent-detail-head" });
     const titleRow = h("div", { class: "agent-link-title-row" });
+    const installState = p.installed
+      ? { text: "已安装", tone: "muted" as const }
+      : { text: "未安装", tone: "muted" as const };
+    const connectionState = pluginConnectionState(p, agents.enabled);
     titleRow.append(
       h("span", { class: "agent-detail-name", text: p.name }),
       badge(p.kind === "observer" ? "观察者插件" : "主动上报插件", p.kind === "observer" ? "muted" : "default"),
-      badge(p.linked ? "已链接" : "未链接", p.linked ? "accent" : "muted"),
+      badge(installState.text, installState.tone),
+      badge(connectionState.text, connectionState.tone),
     );
     head.append(titleRow, h("p", { class: "agent-detail-summary", text: p.summary }));
     body.append(head);
@@ -1620,6 +1664,26 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
               settingRow({ title: "可更新", sub: `最新 v${p.latestVersion}`, control: h("span") }),
             ]
           : []),
+        ...(p.externalInstallRequired
+          ? [
+              divider(),
+              settingRow({
+                title: "下一步",
+                sub: "安装包已就绪，请在对应 Agent 的插件设置中完成安装并授权。",
+                control: h("span"),
+              }),
+            ]
+          : []),
+        ...(p.restartRequired
+          ? [
+              divider(),
+              settingRow({
+                title: "下一步",
+                sub: "重启对应 Agent 后插件更新才会生效。",
+                control: h("span"),
+              }),
+            ]
+          : []),
       ),
     );
 
@@ -1631,27 +1695,33 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       body.append(
         h("p", {
           class: "setting-sub plugin-hint",
-          text: "插件由该 Agent 自己维护；灵坞通过统一的接入接口读取它上报的会话与状态。",
+          text: p.installed
+            ? "安装包已由灵坞准备；在该 Agent 宿主中完成安装授权后，灵坞会通过统一接口自动连接。卸载只清理灵坞侧连接与本机安装包，宿主内插件请在对应 Agent 中管理。"
+            : "首次连接时会先下载并校验安装包；随后按上面步骤在该 Agent 宿主中安装授权。",
         }),
       );
     } else {
       const hasOptionalBridge =
         p.actions.includes("check") || p.actions.includes("install");
       body.append(
-        sectionLabel(hasOptionalBridge ? "连接方式 · 随灵坞只读观察" : "安装方式 · 随灵坞"),
+        sectionLabel(hasOptionalBridge ? "连接方式 · 按需安装只读观察" : "安装方式 · 按需安装到灵坞"),
       );
       body.append(
         h("p", {
           class: "setting-sub",
           text: hasOptionalBridge
-            ? "默认由灵坞内置只读观察，无需额外安装；下面的桥接插件是可选增强，按需检查或安装即可。"
-            : "这个插件已在灵坞内就绪，不需要往 Agent 里装任何东西。",
+            ? p.installed
+              ? "只读观察插件已安装；桥接插件是可选增强，可按需检查或安装，不会改动 Agent 的会话数据。卸载连接插件不会自动卸载已安装的桥接增强。"
+              : "连接时会先安装只读观察插件到灵坞；桥接插件是可选增强，不会自动安装。"
+            : p.installed
+              ? "只读观察插件已安装，只读取 Agent 的会话状态，不会修改 Agent 配置。"
+              : "连接时会按需安装只读观察插件到灵坞；安装前不会启动观察，也不会修改 Agent 文件。",
         }),
       );
     }
 
     const acts = h("div", { class: "field-row plugin-actions" });
-    actionsFor(p, acts);
+    actionsFor(p, acts, agents.enabled);
     if (acts.childNodes.length) body.append(acts);
 
     if (p.approvals && p.approvals.length > 0) {
@@ -1687,10 +1757,13 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         emptyState({
           icon: "puzzle",
           title: "还没有会话",
-          note:
-            p.kind === "observer"
-              ? "让 Agent 跑一次任务，这里就会出现它的会话。"
-              : "按上面的方式安装并链接 Agent 桥接插件后，上报的会话会出现在这里。",
+          note: !p.installed
+            ? "先连接并安装插件，建立连接后再让 Agent 运行任务，会话会出现在这里。"
+            : p.externalInstallRequired
+              ? "在对应 Agent 宿主中完成安装授权并连接后，上报的会话会出现在这里。"
+              : p.kind === "observer"
+                ? "让 Agent 跑一次任务，这里就会出现它的会话。"
+                : "连接 Agent 侧的主动上报插件后，上报的会话会出现在这里。",
         }),
       );
     } else {
@@ -1708,42 +1781,36 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   };
 
   /** 详情页操作全部由插件描述里的 actions 驱动，渲染层不认识具体 Agent。 */
-  const actionsFor = (p: AgentPluginView, host: HTMLElement): void => {
+  const actionsFor = (p: AgentPluginView, host: HTMLElement, enabled: boolean): void => {
     if (p.actions.includes("link") && !p.linked) {
-      const link = button({
-        label: "链接这个 Agent",
+      let link: HTMLButtonElement;
+      link = button({
+        label: enabled ? pluginConnectLabel(p) : "先开启 Agent 接入",
         variant: "primary",
+        disabled: !enabled,
         onClick: () => {
-          link.disabled = true;
-          void ctx.bridge
-            .setAgentLink(p.id)
-            .then(() => ctx.toast(`已切换为由 ${p.name} 驱动`, "ok"))
-            .catch(() => ctx.toast("切换失败", "error"))
-            .finally(() => {
-              link.disabled = false;
-            });
+          if (enabled) startConnect(p, link);
         },
       });
       host.append(link);
     }
     if (p.actions.includes("unlink") && p.linked) {
-      host.append(
-        button({
-          label: "断开",
-          variant: "field",
-          onClick: () => {
-            void ctx.bridge
-              .setAgentLink(null)
-              .then(() => ctx.toast(`已断开 ${p.name}`, "ok"))
-              .catch(() => ctx.toast("断开失败", "error"));
-          },
-        }),
-      );
+      let disconnect: HTMLButtonElement;
+      disconnect = button({
+        label: "断开",
+        variant: "field",
+        onClick: () => startDisconnect(p, disconnect),
+      });
+      host.append(disconnect);
     }
-
-    if (!autoChecked.has(p.id) && p.actions.includes("check")) {
-      autoChecked.add(p.id);
-      void ctx.bridge.runAgentPluginAction(p.id, "check").catch(() => {});
+    if (p.actions.includes("uninstall") && p.installed) {
+      let uninstall: HTMLButtonElement;
+      uninstall = button({
+        label: p.linked ? "断开并卸载" : "卸载插件",
+        variant: "ghost",
+        onClick: () => startUninstall(p, uninstall),
+      });
+      host.append(uninstall);
     }
 
     for (const action of ["check", "install", "open", "open-folder"] as const) {
@@ -1752,20 +1819,14 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       const install = action === "install";
       const btn = button({
         label,
-        variant: install
-          ? p.updateAvailable || !p.version
-            ? "primary"
-            : "field"
-          : action === "check"
-            ? "field"
-            : "ghost",
+        variant: action === "check" ? "field" : install ? "field" : "ghost",
         icon: action === "check" ? "repeat" : action === "install" ? "download" : undefined,
         onClick: () => {
           btn.disabled = true;
           void ctx.bridge
             .runAgentPluginAction(p.id, action)
             .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
-            .catch(() => ctx.toast(`执行「${label}」失败`, "error"))
+            .catch((error) => ctx.toast(pluginErrorText(error, `执行「${label}」失败`), "error"))
             .finally(() => {
               btn.disabled = false;
             });
@@ -1780,6 +1841,54 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
 
 function sortSessions(list: AgentSessionSummary[]): AgentSessionSummary[] {
   return [...list].sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt);
+}
+
+type PluginBadgeTone = "default" | "accent" | "muted" | "warning";
+
+function pluginStatusState(
+  p: AgentPluginView,
+  enabled: boolean,
+): { text: string; tone: PluginBadgeTone } {
+  if (!enabled) return { text: "已暂停", tone: "muted" };
+  if (!p.installed) return { text: "未安装", tone: "muted" };
+  if (!p.available && !p.connected) return { text: "不可用", tone: "warning" };
+  if (p.linked && p.externalInstallRequired) return { text: "待外部安装", tone: "warning" };
+  if (p.linked && p.connected) return { text: "已连接", tone: "accent" };
+  if (p.linked && p.restartRequired) return { text: "待重启", tone: "warning" };
+  if (p.linked) return { text: "等待连接", tone: "default" };
+  if (p.restartRequired) return { text: "待重启", tone: "warning" };
+  if (p.externalInstallRequired) return { text: "待外部安装", tone: "warning" };
+  return { text: "已安装", tone: "muted" };
+}
+
+function pluginConnectionState(
+  p: AgentPluginView,
+  enabled: boolean,
+): { text: string; tone: PluginBadgeTone } {
+  if (!enabled) return { text: "已暂停", tone: "muted" };
+  if (p.linked && !p.available && !p.connected) return { text: "不可用", tone: "warning" };
+  if (p.linked && p.externalInstallRequired) return { text: "待外部安装", tone: "warning" };
+  if (p.linked && p.connected) return { text: "已连接", tone: "accent" };
+  if (p.linked && p.restartRequired) return { text: "待重启", tone: "warning" };
+  if (p.linked) return { text: "等待连接", tone: "default" };
+  if (p.externalInstallRequired) return { text: "待外部安装", tone: "warning" };
+  if (p.restartRequired) return { text: "待重启", tone: "warning" };
+  return { text: "未连接", tone: "muted" };
+}
+
+function pluginConnectLabel(p: AgentPluginView): string {
+  if (p.installed) return "连接";
+  return p.install.type === "bridge" || p.kind === "reporter" ? "下载并连接" : "连接并安装";
+}
+
+function pluginErrorText(error: unknown, fallback: string): string {
+  const raw =
+    error instanceof Error ? error.message : typeof error === "string" ? error : String(error ?? "");
+  const cleaned = raw
+    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, "")
+    .replace(/^Error:\s*/, "")
+    .trim();
+  return cleaned || fallback;
 }
 
 function pluginActionLabel(p: AgentPluginView, action: AgentPluginActionId): string {

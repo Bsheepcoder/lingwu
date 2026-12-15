@@ -85,7 +85,11 @@ function mirrorAgentAdapters(
  * 写入时同步维护兼容镜像，旧版本降级不会因此全开。
  */
 export function normalizeAgents(v: unknown): AgentSettings {
-  const base = { enabled: true, linkedAdapterId: "deepseek-harness" as string | null, adapters: {} as Record<string, { enabled: boolean }> };
+  const base = {
+    enabled: true,
+    linkedAdapterId: null as string | null,
+    adapters: {} as Record<string, { enabled: boolean }>,
+  };
   if (!v || typeof v !== "object") return { ...base, adapters: mirrorAgentAdapters(base.linkedAdapterId) };
   const o = v as Record<string, unknown>;
   const enabled = o.enabled !== false;
@@ -109,8 +113,8 @@ export function normalizeAgents(v: unknown): AgentSettings {
       .filter(([, val]) => val.enabled)
       .map(([id]) => id);
     if (ids.length === 0) {
-      // 旧默认：adapters 为空 = 所有内置适配器都启用 → 按默认只保留 DSH
-      linked = "deepseek-harness";
+      // 新规则：默认不安装、不链接任何插件。
+      linked = null;
     } else if (enabledIds.length === 0) {
       linked = null;
     } else {
@@ -156,7 +160,7 @@ const DEFAULTS: PanelSettings = {
   updateCheck: true,
   updateBehavior: "download",
   autoPlay: true,
-  agents: { enabled: true, linkedAdapterId: "deepseek-harness", adapters: { "deepseek-harness": { enabled: true } } },
+  agents: { enabled: true, linkedAdapterId: null, adapters: {} },
   appAutoUpdate: true,
 };
 

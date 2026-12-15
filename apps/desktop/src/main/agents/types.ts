@@ -21,9 +21,9 @@ export type AgentPluginCapability = "approvals" | "cancel-session";
 export interface AgentPluginDescriptor {
   kind: AgentPluginKind;
   summary: string;
-  /** 内置观察器的落盘位置说明。 */
+  /** 只读观察器的落盘位置说明。 */
   observePath?: string;
-  /** Agent 侧桥接插件的安装步骤；内置观察器为空。 */
+  /** Agent 侧桥接插件的安装步骤；灵坞本机观察插件为空。 */
   installSteps?: readonly string[];
   actions: readonly AgentPluginActionId[];
   /** 各动作的展示文案；没写时由渲染层用默认文案。 */
@@ -47,9 +47,16 @@ export interface AgentPluginRuntimeInfo {
 /** 插件按统一结构返回状态；渲染层不再认识任何具体 Agent。 */
 export interface AgentPluginInspection {
   status?: string;
+  /** 自定义插件没有外部安装账本时，可用它声明自己是否已安装。 */
+  installed?: boolean;
+  /** 是否已建立真实数据通道；观察器通常等于运行态，上报插件等于握手成功。 */
+  connected?: boolean;
   version?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
+  /** 安装包已就绪，但需要在 Agent 宿主里完成安装。 */
+  externalInstallRequired?: boolean;
+  restartRequired?: boolean;
   error?: string;
   approvals?: AgentBridgeApproval[];
   canCancelSessions?: boolean;
@@ -64,10 +71,17 @@ export interface AgentPluginInspection {
 export interface AgentConnectionPlugin {
   readonly descriptor: AgentPluginDescriptor;
   inspect(runtime: AgentPluginRuntimeInfo): Promise<AgentPluginInspection> | AgentPluginInspection;
+  /**
+   * 首次连接、安装账本里还没有该插件时调用。
+   * 观察器只需准备本地接入；上报插件可在这里下载并校验安装包。
+   */
+  prepare?(): Promise<AgentCommandResult>;
   execute(
     action: AgentPluginActionId,
     payload?: AgentPluginActionPayload,
   ): Promise<AgentCommandResult>;
+  /** 卸载本机插件资源；缺失时由编排层只删除安装账本并断开连接。 */
+  uninstall?(): Promise<AgentCommandResult>;
 }
 
 /** 编排层汇总后的统一条目：适配器提供身份，插件提供连接能力。 */

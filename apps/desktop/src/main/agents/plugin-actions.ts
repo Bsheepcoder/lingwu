@@ -19,6 +19,7 @@ export type { AgentPluginActionPayload } from "./types";
 const ACTIONS: readonly AgentPluginActionId[] = [
   "link",
   "unlink",
+  "uninstall",
   "check",
   "install",
   "open",
@@ -36,7 +37,7 @@ export async function dispatchAgentPluginAction(
   action: AgentPluginActionId,
   payload?: AgentPluginActionPayload,
 ): Promise<AgentCommandResult> {
-  if (action === "link" || action === "unlink") {
+  if (action === "link" || action === "unlink" || action === "uninstall") {
     return { ok: false, message: "链接切换由 Agent 接入总控处理" };
   }
   const definition = definitions.find((item) => item.id === pluginId);

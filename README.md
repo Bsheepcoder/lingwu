@@ -7,7 +7,7 @@
 - 角色包认三种清单：`homeport-pack/2`（`id/version`，支持原地更新）、`character-forge/1`（`character.json`）与 `pet-pack-state/1`（`states.json`）；**内测版内置 1 个官方角色（大肥鱼），开箱即用**
 - 角色包可以**手动导入覆盖**，也可以**配置远程更新地址**（提醒 / 自动下载 / 自动安装）；角色库支持**导出 v2 角色包**
 - **多端同步（实验性）**：只填 GitHub 仓库地址、分支与 Token；分支不存在会自动创建；测试连接失败会弹出原因；令牌只存本机钥匙串
-- **Agent 接入**：每个 Agent 维护自己的连接插件——DeepSeek Harness（只读观察，可选 [lingwu-plugin-dsh](https://github.com/Bsheepcoder/lingwu-plugin-dsh) 桥接增强）、Codex（只读观察会话日志）、open-vetta（使用自己的 lingwu-plugin-vetta 主动上报）；灵坞统一插件接口，可在装配入口按 Agent 替换实现，统一列表可按类型排查，点进详情查看对接会话、版本与操作
+- **Agent 接入**：每个 Agent 维护自己的连接插件——DeepSeek Harness（只读观察，可选 [lingwu-plugin-dsh](https://github.com/Bsheepcoder/lingwu-plugin-dsh) 桥接增强）、Codex（只读观察会话日志）、open-vetta（使用自己的 lingwu-plugin-vetta 主动上报）；插件默认不安装，连接对应 Agent 时才按需安装，也可断开后卸载；灵坞统一插件接口，可在装配入口按 Agent 替换实现，点进详情查看对接会话、版本与操作
 - 面板左侧角色预览可在标题栏**收起/展开**，收起后内容区占满整宽
 - 状态一律由面板灌入 —— "没有 Agent 也能验证渲染"是项目的第一条设计约束
 - **互动层**：拖动（≥4px 才算拖）、右键菜单、悬停菜单、点击穿透的区域判定、位置记忆、系统托盘（隐藏图标区）。双击与自主行为未做，见 [MVP方案](docs/MVP方案.md) 第三节 S4
@@ -29,7 +29,7 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 287 项：core 48 + 桌面 239（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/Codex/插件动作）
+npm test             # 305 项：core 48 + 桌面 257（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/Codex/插件动作）
 npm run typecheck
 ```
 

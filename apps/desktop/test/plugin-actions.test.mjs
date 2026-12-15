@@ -192,7 +192,7 @@ test("open-vetta 连接插件自己执行检查、下载与打开目录", async 
   });
   assert.deepEqual(await dispatchAgentPluginAction(defs, "open-vetta", "install"), {
     ok: true,
-    message: "安装包已下载并校验通过",
+    message: "安装包已下载并校验，等待在 Vetta Desktop 安装",
   });
   assert.deepEqual(await dispatchAgentPluginAction(defs, "open-vetta", "open-folder"), {
     ok: true,
@@ -203,6 +203,7 @@ test("open-vetta 连接插件自己执行检查、下载与打开目录", async 
 
 test("链接切换不走通用插件动作，动作 id 有运行时白名单", async () => {
   assert.equal(isAgentPluginActionId("install"), true);
+  assert.equal(isAgentPluginActionId("uninstall"), true);
   assert.equal(isAgentPluginActionId("drop-table"), false);
   const result = await dispatchAgentPluginAction(
     [definition("codex", "Codex", makePlugin())],
@@ -211,4 +212,11 @@ test("链接切换不走通用插件动作，动作 id 有运行时白名单", a
   );
   assert.equal(result.ok, false);
   assert.match(result.message, /总控/);
+  const uninstall = await dispatchAgentPluginAction(
+    [definition("codex", "Codex", makePlugin())],
+    "codex",
+    "uninstall",
+  );
+  assert.equal(uninstall.ok, false);
+  assert.match(uninstall.message, /总控/);
 });

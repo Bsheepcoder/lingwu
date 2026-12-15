@@ -338,20 +338,21 @@ export interface AgentStatus {
 /**
  * 接入插件的两类形态。
  *
- * - `observer`：随灵坞安装，只读观察 Agent 的落盘产物（日志/快照），不需要改 Agent；
+ * - `observer`：连接时按需安装到灵坞本机，只读观察 Agent 的落盘产物（日志/快照）；
  * - `reporter`：由该 Agent 自己的桥接插件主动上报（如 open-vetta）。
  */
 export type AgentPluginKind = "observer" | "reporter";
 
-/** 每个 Agent 自己维护连接方式：内置观察，或在 Agent 侧安装自己的桥接插件。 */
+/** 每个 Agent 自己维护连接方式：装入灵坞本机，或下载交给 Agent 侧安装。 */
 export type AgentPluginInstall =
-  | { type: "bundled" }
+  | { type: "local" }
   | { type: "bridge"; steps: string[] };
 
 /** 详情页上可做的操作，由主进程声明、渲染层只负责画按钮。 */
 export type AgentPluginActionId =
   | "link"
   | "unlink"
+  | "uninstall"
   | "check"
   | "install"
   | "open"
@@ -367,6 +368,10 @@ export interface AgentPluginView {
   /** 只读观察的位置（相对用户目录），主动上报插件为空。 */
   location?: string;
   install: AgentPluginInstall;
+  /** 连接插件是否已按需安装到本机。 */
+  installed: boolean;
+  /** 是否已与 Agent 建立实际数据通道（观察器运行，或上报插件握手成功）。 */
+  connected: boolean;
   linked: boolean;
   available: boolean;
   running: boolean;
@@ -375,6 +380,10 @@ export interface AgentPluginView {
   version?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
+  /** 上报插件已下载安装包，但仍需在 Agent 自己的宿主中完成安装。 */
+  externalInstallRequired?: boolean;
+  /** 安装或更新后需要重启对应 Agent 才生效。 */
+  restartRequired?: boolean;
   error?: string;
   /** 该插件对接到的会话（已按活跃度排序）。 */
   sessions: AgentSessionSummary[];

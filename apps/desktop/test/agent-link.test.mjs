@@ -6,11 +6,17 @@ import path from "node:path";
 
 import { SettingsStore, normalizeAgents } from "../dist/main/settings.js";
 
-test("normalizeAgents：缺省链接 deepseek-harness", () => {
+test("normalizeAgents：缺省不安装也不链接任何 Agent", () => {
   const a = normalizeAgents(undefined);
   assert.equal(a.enabled, true);
-  assert.equal(a.linkedAdapterId, "deepseek-harness");
-  assert.equal(a.adapters?.["deepseek-harness"]?.enabled, true);
+  assert.equal(a.linkedAdapterId, null);
+  assert.deepEqual(a.adapters, {});
+});
+
+test("normalizeAgents：空的旧镜像不会自动回落到 deepseek-harness", () => {
+  const a = normalizeAgents({ enabled: true, adapters: {} });
+  assert.equal(a.linkedAdapterId, null);
+  assert.deepEqual(a.adapters, {});
 });
 
 test("normalizeAgents：旧多选恰好一个开启 → 迁移为该适配器", () => {
@@ -43,9 +49,9 @@ test("SettingsStore.setAgentLink 互斥并写兼容镜像", async () => {
     let all = s.setAgentLink("open-vetta");
     assert.equal(all.agents?.linkedAdapterId, "open-vetta");
     assert.equal(all.agents?.adapters?.["open-vetta"]?.enabled, true);
-    assert.equal(all.agents?.adapters?.["deepseek-harness"]?.enabled, false);
     all = s.setAgentLink(null);
     assert.equal(all.agents?.linkedAdapterId, null);
+    assert.equal(all.agents?.adapters?.["open-vetta"]?.enabled, false);
     // 兼容旧 API
     all = s.setAgentAdapterEnabled("deepseek-harness", true);
     assert.equal(all.agents?.linkedAdapterId, "deepseek-harness");
@@ -69,4 +75,22 @@ test("createAgentHost 保留 settings 中的 linkedAdapterId（不被归一化�
   assert.equal(status.linkedAdapterId, "open-vetta");
   assert.equal(status.adapters.find((a) => a.id === "open-vetta")?.enabled, true);
   assert.equal(status.adapters.find((a) => a.id === "deepseek-harness")?.enabled, false);
+});
+
+test("未安装的插件即使配置残留链接也不会启动适配器", async () => {
+  const { createAgentHost } = await import("../dist/main/agents/index.js");
+  const host = createAgentHost({
+    host: { apply() {}, setAgentActive() {} },
+    settings: () => ({ agents: { enabled: true, linkedAdapterId: "codex", adapters: {} } }),
+    isPluginInstalled: () => false,
+  });
+  await host.start();
+  try {
+    const status = host.status();
+    assert.equal(status.linkedAdapterId, null);
+    assert.equal(status.adapters.find((a) => a.id === "codex")?.enabled, false);
+    assert.equal(status.adapters.find((a) => a.id === "codex")?.running, false);
+  } finally {
+    await host.stop();
+  }
 });

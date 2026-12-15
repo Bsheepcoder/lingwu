@@ -1,7 +1,8 @@
 /**
- * 随灵坞内置的只读观察插件。
+ * 按需安装到灵坞本机的只读观察插件。
  *
- * 只负责把适配器的运行态翻译成统一状态；不写 Agent 的任何文件，也没有额外动作。
+ * 默认不安装；用户连接对应 Agent 时由统一生命周期写入安装账本。插件本身
+ * 只把适配器运行态翻译成统一状态，不写 Agent 的任何文件。
  */
 
 import type { AgentCommandResult, AgentPluginActionId } from "../../../shared/ipc";
@@ -20,7 +21,7 @@ export interface ObserverPluginOptions {
 }
 
 export function createObserverPlugin(opts: ObserverPluginOptions): AgentConnectionPlugin {
-  const actions = opts.actions ?? ["link", "unlink"];
+  const actions = opts.actions ?? ["link", "unlink", "uninstall"];
   return {
     descriptor: {
       kind: "observer",
@@ -30,8 +31,14 @@ export function createObserverPlugin(opts: ObserverPluginOptions): AgentConnecti
       ...(opts.actionLabels ? { actionLabels: opts.actionLabels } : {}),
     },
     inspect: (runtime: AgentPluginRuntimeInfo): AgentPluginInspection => ({
+      installed: runtime.running,
+      connected: runtime.running,
       ...(runtime.detail ? { status: runtime.detail } : {}),
       ...(runtime.lastError ? { error: runtime.lastError } : {}),
+    }),
+    prepare: async (): Promise<AgentCommandResult> => ({
+      ok: true,
+      message: "只读观察插件已准备安装",
     }),
     execute: async (
       action: AgentPluginActionId,
