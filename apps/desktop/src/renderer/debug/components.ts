@@ -344,42 +344,6 @@ export function segmented<T extends string>(opts: {
   return { el, set };
 }
 
-export function navTile(opts: {
-  view: string;
-  icon: IconName;
-  label: string;
-  note: string;
-  noteId?: string;
-  dotId?: string;
-  onClick: () => void;
-}): { el: HTMLButtonElement; setNote: (text: string) => void; setDot: (show: boolean) => void } {
-  const el = h("button", {
-    class: "nav-tile",
-    type: "button",
-    dataset: { go: opts.view },
-  });
-  const iconWrap = h("span", { class: "nav-icon" });
-  iconWrap.append(icon(opts.icon, 16));
-  const copy = h("span", { class: "nav-copy" });
-  copy.append(h("span", { class: "nav-label", text: opts.label }));
-  const note = h("span", { id: opts.noteId, class: "nav-note", text: opts.note });
-  copy.append(note);
-  const state = h("span", { id: opts.dotId, class: "nav-dot", hidden: true });
-  const chevron = h("span", { class: "nav-chevron" });
-  chevron.append(icon("right", 14));
-  el.append(iconWrap, copy, state, chevron);
-  el.addEventListener("click", opts.onClick);
-  return {
-    el,
-    setNote: (text: string) => {
-      note.textContent = text;
-    },
-    setDot: (show: boolean) => {
-      state.hidden = !show;
-    },
-  };
-}
-
 export function pageHeader(opts: {
   title: string;
   note: string;
@@ -390,19 +354,21 @@ export function pageHeader(opts: {
   const el = h("header", { class: "page-header" });
   const main = h("div", { class: "page-heading" });
   const top = h("div", { class: "page-title-row" });
+  if (opts.backLabel && opts.onBack) {
+    const back = button({ label: opts.backLabel, variant: "link", icon: "left", onClick: opts.onBack });
+    back.classList.add("back-button", "page-back");
+    top.append(back, h("span", { class: "page-crumb-sep", text: "/" }));
+  }
   top.append(h("h1", { class: "page-title", text: opts.title }));
   const note = h("span", { class: "page-note", text: opts.note });
   top.append(note);
   main.append(top);
   el.append(main);
-  const tools = h("div", { class: "page-tools" });
-  if (opts.actions) tools.append(opts.actions);
-  if (opts.backLabel && opts.onBack) {
-    const back = button({ label: opts.backLabel, variant: "link", icon: "left", onClick: opts.onBack });
-    back.classList.add("back-button");
-    tools.append(back);
+  if (opts.actions) {
+    const tools = h("div", { class: "page-tools" });
+    tools.append(opts.actions);
+    el.append(tools);
   }
-  el.append(tools);
   return {
     el,
     setNote: (text: string) => {

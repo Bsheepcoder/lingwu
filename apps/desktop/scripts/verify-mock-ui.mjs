@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import os from "node:os";
@@ -26,6 +26,7 @@ import {
   DEEPSEEK_HARNESS_ICON,
   OPEN_VETTA_ICON,
 } from "../dist/shared/agent-icons.js";
+import { removeTestDir, stopTestProcess } from "./test-cleanup.mjs";
 
 const require = createRequire(import.meta.url);
 const electron = require("electron");
@@ -197,6 +198,7 @@ const initialStatus = {
   autostartEffective: true,
   update: {
     phase: "available",
+    blocked: false,
     version: "0.3.7",
     current: "0.3.6",
     releasedAt: "2026-12-15T00:00:00.000Z",
@@ -224,6 +226,7 @@ const initialStatus = {
     { at: NOW - 1000, from: "thinking", to: "working", reason: "mock" },
   ],
   characters: [dafiyuSummary, catSummary],
+  settingsSaveError: undefined,
   perception: {
     schema: 1,
     seq: 3,
@@ -572,6 +575,13 @@ const bridge = new Proxy({
   async setPreviewCollapsed(on) {
     record("setPreviewCollapsed", [on]);
     return update({ settings: { previewCollapsed: on } });
+  },
+  async retrySaveSettings() {
+    record("retrySaveSettings");
+    await wait(20);
+    status = { ...status, settingsSaveError: behavior.settingsSaveRetryError };
+    emit();
+    return snapshot();
   },
   async setAutoPlay(on) {
     record("setAutoPlay", [on]);
@@ -998,6 +1008,18 @@ const bridge = new Proxy({
   },
   async checkUpdate() {
     record("checkUpdate");
+    if (behavior.updateCheckError) {
+      status = {
+        ...status,
+        update: {
+          ...status.update,
+          phase: "error",
+          blocked: false,
+          error: behavior.updateCheckError,
+        },
+      };
+      emit();
+    }
     return snapshot();
   },
   async applyUpdate() {
@@ -1027,6 +1049,25 @@ const bridge = new Proxy({
   },
   openUpdateFolder() {
     record("openUpdateFolder");
+  },
+  openDiagnosticsFolder() {
+    record("openDiagnosticsFolder");
+  },
+  async exportDiagnostics() {
+    record("exportDiagnostics");
+    await wait(20);
+    if (behavior.diagnosticsExportError) {
+      return { ok: false, error: behavior.diagnosticsExportError };
+    }
+    if (behavior.diagnosticsExportCancelled) {
+      return { ok: false, cancelled: true, message: "已取消导出" };
+    }
+    return {
+      ok: true,
+      fileName: "lingwu-diagnostics-mock.zip",
+      bytes: 2048,
+      message: "已导出 lingwu-diagnostics-mock.zip",
+    };
   },
   async rollbackUpdate() {
     record("rollbackUpdate");
@@ -1126,8 +1167,8 @@ app.commandLine.appendSwitch("disable-gpu");
 app.whenReady().then(async () => {
   const win = new BrowserWindow({
     show: false,
-    width: 900,
-    height: 560,
+    width: 1000,
+    height: 640,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: false,
@@ -1325,6 +1366,11 @@ try {
       where: document.querySelector(".place-card")?.textContent,
       now: document.getElementById("p-now")?.textContent,
       bubble: document.getElementById("stage-bubble")?.dataset.show,
+      navItems: document.querySelectorAll(".primary-nav-item").length,
+      activeNav: document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav,
+      legacyNav: document.querySelectorAll(".nav-grid").length,
+      nextTitle: document.getElementById("p-next-title")?.textContent,
+      nextAction: document.getElementById("p-next-action")?.textContent,
     })`);
     assert.equal(view.active, "panel");
     assert.equal(view.name, "大肥鱼");
@@ -1335,6 +1381,11 @@ try {
     assert.match(view.where, /x 1590/);
     assert.equal(view.now, "放大镜");
     assert.equal(view.bubble, "1");
+    assert.equal(view.navItems, 5);
+    assert.equal(view.activeNav, "panel");
+    assert.equal(view.legacyNav, 0, "首页不应继续保留重复的四宫格入口");
+    assert.match(view.nextTitle, /角色正在响应/);
+    assert.match(view.nextAction, /查看场景动作/);
 
     await evalJs(`document.getElementById("preview-toggle").click()`);
     await waitFor(`document.querySelector(".app-shell").classList.contains("preview-collapsed")`);
@@ -1387,8 +1438,21 @@ try {
   });
 
   await step("设置：侧边栏 Tab 键盘切换、外观项与保存回执", async () => {
-    await evalJs(`document.querySelector('[data-go="settings"]').click()`);
+    await evalJs(`document.querySelector('.primary-nav [data-go="settings"]').click()`);
     await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+    assert.equal(
+      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
+      "settings",
+    );
+    await evalJs(`document.querySelector('[data-primary-nav="settings"]').focus()`);
+    await evalJs(`document.querySelector('[data-primary-nav="settings"]').dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true })
+    )`);
+    assert.equal(
+      await evalJs(`document.activeElement?.dataset.primaryNav`),
+      "plugins",
+      "主导航应支持方向键移动焦点",
+    );
 
     await evalJs(`document.getElementById("settings-tab-appearance").focus()`);
     await evalJs(`document.getElementById("settings-tab-appearance").dispatchEvent(
@@ -1440,6 +1504,26 @@ try {
     assert.equal(initial.settings, "true");
     assert.equal(initial.chars, "true");
     assert.equal(initial.refreshDisabled, true);
+
+    const syncSavesBeforeInvalid = (await callsOf("setSyncConfig")).length;
+    await evalJs(`(() => {
+      const repo = document.getElementById("s-sync-repo-url");
+      repo.value = "not-a-repo";
+      repo.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("s-sync-settings").click();
+    })()`);
+    await waitFor(`document.getElementById("toast").textContent.includes("仓库地址应形如")`);
+    assert.equal((await callsOf("setSyncConfig")).length, syncSavesBeforeInvalid);
+    assert.equal(await evalJs(`document.activeElement?.id`), "s-sync-repo-url");
+    assert.equal(
+      await evalJs(`document.getElementById("s-sync-settings").getAttribute("aria-checked")`),
+      "true",
+    );
+    await evalJs(`(() => {
+      const repo = document.getElementById("s-sync-repo-url");
+      repo.value = "";
+      repo.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
 
     await evalJs(`document.getElementById("s-sync-test").click()`);
     await waitFor(`document.getElementById("toast").textContent.includes("请填写仓库地址")`);
@@ -1529,6 +1613,81 @@ try {
     await waitFor(`document.getElementById("s-sync-enabled").getAttribute("aria-checked") === "false"`);
   });
 
+  await step("设置写盘失败：持久提示、草稿保留与重试恢复", async () => {
+    await evalJs(`(() => {
+      const set = (id, value) => {
+        const input = document.getElementById(id);
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      set("s-sync-repo-url", "https://github.com/tester/settings-draft");
+      set("s-sync-branch", "draft-branch");
+      set("s-sync-token", "ghp_draft_token");
+    })()`);
+    const saveError = "EACCES: permission denied, open '[home]/settings.json'";
+    await evalJs(`window.__mock.pushStatus({ settingsSaveError: ${JSON.stringify(saveError)} })`);
+    await waitFor(`!document.getElementById("s-save-error").hidden`);
+    const alert = await evalJs(`({
+      text: document.getElementById("s-save-error").textContent,
+      detail: document.getElementById("s-save-error-detail").textContent,
+    })`);
+    assert.match(alert.text, /设置尚未写入磁盘/);
+    assert.match(alert.detail, /permission denied/);
+    assert.match(alert.detail, /仍保留在当前会话/);
+    const errorLayout = await evalJs(`(() => {
+      const rect = document.getElementById("s-save-error").getBoundingClientRect();
+      return {
+        overflowX: document.documentElement.scrollWidth > innerWidth + 1,
+        left: rect.left,
+        right: rect.right,
+        height: rect.height,
+      };
+    })()`);
+    assert.equal(errorLayout.overflowX, false);
+    assert.ok(errorLayout.left >= 0 && errorLayout.right <= 1000 + 1);
+    assert.ok(errorLayout.height >= 48);
+
+    await evalJs(`document.getElementById("settings-tab-appearance").click()`);
+    await waitFor(`document.getElementById("settings-panel-appearance").hidden === false`);
+    await evalJs(`window.__mock.pushStatus({ settingsSaveError: ${JSON.stringify(saveError)} })`);
+    await waitFor(`document.getElementById("s-save-error").hidden === false`);
+    await evalJs(`document.getElementById("settings-tab-sync").click()`);
+    await waitFor(`document.getElementById("settings-panel-sync").hidden === false`);
+    const drafts = await evalJs(`({
+      repo: document.getElementById("s-sync-repo-url").value,
+      branch: document.getElementById("s-sync-branch").value,
+      token: document.getElementById("s-sync-token").value,
+    })`);
+    assert.equal(drafts.repo, "https://github.com/tester/settings-draft");
+    assert.equal(drafts.branch, "draft-branch");
+    assert.equal(drafts.token, "ghp_draft_token");
+    assert.equal(await evalJs(`document.getElementById("s-save-error").hidden`), false);
+
+    await evalJs(`window.__mock.setBehavior({ settingsSaveRetryError: "EACCES: 磁盘仍然不可写" })`);
+    await evalJs(`document.getElementById("s-save-retry").click()`);
+    await waitCall("retrySaveSettings");
+    await waitFor(`document.getElementById("s-save-error-detail").textContent.includes("磁盘仍然不可写")`);
+    await waitFor(`document.getElementById("toast").textContent.includes("设置仍未保存")`);
+    assert.equal(await evalJs(`document.getElementById("s-save-error").hidden`), false);
+    assert.equal(await evalJs(`document.getElementById("s-save-retry").disabled`), false);
+    assert.equal(
+      await evalJs(`document.getElementById("s-save-retry").textContent.trim()`),
+      "重试保存",
+    );
+
+    await evalJs(`window.__mock.setBehavior({ settingsSaveRetryError: undefined })`);
+    await evalJs(`document.getElementById("s-save-retry").click()`);
+    await waitCall("retrySaveSettings", 2);
+    await waitFor(`document.getElementById("s-save-error").hidden === true`);
+    await waitFor(`document.getElementById("toast").textContent.includes("设置已保存")`);
+    assert.equal(
+      await evalJs(`document.getElementById("s-sync-repo-url").value`),
+      "https://github.com/tester/settings-draft",
+    );
+    assert.equal(await evalJs(`document.getElementById("s-sync-branch").value`), "draft-branch");
+    assert.equal(await evalJs(`document.getElementById("s-sync-token").value`), "ghp_draft_token");
+  });
+
   await step("设置更新：热更新、回到上一版与自动检查开关", async () => {
     await evalJs(`document.getElementById("settings-tab-update").click()`);
     await waitFor(`document.getElementById("settings-panel-update").hidden === false`);
@@ -1560,18 +1719,67 @@ try {
     assert.deepEqual((await callsOf("setAppAutoUpdate")).slice(-1)[0].args, [false]);
   });
 
-  await step("设置关于：版本展示与退出回执", async () => {
+  await step("设置关于：版本展示、诊断目录与退出回执", async () => {
     await evalJs(`document.getElementById("settings-tab-about").click()`);
     await waitFor(`document.getElementById("settings-panel-about").hidden === false`);
     assert.match(await evalJs(`document.getElementById("version").textContent`), /v0\.3\.6/);
+    await evalJs(`document.getElementById("s-diagnostics").click()`);
+    await waitCall("openDiagnosticsFolder");
+
+    await evalJs(`window.__mock.setBehavior({ diagnosticsExportCancelled: true })`);
+    await evalJs(`document.getElementById("s-diagnostics-export").click()`);
+    await waitCall("exportDiagnostics");
+    await waitFor(`document.getElementById("s-diagnostics-feedback").textContent.includes("已取消导出诊断包")`);
+    assert.equal(await evalJs(`document.getElementById("s-diagnostics-export").disabled`), false);
+
+    await evalJs(
+      `window.__mock.setBehavior({ diagnosticsExportCancelled: false, diagnosticsExportError: "模拟目标目录不可写" })`,
+    );
+    await evalJs(`document.getElementById("s-diagnostics-export").click()`);
+    await waitCall("exportDiagnostics", 2);
+    await waitFor(`document.getElementById("s-diagnostics-feedback").textContent.includes("模拟目标目录不可写")`);
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟目标目录不可写")`);
+    await evalJs(`window.__mock.pushStatus({})`);
+    await waitFor(`document.getElementById("s-diagnostics-feedback").textContent.includes("导出失败")`);
+
+    await evalJs(
+      `window.__mock.setBehavior({ diagnosticsExportError: undefined, diagnosticsExportCancelled: false })`,
+    );
+    await evalJs(`document.getElementById("s-diagnostics-export").click()`);
+    await waitCall("exportDiagnostics", 3);
+    await waitFor(
+      `document.getElementById("s-diagnostics-feedback").textContent.includes("lingwu-diagnostics-mock.zip")`,
+    );
+    await waitFor(`document.getElementById("toast").textContent.includes("已导出 lingwu-diagnostics-mock.zip")`);
+    const exported = await evalJs(`({
+      text: document.getElementById("s-diagnostics-feedback").textContent,
+      button: document.getElementById("s-diagnostics-export").textContent.trim(),
+      disabled: document.getElementById("s-diagnostics-export").disabled,
+    })`);
+    assert.match(exported.text, /2 KB/);
+    assert.equal(exported.button, "导出诊断包");
+    assert.equal(exported.disabled, false);
+    const aboutLayout = await evalJs(`(() => {
+      const body = document.querySelector(".settings-body");
+      const feedback = document.getElementById("s-diagnostics-feedback").getBoundingClientRect();
+      return {
+        overflowX: document.documentElement.scrollWidth > innerWidth + 1,
+        bodyOverflowX: body.scrollWidth > body.clientWidth + 1,
+        right: feedback.right,
+      };
+    })()`);
+    assert.equal(aboutLayout.overflowX, false);
+    assert.equal(aboutLayout.bodyOverflowX, false);
+    assert.ok(aboutLayout.right <= 1000 + 1);
+
     await evalJs(`document.getElementById("s-quit").click()`);
     assert.equal((await callsOf("quit")).length, 1);
   });
 
   await step("角色库：筛选更新偏好、导出角色包与创作台", async () => {
-    await evalJs(`document.querySelector(".view-settings .back-button").click()`);
+    await evalJs(`document.querySelector('.primary-nav [data-go="panel"]').click()`);
     await waitFor(`document.querySelector(".view-panel:not([hidden])")`);
-    await evalJs(`document.querySelector('[data-go="library"]').click()`);
+    await evalJs(`document.querySelector('.primary-nav [data-go="library"]').click()`);
     await waitFor(`document.querySelector(".view-library:not([hidden])")`);
     await waitFor(`document.querySelectorAll(".character-card").length === 2`);
 
@@ -1728,6 +1936,16 @@ try {
     await waitCall("openCharacterTree");
     await waitFor(`document.querySelector(".view-tree:not([hidden])")`);
     await waitFor(`document.querySelector(".tree-root")`);
+    assert.equal(
+      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
+      "library",
+      "进入状态树后主导航应继续高亮角色库",
+    );
+    assert.equal(
+      await evalJs(`document.querySelector(".view-tree .page-back")?.textContent`),
+      "角色库",
+      "深层页应保留上下文返回",
+    );
 
     const tree = await evalJs(`({
       root: document.querySelector(".tree-root").textContent,
@@ -1751,8 +1969,12 @@ try {
   });
 
   await step("场景动作：展示四基础场景并试播", async () => {
-    await evalJs(`window.debug.navigate("scenes")`);
+    await evalJs(`document.querySelector('.primary-nav [data-go="scenes"]').click()`);
     await waitFor(`document.querySelector(".view-scenes:not([hidden])")`);
+    assert.equal(
+      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
+      "scenes",
+    );
     const scenes = await evalJs(`({
       required: document.querySelectorAll(".scene-card:not(.custom)").length,
       custom: document.querySelectorAll(".scene-card.custom").length,
@@ -1769,8 +1991,12 @@ try {
   });
 
   await step("Agent 接入：专属图标、会话隔离、审批与插件动作", async () => {
-    await evalJs(`window.debug.navigate("plugins")`);
+    await evalJs(`document.querySelector('.primary-nav [data-go="plugins"]').click()`);
     await waitFor(`document.querySelector(".view-plugins:not([hidden])")`);
+    assert.equal(
+      await evalJs(`document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav`),
+      "plugins",
+    );
     await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
     await waitFor(
       `[...document.querySelectorAll(".agent-icon-image")].length === 3 &&
@@ -2008,7 +2234,7 @@ try {
   });
 
   await step("设置更新状态：needs-install 引导打开目录、needs-restart 走应用更新", async () => {
-    await evalJs(`window.debug.navigate("settings")`);
+    await evalJs(`document.querySelector('.primary-nav [data-go="settings"]').click()`);
     await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
     await evalJs(`document.getElementById("settings-tab-update").click()`);
     await waitFor(`document.getElementById("settings-panel-update").hidden === false`);
@@ -2025,9 +2251,40 @@ try {
     assert.equal(await evalJs(`document.getElementById("s-update-action").disabled`), false);
     assert.match(await evalJs(`document.getElementById("update-text").textContent`), /模拟写入失败/);
 
+    await evalJs(`window.__mock.setBehavior({ updateCheckError: "模拟检查包失败" })`);
+    const applyBeforeCheckError = (await callsOf("applyUpdate")).length;
+    await evalJs(`document.getElementById("s-update-action").click()`);
+    await waitCall("checkUpdate");
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟检查包失败")`);
+    assert.equal((await callsOf("applyUpdate")).length, applyBeforeCheckError);
+    assert.match(
+      await evalJs(`document.getElementById("update-text").textContent`),
+      /模拟检查包失败/,
+    );
+    await evalJs(`window.__mock.setBehavior({ updateCheckError: undefined })`);
+
+    await evalJs(`window.__mock.pushStatus({
+      update: {
+        phase: "error",
+        blocked: true,
+        error: "上次更新事务尚未恢复，已保留现场",
+      },
+    })`);
+    await waitFor(`document.getElementById("s-update-action-label").textContent === "已阻断"`);
+    assert.equal(await evalJs(`document.getElementById("s-update-action").disabled`), true);
+    assert.match(
+      await evalJs(`document.getElementById("s-update-dir").textContent`),
+      /尚未恢复，已保留现场/,
+    );
+    assert.match(await evalJs(`document.getElementById("update-text").textContent`), /更新已暂停/);
+    const blockedApplyBefore = (await callsOf("applyUpdate")).length;
+    await evalJs(`document.getElementById("s-update-action").click()`);
+    assert.equal((await callsOf("applyUpdate")).length, blockedApplyBefore);
+
     await evalJs(`window.__mock.pushStatus({
       update: {
         phase: "needs-install",
+        blocked: false,
         version: "0.3.7",
         current: "0.3.6",
         requiresRestart: true,
@@ -2046,6 +2303,7 @@ try {
     await evalJs(`window.__mock.pushStatus({
       update: {
         phase: "needs-restart",
+        blocked: false,
         version: "0.3.7",
         current: "0.3.6",
         requiresRestart: true,
@@ -2071,8 +2329,7 @@ try {
   process.exitCode = 1;
 } finally {
   cdp?.close();
-  child.kill("SIGKILL");
-  await wait(300);
-  if (!keepArtifacts || !failed) await rm(work, { recursive: true, force: true });
+  await stopTestProcess(child);
+  if (!keepArtifacts || !failed) await removeTestDir(work);
   else console.error(`[verify-mock-ui] 临时现场保留在 ${work}`);
 }

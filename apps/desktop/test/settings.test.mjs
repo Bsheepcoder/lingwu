@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -47,6 +47,114 @@ test("文件坏了也不抛，回落默认值", async () => {
     assert.equal(all.scale, SCALE_DEFAULT);
     assert.equal(all.autostart, false);
     assert.equal(all.showPet, true);
+  });
+});
+
+test("损坏的设置先留存备份，再生成新文件，绝不静默覆盖原件", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    const broken = "{ 这不是 json";
+    await writeFile(file, broken, "utf8");
+    const issues = [];
+    const s = new SettingsStore(file, (issue) => issues.push(issue));
+    const all = await s.load();
+    assert.equal(all.theme, "auto");
+    assert.ok(all.deviceId);
+
+    const backupName = (await readdir(dir)).find((name) => name.startsWith("settings.corrupt."));
+    assert.ok(backupName, "应保留一个损坏文件备份");
+    const backupPath = path.join(dir, backupName);
+    assert.equal(await readFile(backupPath, "utf8"), broken);
+    assert.ok(issues.some((issue) => issue.event === "settings-corrupt" && issue.backupPath === backupPath));
+
+    assert.equal(await s.flush(), true);
+    const rewritten = JSON.parse(await readFile(file, "utf8"));
+    assert.ok(rewritten.deviceId);
+    assert.equal(await readFile(backupPath, "utf8"), broken);
+  });
+});
+
+test("读取失败时不把原路径当空文件覆盖，并上报可观察错误", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    await mkdir(file);
+    const marker = path.join(file, "keep.txt");
+    await writeFile(marker, "keep", "utf8");
+    const issues = [];
+    const writeStates = [];
+    const s = new SettingsStore(
+      file,
+      (issue) => issues.push(issue),
+      (state) => writeStates.push(state),
+    );
+    const all = await s.load();
+    assert.equal(all.theme, "auto");
+    assert.ok(issues.some((issue) => issue.event === "settings-read-failed"));
+    assert.equal(writeStates.at(-1)?.ok, false);
+    assert.ok(s.getWriteError() instanceof Error);
+
+    s.setTheme("dark");
+    assert.equal(await s.flush(), false);
+    assert.equal(await readFile(marker, "utf8"), "keep");
+    assert.equal((await readdir(file)).includes("settings.json"), false);
+    assert.ok(issues.some((issue) => issue.event === "settings-backup-failed"));
+    assert.equal(writeStates.at(-1)?.ok, false);
+    assert.ok(s.getWriteError() instanceof Error);
+  });
+});
+
+test("原子写会串行落盘且不留下临时文件", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    const s = new SettingsStore(file);
+    await s.load();
+    s.setTheme("light");
+    const first = s.flush();
+    s.setTheme("dark");
+    const second = s.flush();
+    assert.deepEqual(await Promise.all([first, second]), [true, true]);
+    const raw = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(raw.theme, "dark");
+    assert.deepEqual(await readdir(dir), ["settings.json"]);
+    assert.equal(s.getWriteError(), undefined);
+  });
+});
+
+test("写盘失败会保留错误并通过 flush 返回失败", async () => {
+  await withTmp(async (dir) => {
+    const blocker = path.join(dir, "not-a-directory");
+    await writeFile(blocker, "x", "utf8");
+    const file = path.join(blocker, "settings.json");
+    const issues = [];
+    const s = new SettingsStore(file, (issue) => issues.push(issue));
+    await s.load();
+    s.setTheme("dark");
+    assert.equal(await s.flush(), false);
+    assert.ok(s.getWriteError() instanceof Error);
+    assert.ok(issues.some((issue) => issue.event === "settings-write-failed"));
+  });
+});
+
+test("写盘状态会通知成功与失败，恢复后重试会落盘当前内存值", async () => {
+  await withTmp(async (dir) => {
+    const blocker = path.join(dir, "not-a-directory");
+    await writeFile(blocker, "x", "utf8");
+    const file = path.join(blocker, "settings.json");
+    const states = [];
+    const s = new SettingsStore(file, undefined, (state) => states.push(state));
+    await s.load();
+    s.setTheme("dark");
+    assert.equal(await s.flush(), false);
+    assert.equal(states.at(-1).ok, false);
+    assert.ok(states.at(-1).error instanceof Error);
+    assert.equal(s.all().theme, "dark");
+
+    await rm(blocker, { force: true });
+    await mkdir(blocker, { recursive: true });
+    assert.equal(await s.flush(), true);
+    assert.equal(states.at(-1).ok, true);
+    assert.equal(s.getWriteError(), undefined);
+    assert.equal(JSON.parse(await readFile(file, "utf8")).theme, "dark");
   });
 });
 

@@ -655,6 +655,10 @@ export function createPreviewBridge(): PreviewBridge {
       emit();
       return snapshot();
     },
+    async retrySaveSettings(): Promise<DebugStatus> {
+      toast("预览模式：设置只会保存在当前会话");
+      return snapshot();
+    },
     async useCharacter(id: string): Promise<DebugStatus> {
       const hit = status.characters.find((c) => c.id === id);
       if (hit) toast(`预览模式：继续用「${hit.name}」`);
@@ -687,6 +691,13 @@ export function createPreviewBridge(): PreviewBridge {
     },
     openUpdateFolder(): void {
       toast("预览模式：桌面版会打开更新目录");
+    },
+    openDiagnosticsFolder(): void {
+      toast("预览模式：桌面版会打开诊断日志目录");
+    },
+    async exportDiagnostics() {
+      toast("预览模式：不会导出诊断包", "error");
+      return { ok: false, error: "预览模式不会写入磁盘" };
     },
     openExternal(): void {
       toast("预览模式：不会打开浏览器");

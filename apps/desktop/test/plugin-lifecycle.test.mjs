@@ -196,6 +196,20 @@ test("启动时清掉没有安装记录的悬空链接", async () => {
   assert.equal(removed.linked(), null);
 });
 
+test("账本加载失败时启动初始化不改链接，也不触发自动卸载", async () => {
+  const store = makeStore();
+  const originalLoad = store.load;
+  store.load = async () => {
+    await originalLoad();
+  };
+  store.getLoadError = () => "插件安装账本已损坏";
+  const ctx = setup({ linked: "codex", store });
+  await ctx.lifecycle.init();
+  assert.equal(ctx.linked(), "codex");
+  assert.deepEqual(ctx.events, []);
+  assert.deepEqual(ctx.store.calls, ["load"]);
+});
+
 test("prompt 插件连接不 prepare、不写本机账本，直接启动接收端", async () => {
   const ctx = setup({ prompt: true });
   const result = await ctx.lifecycle.connect("codex");
@@ -245,4 +259,117 @@ test("prompt 插件断开后可提示到对应 Agent 卸载，不调用本机插
   const denied = await unlinked.lifecycle.uninstall("codex");
   assert.equal(denied.ok, false);
   assert.match(denied.message, /由对应 Agent 维护/);
+});
+
+function gatedLifecycle({ installed = false, linked = null }) {
+  const events = [];
+  let isInstalled = installed;
+  let currentLink = linked;
+  let active = 0;
+  let maxActive = 0;
+  let release;
+  let markStarted;
+  const gate = new Promise((resolve) => (release = resolve));
+  const started = new Promise((resolve) => (markStarted = resolve));
+  const store = {
+    async load() {
+      events.push("load");
+    },
+    isInstalled: () => isInstalled,
+    async install(id) {
+      events.push(`install:${id}`);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      isInstalled = true;
+      active -= 1;
+      return { id, installedAt: 1 };
+    },
+    async uninstall(id) {
+      events.push(`store-uninstall:${id}`);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      isInstalled = false;
+      active -= 1;
+    },
+  };
+  const plugin = {
+    descriptor: { kind: "observer", summary: "串行测试", actions: ["link", "unlink", "uninstall"] },
+    inspect: async () => ({}),
+    prepare: async () => {
+      events.push("prepare:start");
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      markStarted();
+      await gate;
+      active -= 1;
+      events.push("prepare:end");
+      return { ok: true, message: "准备完成" };
+    },
+    execute: async () => ({ ok: true, message: "done" }),
+    uninstall: async () => {
+      events.push("plugin-uninstall");
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      active -= 1;
+      return { ok: true, message: "清理完成" };
+    },
+  };
+  const lifecycle = new AgentPluginLifecycle({
+    definitions: () => [{ id: "codex", name: "Codex", plugin }],
+    store,
+    linkedId: () => currentLink,
+    enabled: () => true,
+    setLink: (id) => {
+      events.push(`link:${id}`);
+      currentLink = id;
+    },
+    apply: async () => {
+      events.push("apply");
+    },
+  });
+  return {
+    lifecycle,
+    events,
+    release,
+    started,
+    maxActive: () => maxActive,
+    linked: () => currentLink,
+    installed: () => isInstalled,
+  };
+}
+
+test("快速重复连接按顺序执行，只安装一次且不重叠 prepare", async () => {
+  const ctx = gatedLifecycle({});
+  const first = ctx.lifecycle.connect("codex");
+  await ctx.started;
+  const second = ctx.lifecycle.connect("codex");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(ctx.events, ["prepare:start"], "第二次连接必须等待第一次结束");
+  ctx.release();
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(
+    results.map((item) => item.ok),
+    [true, true],
+  );
+  assert.equal(ctx.maxActive(), 1);
+  assert.equal(ctx.events.filter((item) => item === "prepare:start").length, 2);
+  assert.equal(ctx.events.filter((item) => item.startsWith("install:")).length, 1);
+  assert.equal(ctx.linked(), "codex");
+});
+
+test("连接与卸载并发时按调用顺序收尾，卸载不会被迟到的连接重新覆盖", async () => {
+  const ctx = gatedLifecycle({ installed: true, linked: "codex" });
+  const connecting = ctx.lifecycle.connect("codex");
+  await ctx.started;
+  const uninstalling = ctx.lifecycle.uninstall("codex");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.ok(!ctx.events.includes("link:null"), "卸载必须等待在途连接结束");
+  ctx.release();
+  const [connected, uninstalled] = await Promise.all([connecting, uninstalling]);
+  assert.equal(connected.ok, true);
+  assert.equal(uninstalled.ok, true);
+  assert.equal(ctx.maxActive(), 1);
+  assert.equal(ctx.linked(), null);
+  assert.equal(ctx.installed(), false);
+  assert.ok(ctx.events.indexOf("apply") < ctx.events.indexOf("link:null"));
 });

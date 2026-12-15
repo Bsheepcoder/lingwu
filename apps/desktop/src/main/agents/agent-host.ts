@@ -41,6 +41,10 @@ export interface AgentHostOptions {
   activeWindowMs?: number;
   /** 清理陈旧会话的周期（默认 30s）。 */
   sweepMs?: number;
+  /** 首次连接失败后的退避基数（默认 1s）。 */
+  reconnectBaseMs?: number;
+  /** 指数退避上限（默认 30s）。 */
+  reconnectMaxMs?: number;
   /** 插件安装态门槛；默认放行，生产路径由本机安装账本提供。 */
   isPluginInstalled?: (id: string) => boolean;
 }
@@ -58,8 +62,13 @@ export class AgentHost {
   private readonly now: () => number;
   private readonly activeWindowMs: number;
   private readonly sweepMs: number;
+  private readonly reconnectBaseMs: number;
+  private readonly reconnectMaxMs: number;
   private focusKey: string | undefined;
   private sweepTimer: NodeJS.Timeout | undefined;
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private reconnectAttempts = 0;
+  private started = false;
   private applyChain: Promise<void> = Promise.resolve();
   private activeLink: string | undefined;
   private activeEnabled: boolean | undefined;
@@ -68,6 +77,8 @@ export class AgentHost {
     this.now = opts.now ?? (() => Date.now());
     this.activeWindowMs = opts.activeWindowMs ?? 90_000;
     this.sweepMs = opts.sweepMs ?? 30_000;
+    this.reconnectBaseMs = opts.reconnectBaseMs ?? 1_000;
+    this.reconnectMaxMs = opts.reconnectMaxMs ?? 30_000;
   }
 
   register(adapter: AgentAdapter): void {
@@ -149,6 +160,8 @@ export class AgentHost {
 
     if (changed) {
       // 2. 切换/关闭：清会话、复位状态、让 AutoDirector 延迟接管。
+      this.clearReconnect();
+      this.reconnectAttempts = 0;
       this.store.clear();
       this.focusKey = undefined;
       this.opts.sink.setAgentActive(false);
@@ -168,6 +181,8 @@ export class AgentHost {
             await rt.adapter.start(this.contextFor(rt));
             rt.running = true;
             rt.lastError = undefined;
+            this.clearReconnect();
+            this.reconnectAttempts = 0;
           } else {
             rt.lastError = probe.reason;
           }
@@ -175,6 +190,13 @@ export class AgentHost {
           rt.lastError = message(e);
         }
       }
+    }
+
+    const linkedRuntime = nextLink ? this.runtimes.get(nextLink) : undefined;
+    if (this.started && nextEnabled && nextLink && linkedRuntime && !linkedRuntime.running) {
+      this.scheduleReconnect(nextLink);
+    } else {
+      this.clearReconnect();
     }
 
     this.emitSessions();
@@ -187,13 +209,22 @@ export class AgentHost {
   }
 
   async start(): Promise<void> {
-    await this.applySettings();
+    this.started = true;
+    try {
+      await this.applySettings();
+    } catch (e) {
+      this.started = false;
+      throw e;
+    }
     if (this.sweepTimer) return;
     this.sweepTimer = setInterval(() => this.sweep(), this.sweepMs);
     this.sweepTimer.unref?.();
   }
 
   async stop(): Promise<void> {
+    this.started = false;
+    this.clearReconnect();
+    this.reconnectAttempts = 0;
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
@@ -211,6 +242,26 @@ export class AgentHost {
     this.focusKey = undefined;
     this.opts.sink.setAgentActive(false);
     if (hadFocus) this.opts.sink.resetAgent?.();
+  }
+
+  private scheduleReconnect(link: string): void {
+    if (!this.started || this.reconnectTimer) return;
+    const exponent = Math.min(this.reconnectAttempts, 8);
+    const delay = Math.min(this.reconnectMaxMs, this.reconnectBaseMs * 2 ** exponent);
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      if (!this.started || this.activeLink !== link) return;
+      void this.applySettings().catch(() => {
+        /* applySettingsNow 已记录 lastError；下一轮仍会按当前设置重试 */
+      });
+    }, delay);
+    this.reconnectTimer.unref?.();
+  }
+
+  private clearReconnect(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
   }
 
   /** 收一条事件：校验 → 丢弃非链接适配器 → 更新会话 → 重算焦点。 */

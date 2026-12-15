@@ -650,6 +650,8 @@ export type ApplyStage = "extract" | "characters" | "swap" | "state";
 
 export interface UpdateState {
   phase: UpdatePhase;
+  /** 恢复失败或状态不可读时停止所有更新操作，避免破坏现场。 */
+  blocked?: boolean;
   /** 包里的版本；没有可用包时等于 current。 */
   version: string;
   /** 当前实际生效的版本（可能是上次热更新上去的）。 */
@@ -725,6 +727,8 @@ export interface AutoStatus {
 export interface DebugStatus extends HostStatus {
   view: PanelView;
   characters: CharacterSummary[];
+  /** 设置最近一次写盘失败的可读原因；成功落盘后清空。 */
+  settingsSaveError?: string;
   /** 位置感知快照；服务未启动时 undefined。 */
   perception?: PerceptionSnapshot;
   /** 状态树正在观察哪个角色；没有指定时渲染层退回当前角色。 */
@@ -741,6 +745,15 @@ export interface DebugStatus extends HostStatus {
   agents?: AgentStatus;
   /** 应用本体自动更新状态。 */
   appUpdate?: AppUpdateStatus;
+}
+
+export interface DiagnosticsExportResult {
+  ok: boolean;
+  cancelled?: boolean;
+  fileName?: string;
+  bytes?: number;
+  message?: string;
+  error?: string;
 }
 
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
@@ -764,6 +777,8 @@ export interface DebugBridge {
   setTray(on: boolean): Promise<DebugStatus>;
   /** 收起/展开左侧角色预览。 */
   setPreviewCollapsed(on: boolean): Promise<DebugStatus>;
+  /** 立即重试写入尚未落盘的设置。 */
+  retrySaveSettings(): Promise<DebugStatus>;
   useCharacter(id: string): Promise<DebugStatus>;
   importPack(): Promise<ImportResult>;
   /** 按 URL 导入角色包（HTTPS）。 */
@@ -774,6 +789,10 @@ export interface DebugBridge {
   applyUpdate(): Promise<ApplyResult>;
   /** 打开投递目录，让用户知道包该放哪儿。 */
   openUpdateFolder(): void;
+  /** 打开本地诊断日志目录，保留异常与关键操作证据。 */
+  openDiagnosticsFolder(): void;
+  /** 导出脱敏诊断 ZIP；用户取消时返回 cancelled。 */
+  exportDiagnostics(): Promise<DiagnosticsExportResult>;
   /** 用系统浏览器打开一个 HTTPS 链接（GitHub 授权页）。 */
   openExternal(url: string): void;
   /** 检查所有已安装角色的远程更新。 */

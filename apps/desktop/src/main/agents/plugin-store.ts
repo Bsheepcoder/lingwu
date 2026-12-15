@@ -5,8 +5,9 @@
  * 不进入多设备同步，避免一台机器的安装状态被带到另一台机器。
  */
 
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { readFile } from "node:fs/promises";
+
+import { writeFileAtomic } from "../atomic-file";
 
 export interface AgentPluginInstallRecord {
   id: string;
@@ -20,6 +21,14 @@ interface StoreDoc {
 }
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function isObj(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 function cleanRecord(id: string, raw: unknown): AgentPluginInstallRecord | undefined {
   if (!ID_RE.test(id) || !raw || typeof raw !== "object") return undefined;
@@ -38,27 +47,65 @@ function cleanRecord(id: string, raw: unknown): AgentPluginInstallRecord | undef
 
 export class AgentPluginStore {
   private records = new Map<string, AgentPluginInstallRecord>();
-  private writeChain: Promise<void> = Promise.resolve();
+  private queueTail: Promise<void> = Promise.resolve();
+  private loaded = false;
+  private loadError: string | undefined;
 
   constructor(
     private readonly file: string,
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  async load(): Promise<void> {
+  private serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queueTail.then(task, task);
+    this.queueTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private failLoad(message: string): void {
     this.records.clear();
+    this.loadError = message;
+    console.error(`[agent-plugin-store] ${message}`);
+  }
+
+  load(): Promise<void> {
+    return this.serialize(() => this.loadUnlocked());
+  }
+
+  private async loadUnlocked(): Promise<void> {
+    this.loaded = true;
+    this.loadError = undefined;
+    this.records.clear();
+    let text: string;
     try {
-      const raw: unknown = JSON.parse(await readFile(this.file, "utf8"));
-      if (!raw || typeof raw !== "object") return;
-      const plugins = (raw as { plugins?: unknown }).plugins;
-      if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) return;
-      for (const [id, value] of Object.entries(plugins as Record<string, unknown>)) {
-        const record = cleanRecord(id, value);
-        if (record) this.records.set(id, record);
-      }
-    } catch {
-      // 首次启动、文件损坏或读取失败都按未安装处理，不阻塞启动。
+      text = await readFile(this.file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      this.failLoad(`读取插件安装账本失败：${errorText(error)}`);
+      return;
     }
+    try {
+      const raw: unknown = JSON.parse(text);
+      if (!isObj(raw) || raw.schema !== 1 || !isObj(raw.plugins)) {
+        throw new Error("账本结构不合法");
+      }
+      const next = new Map<string, AgentPluginInstallRecord>();
+      for (const [id, value] of Object.entries(raw.plugins)) {
+        const record = cleanRecord(id, value);
+        if (!record) throw new Error(`账本包含非法记录：${id.slice(0, 80)}`);
+        next.set(id, record);
+      }
+      this.records = next;
+    } catch (error) {
+      this.failLoad(`插件安装账本已损坏：${errorText(error)}`);
+    }
+  }
+
+  getLoadError(): string | undefined {
+    return this.loadError;
   }
 
   isInstalled(id: string): boolean {
@@ -78,6 +125,21 @@ export class AgentPluginStore {
 
   async install(id: string, meta: { version?: string } = {}): Promise<AgentPluginInstallRecord> {
     if (!ID_RE.test(id)) throw new Error(`非法的插件 id：${id}`);
+    return this.serialize(() => this.installUnlocked(id, meta));
+  }
+
+  private ensureWritable(): void {
+    if (!this.loaded) throw new Error("插件安装账本尚未加载");
+    if (this.loadError) {
+      throw new Error(`${this.loadError}；已保留原账本，请修复后再重试`);
+    }
+  }
+
+  private async installUnlocked(
+    id: string,
+    meta: { version?: string },
+  ): Promise<AgentPluginInstallRecord> {
+    this.ensureWritable();
     const existing = this.records.get(id);
     const version = meta.version?.trim() || undefined;
     const record: AgentPluginInstallRecord = {
@@ -96,7 +158,12 @@ export class AgentPluginStore {
     return { ...record };
   }
 
-  async uninstall(id: string): Promise<void> {
+  uninstall(id: string): Promise<void> {
+    return this.serialize(() => this.uninstallUnlocked(id));
+  }
+
+  private async uninstallUnlocked(id: string): Promise<void> {
+    this.ensureWritable();
     const existing = this.records.get(id);
     if (!existing) return;
     this.records.delete(id);
@@ -109,26 +176,13 @@ export class AgentPluginStore {
   }
 
   private persist(): Promise<void> {
-    const run = this.writeChain.then(async () => {
-      const doc: StoreDoc = { schema: 1, plugins: {} };
-      for (const [id, record] of this.records) {
-        doc.plugins[id] = {
-          installedAt: record.installedAt,
-          ...(record.version ? { version: record.version } : {}),
-        };
-      }
-      const dir = path.dirname(this.file);
-      const tmp = `${this.file}.tmp-${process.pid}-${Date.now()}`;
-      await mkdir(dir, { recursive: true });
-      await writeFile(tmp, `${JSON.stringify(doc, null, 2)}\n`, "utf8");
-      try {
-        await rename(tmp, this.file);
-      } catch (error) {
-        await rm(tmp, { force: true }).catch(() => {});
-        throw error;
-      }
-    });
-    this.writeChain = run.catch(() => {});
-    return run;
+    const doc: StoreDoc = { schema: 1, plugins: {} };
+    for (const [id, record] of this.records) {
+      doc.plugins[id] = {
+        installedAt: record.installedAt,
+        ...(record.version ? { version: record.version } : {}),
+      };
+    }
+    return writeFileAtomic(this.file, `${JSON.stringify(doc, null, 2)}\n`);
   }
 }

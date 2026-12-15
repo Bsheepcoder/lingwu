@@ -94,6 +94,12 @@ const label = (el) => {
 const active = [...document.querySelectorAll(".view")].find((v) => !v.hidden);
 OUT.viewport = { w: innerWidth, h: innerHeight };
 OUT.activeView = active ? active.dataset.view : null;
+const currentNav = [...document.querySelectorAll(".primary-nav-item[aria-current='page']")];
+OUT.primaryNav = {
+  count: currentNav.length,
+  active: currentNav[0]?.dataset.primaryNav ?? null,
+  expected: OUT.activeView === "tree" ? "library" : OUT.activeView,
+};
 
 // ── 2. 活动视图是否溢出 / 是否被裁 ──────────────────────
 

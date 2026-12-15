@@ -182,6 +182,66 @@
 			</aside>
 
 			<main class="workbench">
+				<nav class="primary-nav" id="primary-nav" aria-label="主导航">
+					<button
+						class="primary-nav-item"
+						type="button"
+						data-go="panel"
+						data-primary-nav="panel"
+						aria-current="page"
+					>
+						<svg class="i i-14 primary-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-paw" />
+						</svg>
+						<span class="primary-nav-label">概览</span>
+					</button>
+					<button
+						class="primary-nav-item"
+						type="button"
+						data-go="library"
+						data-primary-nav="library"
+					>
+						<svg class="i i-14 primary-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-library" />
+						</svg>
+						<span class="primary-nav-label">角色库</span>
+						<span id="nav-library-update-dot" class="primary-nav-dot" hidden></span>
+					</button>
+					<button
+						class="primary-nav-item"
+						type="button"
+						data-go="scenes"
+						data-primary-nav="scenes"
+					>
+						<svg class="i i-14 primary-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-scene" />
+						</svg>
+						<span class="primary-nav-label">场景</span>
+					</button>
+					<button
+						class="primary-nav-item"
+						type="button"
+						data-go="plugins"
+						data-primary-nav="plugins"
+					>
+						<svg class="i i-14 primary-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-puzzle" />
+						</svg>
+						<span class="primary-nav-label">Agent</span>
+					</button>
+					<button
+						class="primary-nav-item"
+						type="button"
+						data-go="settings"
+						data-primary-nav="settings"
+					>
+						<svg class="i i-14 primary-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+							<use href="#i-sliders" />
+						</svg>
+						<span class="primary-nav-label">设置</span>
+						<span id="nav-update-dot" class="primary-nav-dot" hidden></span>
+					</button>
+				</nav>
 				<div class="update-bar" id="update-bar" hidden>
 					<div class="update-line">
 						<svg class="i i-14 update-icon" viewBox="0 0 24 24">

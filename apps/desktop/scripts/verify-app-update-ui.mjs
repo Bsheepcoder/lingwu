@@ -7,12 +7,14 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { removeTestDir, stopTestProcess } from "./test-cleanup.mjs";
 
 const require = createRequire(import.meta.url);
 const electron = require("electron");
@@ -150,8 +152,8 @@ app.commandLine.appendSwitch("disable-gpu");
 app.whenReady().then(async () => {
   const win = new BrowserWindow({
     show: false,
-    width: 900,
-    height: 560,
+    width: 1000,
+    height: 640,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: false,
@@ -509,7 +511,6 @@ try {
   process.exitCode = 1;
 } finally {
   cdp?.close();
-  child.kill("SIGKILL");
-  await wait(300);
-  await rm(work, { recursive: true, force: true });
+  await stopTestProcess(child);
+  await removeTestDir(work);
 }

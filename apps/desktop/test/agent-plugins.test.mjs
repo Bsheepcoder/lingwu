@@ -63,7 +63,7 @@ function makeVettaService() {
   };
 }
 
-function makeDefinitions({ bridgeConnected = true, vettaConnected = true } = {}) {
+function makeDefinitions({ bridgeConnected = true, bridgeError, vettaConnected = true } = {}) {
   const host = new AgentHost({
     sink,
     settings: () => ({ enabled: true, linkedAdapterId: null }),
@@ -72,6 +72,7 @@ function makeDefinitions({ bridgeConnected = true, vettaConnected = true } = {})
   });
   const bridge = makeBridge({
     connected: bridgeConnected,
+    ...(bridgeError ? { error: bridgeError } : {}),
     approvals: bridgeConnected
       ? [
           {
@@ -356,6 +357,20 @@ test("桥接未连接时不暴露审批与终止能力", async () => {
   const dsh = list.find((p) => p.id === "deepseek-harness");
   assert.equal(dsh.approvals, undefined);
   assert.equal(dsh.canCancelSessions, undefined);
+});
+
+test("桥接发现或鉴权异常会在插件详情中显示具体错误", async () => {
+  const list = await buildAgentPlugins({
+    agents: agents(),
+    definitions: makeDefinitions({
+      bridgeConnected: false,
+      bridgeError: "桥接鉴权失败（HTTP 401），请重启 DeepSeek Harness 以刷新令牌",
+    }),
+    isPluginInstalled: () => true,
+  });
+  const dsh = list.find((p) => p.id === "deepseek-harness");
+  assert.match(dsh.error, /桥接鉴权失败（HTTP 401）/);
+  assert.match(dsh.status, /桥接异常/);
 });
 
 test("替换连接插件只改实现：视图与动作自动跟随，无需改编排层或面板", async () => {

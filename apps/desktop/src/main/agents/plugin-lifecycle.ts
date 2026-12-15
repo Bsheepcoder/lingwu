@@ -12,7 +12,8 @@ import type { AgentPluginStore } from "./plugin-store";
 
 export interface AgentPluginLifecycleOptions {
   definitions: () => readonly AgentPluginDefinition[];
-  store: Pick<AgentPluginStore, "load" | "isInstalled" | "install" | "uninstall">;
+  store: Pick<AgentPluginStore, "load" | "isInstalled" | "install" | "uninstall"> &
+    Partial<Pick<AgentPluginStore, "getLoadError">>;
   linkedId: () => string | null | undefined;
   enabled: () => boolean;
   setLink: (id: string | null) => void;
@@ -28,11 +29,28 @@ function isPromptPlugin(definition: AgentPluginDefinition): boolean {
 }
 
 export class AgentPluginLifecycle {
+  private queueTail: Promise<void> = Promise.resolve();
+
   constructor(private readonly opts: AgentPluginLifecycleOptions) {}
 
+  private serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queueTail.then(task, task);
+    this.queueTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   /** 启动时读取账本；旧配置或手工删除留下的悬空链接会被清掉。 */
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    return this.serialize(() => this.initUnlocked());
+  }
+
+  private async initUnlocked(): Promise<void> {
     await this.opts.store.load();
+    // 账本读不出来时无法判断哪些插件仍安装着，保持现状比误清链接更安全。
+    if (this.opts.store.getLoadError?.()) return;
     // prompt 插件归对应 Agent 管理；清掉旧版本误写入的本机安装记录。
     for (const definition of this.opts.definitions()) {
       if (isPromptPlugin(definition) && this.opts.store.isInstalled(definition.id)) {
@@ -68,7 +86,11 @@ export class AgentPluginLifecycle {
   }
 
   /** 本机观察器连接前按需安装；prompt 插件只启动接收端，由 Agent 侧自行安装。 */
-  async connect(pluginId: string): Promise<AgentCommandResult> {
+  connect(pluginId: string): Promise<AgentCommandResult> {
+    return this.serialize(() => this.connectUnlocked(pluginId));
+  }
+
+  private async connectUnlocked(pluginId: string): Promise<AgentCommandResult> {
     if (!this.opts.enabled()) {
       return { ok: false, message: "请先开启 Agent 接入开关" };
     }
@@ -119,7 +141,11 @@ export class AgentPluginLifecycle {
   }
 
   /** 卸载前先断开并停止适配器，再让插件清理自己的本机资源。 */
-  async uninstall(pluginId: string): Promise<AgentCommandResult> {
+  uninstall(pluginId: string): Promise<AgentCommandResult> {
+    return this.serialize(() => this.uninstallUnlocked(pluginId));
+  }
+
+  private async uninstallUnlocked(pluginId: string): Promise<AgentCommandResult> {
     const definition = this.opts.definitions().find((item) => item.id === pluginId);
     if (!definition) return { ok: false, message: `未找到插件 ${pluginId}` };
     if (isPromptPlugin(definition)) {

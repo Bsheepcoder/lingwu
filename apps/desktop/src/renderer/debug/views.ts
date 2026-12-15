@@ -41,7 +41,6 @@ import {
   h,
   icon,
   linkRow,
-  navTile,
   pageHeader,
   rowButton,
   sectionLabel,
@@ -705,42 +704,31 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   const where = placeCard();
   body.append(where.el);
 
-  const nav = h("nav", { class: "nav-grid", ariaLabel: "面板入口" });
-  const library = navTile({
-    view: "library",
-    icon: "library",
-    label: "角色库",
-    note: "1 个角色",
-    noteId: "p-count",
-    dotId: "p-library-update-dot",
-    onClick: () => ctx.go("library"),
+  const next = h("section", { class: "next-step" });
+  const nextCopy = h("div", { class: "next-step-copy" });
+  const nextTitle = h("p", { id: "p-next-title", class: "next-step-title", text: "接入 Agent" });
+  const nextNote = h("p", {
+    id: "p-next-note",
+    class: "next-step-note",
+    text: "接入后，角色会跟着会话状态自动切换动作。",
   });
-  const scenes = navTile({
-    view: "scenes",
-    icon: "scene",
-    label: "场景动作",
-    note: "—",
-    noteId: "p-scenes",
-    onClick: () => ctx.go("scenes"),
+  nextCopy.append(
+    h("p", { class: "next-step-label", text: "下一步" }),
+    nextTitle,
+    nextNote,
+  );
+  let nextTarget: PanelView = "plugins";
+  const nextBtn = button({
+    id: "p-next-action",
+    label: "接入 Agent",
+    variant: "primary",
+    extra: icon("right", 14),
+    onClick: () => ctx.go(nextTarget),
   });
-  const plugins = navTile({
-    view: "plugins",
-    icon: "puzzle",
-    label: "Agent",
-    note: "接入 Agent",
-    onClick: () => ctx.go("plugins"),
-  });
-  const settingsTile = navTile({
-    view: "settings",
-    icon: "sliders",
-    label: "设置",
-    note: "外观、同步与更新",
-    noteId: "p-settings-note",
-    dotId: "p-update-dot",
-    onClick: () => ctx.go("settings"),
-  });
-  nav.append(library.el, scenes.el, plugins.el, settingsTile.el);
-  body.append(nav);
+  const nextBtnLabel = nextBtn.querySelector<HTMLSpanElement>("span");
+  if (!nextBtnLabel) throw new Error("缺下一步按钮文案");
+  next.append(nextCopy, nextBtn);
+  body.append(next);
   el.append(body);
 
   return {
@@ -769,13 +757,24 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       $text("p-now", character ? status.actionFile ?? "—" : "—");
       $text("p-now-group", status.group ? groupLabel(status.group) : "");
 
-      library.setNote(`${status.characters.length} 个角色`);
-      library.setDot(status.characterUpdates.entries.length > 0);
-      scenes.setNote(character ? `${character.scenes.length} 个场景` : "先导入角色");
       where.update(status);
-      const hasUpdate = status.update.phase === "available";
-      settingsTile.setNote(hasUpdate ? "有更新" : "外观、同步与更新");
-      settingsTile.setDot(hasUpdate);
+      const linkedAgent = status.agents?.linkedAdapterId;
+      if (!linkedAgent) {
+        nextTitle.textContent = "连接一个 Agent";
+        nextNote.textContent = "接入后，角色会跟着会话状态自动切换动作。";
+        nextBtnLabel.textContent = "接入 Agent";
+        nextTarget = "plugins";
+      } else if (status.state === "offline") {
+        nextTitle.textContent = "Agent 连接待确认";
+        nextNote.textContent = "当前没有活动会话；检查连接，或直接查看场景动作。";
+        nextBtnLabel.textContent = "检查连接";
+        nextTarget = "plugins";
+      } else {
+        nextTitle.textContent = `角色正在响应「${label.name}」`;
+        nextNote.textContent = `当前动作 ${status.actionFile ?? "—"}，也可以去场景里手动试播。`;
+        nextBtnLabel.textContent = "查看场景动作";
+        nextTarget = "scenes";
+      }
     },
   };
 }
@@ -826,8 +825,6 @@ export function createLibraryView(ctx: ViewContext): ViewInstance {
   const header = pageHeader({
     title: "角色库",
     note: "—",
-    backLabel: "面板",
-    onBack: () => ctx.go("panel"),
     actions: checkBtn,
   });
 
@@ -967,7 +964,7 @@ export function createLibraryView(ctx: ViewContext): ViewInstance {
     "settings-group library-creator-card",
     settingRow({
       title: "角色创作台",
-      sub: "把完整规则复制给编码 Agent，或从模板生成标准角色包 / Git 仓库",
+      sub: "复制规则给编码 Agent，或生成标准角色包 / Git 仓库",
       control: creatorTools,
     }),
     creatorForm,
@@ -1349,8 +1346,6 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
   const header = pageHeader({
     title: "场景动作",
     note: "—",
-    backLabel: "面板",
-    onBack: () => ctx.go("panel"),
   });
   const list = h("div", { id: "sc-list", class: "view-scroll scene-list" });
   const foot = h("p", {
@@ -1398,8 +1393,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   const header = pageHeader({
     title: "Agent 接入",
     note: "同一时间只链接一个 Agent",
-    backLabel: "面板",
-    onBack: () => ctx.go("panel"),
   });
   const body = h("div", { class: "view-scroll plugin-body" });
   el.append(header.el, body);
@@ -2217,10 +2210,66 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const el = makeView("settings");
   const header = pageHeader({
     title: "设置",
-    note: "外观、桌面行为、同步与软件更新",
-    backLabel: "面板",
-    onBack: () => ctx.go("panel"),
+    note: "外观、桌面行为、同步、更新与关于",
   });
+
+  const saveErrorDetail = h("p", {
+    id: "s-save-error-detail",
+    class: "save-error-note",
+    text: "",
+  });
+  const saveErrorCopy = h("div", { class: "save-error-copy" });
+  saveErrorCopy.append(
+    h("p", { class: "save-error-title", text: "设置尚未写入磁盘" }),
+    saveErrorDetail,
+  );
+  const saveRetryLabel = h("span", { text: "重试保存" });
+  let retryingSave = false;
+  const saveRetry = button({
+    id: "s-save-retry",
+    label: "",
+    variant: "field",
+    extra: saveRetryLabel,
+    onClick: () => {
+      if (retryingSave) return;
+      retryingSave = true;
+      saveRetry.disabled = true;
+      saveRetry.setAttribute("aria-busy", "true");
+      saveRetryLabel.textContent = "正在重试…";
+      void ctx.bridge
+        .retrySaveSettings()
+        .then((next) => {
+          renderSaveError(next.settingsSaveError);
+          if (next.settingsSaveError) {
+            ctx.toast("设置仍未保存，请检查磁盘权限或剩余空间", "error");
+          } else {
+            ctx.toast("设置已保存");
+          }
+        })
+        .catch((error) => {
+          ctx.toast(error instanceof Error ? error.message : "重试保存失败", "error");
+        })
+        .finally(() => {
+          retryingSave = false;
+          saveRetry.disabled = false;
+          saveRetry.removeAttribute("aria-busy");
+          saveRetryLabel.textContent = "重试保存";
+        });
+    },
+  });
+  const saveError = h(
+    "div",
+    { id: "s-save-error", class: "save-error", role: "alert", hidden: true },
+    saveErrorCopy,
+    saveRetry,
+  );
+  const renderSaveError = (message: string | undefined): void => {
+    saveError.hidden = !message;
+    saveErrorDetail.textContent = message
+      ? `${message}。本次修改仍保留在当前会话中，重试保存后再关闭应用。`
+      : "";
+  };
+  renderSaveError(undefined);
 
   const theme = segmented<ThemePref>({
     value: "auto",
@@ -2364,20 +2413,28 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     };
     return ref;
   };
-  const saveSyncConfig = (): Promise<DebugStatus> => {
-    applyRepoDraft();
-    return ctx.bridge.setSyncConfig({ ...syncConfig });
+  const showInvalidRepo = (): void => {
+    ctx.toast("仓库地址应形如 https://github.com/owner/repo", "error");
+    repoInput.el.focus();
   };
-  const commitSync = (): void => {
-    void saveSyncConfig();
+  const saveSyncConfig = (patch: Partial<GitHubSyncConfig> = {}): boolean => {
+    if (!applyRepoDraft()) {
+      showInvalidRepo();
+      return false;
+    }
+    syncConfig = { ...syncConfig, ...patch };
+    void ctx.bridge
+      .setSyncConfig({ ...syncConfig })
+      .catch((e) => ctx.toast(e instanceof Error ? e.message : "保存同步配置失败", "error"));
+    return true;
   };
 
   const syncEnabled = toggle({
     id: "s-sync-enabled",
     label: "开启多设备同步",
     onChange: (on) => {
-      syncConfig = { ...syncConfig, enabled: on };
-      commitSync();
+      const previous = syncConfig.enabled;
+      if (!saveSyncConfig({ enabled: on })) syncEnabled.set(previous);
     },
   });
   const syncEnabledState = h("span", { class: "switch-field-state", text: "已关闭" });
@@ -2385,16 +2442,16 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     id: "s-sync-settings",
     label: "同步设置",
     onChange: (on) => {
-      syncConfig = { ...syncConfig, syncSettings: on };
-      commitSync();
+      const previous = syncConfig.syncSettings;
+      if (!saveSyncConfig({ syncSettings: on })) syncSettingsToggle.set(previous);
     },
   });
   const syncCharactersToggle = toggle({
     id: "s-sync-characters",
     label: "同步角色库",
     onChange: (on) => {
-      syncConfig = { ...syncConfig, syncCharacters: on };
-      commitSync();
+      const previous = syncConfig.syncCharacters;
+      if (!saveSyncConfig({ syncCharacters: on })) syncCharactersToggle.set(previous);
     },
   });
 
@@ -2615,9 +2672,87 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     h("span", { class: "setting-sub", text: "灵坞 · 桌面宠物" }),
     quit,
   );
+  const diagnosticsRow = linkRow({
+    id: "s-diagnostics",
+    title: "诊断记录",
+    sub: "异常与关键操作的本地日志，仅在排查问题时提供",
+    action: "打开目录",
+    onClick: () => ctx.bridge.openDiagnosticsFolder(),
+  });
+  const diagnosticsFeedback = h("p", {
+    id: "s-diagnostics-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const setDiagnosticsFeedback = (
+    text: string,
+    tone: "ok" | "error" | "muted",
+  ): void => {
+    diagnosticsFeedback.textContent = text;
+    diagnosticsFeedback.className = `diagnostics-feedback ${tone}`;
+    diagnosticsFeedback.hidden = false;
+  };
+  const diagnosticsExportLabel = h("span", { text: "导出诊断包" });
+  let exportingDiagnostics = false;
+  const diagnosticsExportBtn = button({
+    id: "s-diagnostics-export",
+    label: "",
+    variant: "field",
+    icon: "download",
+    extra: diagnosticsExportLabel,
+    onClick: () => {
+      if (exportingDiagnostics) return;
+      exportingDiagnostics = true;
+      diagnosticsExportBtn.disabled = true;
+      diagnosticsExportBtn.setAttribute("aria-busy", "true");
+      diagnosticsExportLabel.textContent = "正在导出…";
+      void ctx.bridge
+        .exportDiagnostics()
+        .then((result) => {
+          if (result.cancelled) {
+            setDiagnosticsFeedback("已取消导出诊断包", "muted");
+            return;
+          }
+          if (!result.ok) {
+            const reason = result.error || result.message || "未知错误";
+            setDiagnosticsFeedback(`导出失败：${reason}`, "error");
+            ctx.toast(`导出失败：${reason}`, "error");
+            return;
+          }
+          const name = result.fileName || "诊断包";
+          const size =
+            typeof result.bytes === "number" ? `（${formatSize(result.bytes)}）` : "";
+          setDiagnosticsFeedback(`已导出 ${name}${size}`, "ok");
+          ctx.toast(result.message || `已导出 ${name}`);
+        })
+        .catch((error) => {
+          const reason = error instanceof Error ? error.message : "未知错误";
+          setDiagnosticsFeedback(`导出失败：${reason}`, "error");
+          ctx.toast(`导出失败：${reason}`, "error");
+        })
+        .finally(() => {
+          exportingDiagnostics = false;
+          diagnosticsExportBtn.disabled = false;
+          diagnosticsExportBtn.removeAttribute("aria-busy");
+          diagnosticsExportLabel.textContent = "导出诊断包";
+        });
+    },
+  });
+  const diagnosticsExportRow = settingRow({
+    id: "s-diagnostics-export-row",
+    title: "导出诊断包",
+    sub: "脱敏日志与环境信息，不含令牌和本机用户名",
+    control: diagnosticsExportBtn,
+  });
   const aboutCard = card(
     "settings-group",
     settingRow({ title: "版本", sub: "更新后会显示实际生效的版本", control: version }),
+    divider(),
+    diagnosticsRow,
+    divider(),
+    diagnosticsExportRow,
+    diagnosticsFeedback,
   );
 
   const settingsBody = h("div", { class: "view-scroll settings-body" });
@@ -2719,7 +2854,9 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   activate(activeTab);
 
   const layout = h("div", { class: "settings-layout" });
-  layout.append(rail, settingsBody);
+  const settingsMain = h("div", { class: "settings-main" });
+  settingsMain.append(saveError, settingsBody);
+  layout.append(rail, settingsMain);
   settingsBody.append(panels.appearance, panels.sync, panels.update, panels.about);
   el.append(header.el, layout);
 
@@ -2727,10 +2864,11 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     el,
     update(status: DebugStatus) {
       last = status;
+      renderSaveError(status.settingsSaveError);
       theme.set(status.settings.theme);
       scale.set(status.settings.scale);
       showPet.set(status.settings.showPet);
-    autoPlay.set(status.settings.autoPlay !== false);
+      autoPlay.set(status.settings.autoPlay !== false);
       tray.set(status.settings.tray);
       autostart.set(status.settings.autostart);
       autostartSub.textContent = status.autostartEffective ? "开机后自己出现" : "安装版可用";
@@ -2741,14 +2879,23 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       const stage = status.update.stage;
       const stuck = status.update.stuck;
 
+      const blocked = status.update.blocked === true;
       // applying 时说清楚在哪一步：卡住时这一句就是唯一的排障信息
-      updateLabel.textContent =
-        phase === "applying" && stage ? STAGE_LABEL[stage] : UPDATE_LABEL[phase];
+      updateLabel.textContent = blocked
+        ? "已阻断"
+        : phase === "applying" && stage
+          ? STAGE_LABEL[stage]
+          : UPDATE_LABEL[phase];
       updateAction.dataset.phase = phase;
-      updateAction.disabled = phase === "applying" || phase === "applied";
-      updateDot.hidden = phase !== "available";
+      updateAction.disabled = blocked || phase === "applying" || phase === "applied";
+      updateDot.hidden = blocked || phase !== "available";
+      updateDir.classList.toggle("error", blocked);
 
-      if (phase === "applying") {
+      if (blocked) {
+        updateDir.textContent =
+          status.update.error ?? "上次操作未安全结束，已停止更新并保留现场";
+        updateDir.title = updateDir.textContent;
+      } else if (phase === "applying") {
         const secs = status.update.stageStartedAt
           ? Math.max(1, Math.round((Date.now() - status.update.stageStartedAt) / 1000))
           : 0;
@@ -2761,7 +2908,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
       // 回退行只在真的有上一版、且当前不是 applying 时出现
       const prev = status.update.previous;
-      const canRollback = Boolean(prev) && phase !== "applying";
+      const canRollback = Boolean(prev) && phase !== "applying" && !blocked;
       rollbackRow.hidden = !canRollback;
       if (prev) rollbackRow.title = `上一版 v${prev.version}`;
 
@@ -2869,4 +3016,11 @@ export function createEmptyView(ctx: ViewContext): ViewInstance {
 function $text(id: string, value: string): void {
   const el = document.getElementById(id);
   if (el) el.textContent = value;
+}
+
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }

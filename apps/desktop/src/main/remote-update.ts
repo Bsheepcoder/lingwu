@@ -11,10 +11,10 @@
  */
 
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
+import { writeFileAtomic } from "./atomic-file";
 import type {
   CharacterSummary,
   CharacterUpdateBehavior,
@@ -202,18 +202,77 @@ export function sha256Hex(bytes: Uint8Array): string {
 export interface FetchLimits {
   timeoutMs: number;
   maxBytes: number;
+  /** 最多尝试次数，包含首次请求。 */
+  attempts?: number;
+  /** 指数退避基数，仅用于网络错误、超时、408、429 与 5xx。 */
+  retryBaseMs?: number;
 }
 
 export const DEFAULT_FETCH_LIMITS: FetchLimits = {
   timeoutMs: 15_000,
   maxBytes: 100 * 1024 * 1024,
+  attempts: 3,
+  retryBaseMs: 500,
 };
 
 /** 角色包动辄数 MB，下载超时不能和清单请求共用 15 秒。 */
 export const DEFAULT_DOWNLOAD_LIMITS: FetchLimits = {
   timeoutMs: 60_000,
   maxBytes: 100 * 1024 * 1024,
+  attempts: 3,
+  retryBaseMs: 1_000,
 };
+
+type Sleep = (ms: number) => Promise<void>;
+
+const sleep: Sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+class RetryableFetchError extends UpdateError {
+  constructor(
+    message: string,
+    code: string,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message, code);
+  }
+}
+
+function retryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function retryAfterMs(res: FetchResponse): number | undefined {
+  const raw = res.headers.get("retry-after");
+  if (!raw) return undefined;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 30_000);
+  const at = Date.parse(raw);
+  if (Number.isFinite(at)) return Math.min(Math.max(at - Date.now(), 0), 30_000);
+  return undefined;
+}
+
+async function withRetry<T>(
+  run: () => Promise<T>,
+  limits: FetchLimits,
+  sleepImpl: Sleep,
+): Promise<T> {
+  const attempts = Math.max(1, Math.floor(limits.attempts ?? 3));
+  const baseMs = Math.max(0, limits.retryBaseMs ?? 500);
+  let last: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await run();
+    } catch (e) {
+      last = e;
+      const retryable = e instanceof RetryableFetchError;
+      if (!retryable || attempt === attempts) throw e;
+      const delay =
+        e.retryAfterMs !== undefined ? e.retryAfterMs : Math.min(baseMs * 2 ** (attempt - 1), 30_000);
+      if (delay > 0) await sleepImpl(delay);
+    }
+  }
+  throw last instanceof Error ? last : new UpdateError("更新请求失败", "NETWORK");
+}
 
 async function readLimited(res: FetchResponse, maxBytes: number): Promise<Uint8Array> {
   const len = Number(res.headers.get("content-length") ?? "0");
@@ -231,19 +290,38 @@ export async function fetchJson(
   url: string,
   fetchImpl: FetchLike,
   limits: FetchLimits = DEFAULT_FETCH_LIMITS,
+  sleepImpl: Sleep = sleep,
 ): Promise<unknown> {
   const safe = assertHttps(url);
-  let res: FetchResponse;
-  try {
-    res = await fetchImpl(safe, {
-      signal: AbortSignal.timeout(limits.timeoutMs),
-      headers: { Accept: "application/json" },
-    });
-  } catch (e) {
-    throw new UpdateError(`连接更新地址失败：${message(e)}`, "NETWORK");
-  }
-  if (!res.ok) throw new UpdateError(`更新地址返回 ${res.status}`, res.status === 404 ? "HTTP_404" : "HTTP_ERROR");
-  const bytes = await readLimited(res, Math.min(limits.maxBytes, 2 * 1024 * 1024));
+  const bytes = await withRetry(
+    async () => {
+      let res: FetchResponse;
+      try {
+        res = await fetchImpl(safe, {
+          signal: AbortSignal.timeout(limits.timeoutMs),
+          headers: { Accept: "application/json" },
+        });
+      } catch (e) {
+        throw new RetryableFetchError(`连接更新地址失败：${message(e)}`, "NETWORK");
+      }
+      if (!res.ok) {
+        const text = `更新地址返回 ${res.status}`;
+        const code = res.status === 404 ? "HTTP_404" : res.status === 429 ? "HTTP_429" : "HTTP_ERROR";
+        if (retryableStatus(res.status)) {
+          throw new RetryableFetchError(text, code, retryAfterMs(res));
+        }
+        throw new UpdateError(text, code);
+      }
+      try {
+        return await readLimited(res, Math.min(limits.maxBytes, 2 * 1024 * 1024));
+      } catch (e) {
+        if (e instanceof UpdateError) throw e;
+        throw new RetryableFetchError(`读取更新清单失败：${message(e)}`, "NETWORK");
+      }
+    },
+    limits,
+    sleepImpl,
+  );
   try {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
@@ -255,16 +333,35 @@ export async function fetchBytes(
   url: string,
   fetchImpl: FetchLike,
   limits: FetchLimits = DEFAULT_DOWNLOAD_LIMITS,
+  sleepImpl: Sleep = sleep,
 ): Promise<Uint8Array> {
   const safe = assertHttps(url);
-  let res: FetchResponse;
-  try {
-    res = await fetchImpl(safe, { signal: AbortSignal.timeout(limits.timeoutMs) });
-  } catch (e) {
-    throw new UpdateError(`下载更新包失败：${message(e)}`, "NETWORK");
-  }
-  if (!res.ok) throw new UpdateError(`下载更新包返回 ${res.status}`, "HTTP_ERROR");
-  return readLimited(res, limits.maxBytes);
+  return withRetry(
+    async () => {
+      let res: FetchResponse;
+      try {
+        res = await fetchImpl(safe, { signal: AbortSignal.timeout(limits.timeoutMs) });
+      } catch (e) {
+        throw new RetryableFetchError(`下载更新包失败：${message(e)}`, "NETWORK");
+      }
+      if (!res.ok) {
+        const text = `下载更新包返回 ${res.status}`;
+        const code = res.status === 429 ? "HTTP_429" : "HTTP_ERROR";
+        if (retryableStatus(res.status)) {
+          throw new RetryableFetchError(text, code, retryAfterMs(res));
+        }
+        throw new UpdateError(text, code);
+      }
+      try {
+        return await readLimited(res, limits.maxBytes);
+      } catch (e) {
+        if (e instanceof UpdateError) throw e;
+        throw new RetryableFetchError(`读取更新包失败：${message(e)}`, "NETWORK");
+      }
+    },
+    limits,
+    sleepImpl,
+  );
 }
 
 function message(e: unknown): string {
@@ -303,6 +400,8 @@ export interface CharacterUpdateOptions {
   /** 落盘：复用 character-store。targetId 仅内置热更时需要。 */
   install: (bytes: Uint8Array, expectedPackId: string, targetId?: string) => Promise<ImportedCharacter>;
   fetchImpl: FetchLike;
+  /** 测试注入：覆盖重试等待，不改变生产退避策略。 */
+  sleep?: (ms: number) => Promise<void>;
   /** 可选签名公钥（PEM）。没有配置时只校验 sha256。 */
   trustedKeys?: readonly string[];
   notify?: (title: string, body: string) => void;
@@ -332,7 +431,9 @@ export class CharacterUpdateService {
   };
   private pending = new Map<string, PendingUpdate>();
   private checking = false;
+  private invalidationEpoch = 0;
   private timer: NodeJS.Timeout | undefined;
+  private startTimer: NodeJS.Timeout | undefined;
 
   constructor(private readonly opts: CharacterUpdateOptions) {
     this.syncSettings();
@@ -358,13 +459,66 @@ export class CharacterUpdateService {
   start(intervalMs = 6 * 60 * 60 * 1000): void {
     this.stop();
     // 启动时先查一次（延迟 3 秒，别和窗口首帧抢）
-    setTimeout(() => void this.check(), 3000);
-    this.timer = setInterval(() => void this.check(), intervalMs);
+    this.startTimer = setTimeout(() => {
+      this.startTimer = undefined;
+      void this.check().catch(() => undefined);
+    }, 3000);
+    this.startTimer.unref?.();
+    this.timer = setInterval(() => {
+      void this.check().catch(() => undefined);
+    }, intervalMs);
+    this.timer.unref?.();
   }
 
   stop(): void {
+    if (this.startTimer) clearTimeout(this.startTimer);
+    this.startTimer = undefined;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
+  }
+
+  private async takePending(
+    predicate: (id: string, pending: PendingUpdate) => boolean = () => true,
+  ): Promise<{ keys: Set<string>; packIds: Set<string> }> {
+    const keys = new Set<string>();
+    const packIds = new Set<string>();
+    const removals: Promise<void>[] = [];
+    for (const [id, pending] of [...this.pending.entries()]) {
+      if (!predicate(id, pending)) continue;
+      this.pending.delete(id);
+      keys.add(id);
+      packIds.add(pending.manifest.id);
+      removals.push(rm(this.cacheFile(id, pending.manifest.version), { force: true }).catch(() => undefined));
+    }
+    await Promise.all(removals);
+    return { keys, packIds };
+  }
+
+  /**
+   * 手动导入、角色回退或本地角色被替换后，让旧的待更新缓存立即失效。
+   * 不传 id 表示清空全部；传入内置角色安装 id 或包 id 均可命中。
+   */
+  async invalidatePending(id?: string): Promise<CharacterUpdateStatus> {
+    this.invalidationEpoch += 1;
+    const removed = await this.takePending(
+      (key, pending) =>
+        id === undefined ||
+        idsRelated(key, id) ||
+        idsRelated(pending.manifest.id, id) ||
+        idsRelated(pending.entry.id, id),
+    );
+    const removedIds = [...removed.keys, ...removed.packIds];
+    this.state = {
+      ...this.state,
+      entries: this.state.entries.filter(
+        (entry) =>
+          id !== undefined &&
+          !idsRelated(entry.id, id) &&
+          !removedIds.some((removedId) => idsRelated(entry.id, removedId)),
+      ),
+    };
+    this.opts.onChange?.(this.status());
+    return this.status();
   }
 
   private setEntry(entry: CharacterUpdateEntry): void {
@@ -407,7 +561,7 @@ export class CharacterUpdateService {
 
     let registry = registryCache.get(source);
     if (!registry) {
-      const json = await fetchJson(source, this.opts.fetchImpl);
+      const json = await fetchJson(source, this.opts.fetchImpl, DEFAULT_FETCH_LIMITS, this.opts.sleep);
       const direct = tryManifest(json);
       if (direct) {
         registry = "manifest";
@@ -429,7 +583,9 @@ export class CharacterUpdateService {
   private async loadManifest(url: string, cache: Map<string, UpdateManifest>): Promise<UpdateManifest> {
     const cached = cache.get(url);
     if (cached) return cached;
-    const manifest = parseUpdateManifest(await fetchJson(url, this.opts.fetchImpl));
+    const manifest = parseUpdateManifest(
+      await fetchJson(url, this.opts.fetchImpl, DEFAULT_FETCH_LIMITS, this.opts.sleep),
+    );
     cache.set(url, manifest);
     return manifest;
   }
@@ -439,11 +595,13 @@ export class CharacterUpdateService {
     s: CharacterSummary,
     registryCache: Map<string, Map<string, string> | "manifest">,
     manifestCache: Map<string, UpdateManifest>,
+    epoch: number,
   ): Promise<CharacterUpdateEntry | undefined> {
     const packId = s.meta.packId;
     if (!packId) return undefined;
     try {
       const manifest = await this.resolveManifest(s, registryCache, manifestCache);
+      if (epoch !== this.invalidationEpoch) return undefined;
       if (!manifest) return undefined;
       if (manifest.id !== packId) {
         throw new UpdateError(`清单 id（${manifest.id}）与角色（${packId}）不一致`, "ID_MISMATCH");
@@ -458,6 +616,7 @@ export class CharacterUpdateService {
       this.pending.set(s.id, { manifest, entry });
       return entry;
     } catch (e) {
+      if (epoch !== this.invalidationEpoch) return undefined;
       // 单个角色失败不影响其他角色；记在条目上
       return {
         id: s.id,
@@ -478,19 +637,28 @@ export class CharacterUpdateService {
     if (!force && !this.state.enabled) return this.status();
     if (this.checking) return this.status();
     this.checking = true;
-    this.state = { ...this.state, entries: this.state.entries.map((e) => ({ ...e, phase: "checking" })) };
-    this.opts.onChange?.(this.status());
+    const epoch = this.invalidationEpoch;
+    const previousEntries = this.state.entries;
 
     try {
+      await this.takePending();
+      if (epoch !== this.invalidationEpoch) return this.status();
+      this.state = {
+        ...this.state,
+        entries: this.state.entries.map((e) => ({ ...e, phase: "checking" })),
+      };
+      this.opts.onChange?.(this.status());
       const installed = await this.opts.installed();
       const registryCache = new Map<string, Map<string, string> | "manifest">();
       const manifestCache = new Map<string, UpdateManifest>();
       const entries: CharacterUpdateEntry[] = [];
 
       for (const s of installed) {
-        const entry = await this.inspect(s, registryCache, manifestCache);
+        const entry = await this.inspect(s, registryCache, manifestCache, epoch);
+        if (epoch !== this.invalidationEpoch) return this.status();
         if (entry) entries.push(entry);
       }
+      if (epoch !== this.invalidationEpoch) return this.status();
 
       this.state = { ...this.state, lastCheckAt: Date.now(), entries };
       this.opts.onChange?.(this.status());
@@ -503,13 +671,24 @@ export class CharacterUpdateService {
       // 按偏好继续：下载 / 自动应用
       if (this.state.behavior !== "notify") {
         for (const entry of entries) {
+          if (epoch !== this.invalidationEpoch) break;
           if (entry.phase !== "available") continue;
           await this.download(entry.id).catch(() => undefined);
+          if (epoch !== this.invalidationEpoch) break;
           if (this.state.behavior === "auto") {
             await this.apply(entry.id).catch(() => undefined);
           }
         }
       }
+      return this.status();
+    } catch (e) {
+      if (epoch !== this.invalidationEpoch) return this.status();
+      const error = message(e);
+      this.state = {
+        ...this.state,
+        entries: previousEntries.map((entry) => ({ ...entry, phase: "error", error })),
+      };
+      this.opts.notify?.("检查角色更新失败", error);
       return this.status();
     } finally {
       this.checking = false;
@@ -521,54 +700,77 @@ export class CharacterUpdateService {
   async checkOne(id: string): Promise<CharacterUpdateStatus> {
     this.syncSettings();
     if (this.checking) return this.status();
-    const installed = await this.opts.installed();
-    const target = installed.find((s) => s.id === id);
-    if (!target) return this.status();
-    const others = this.state.entries.filter((e) => e.id !== id);
-    if (!target.meta.packId) {
+    this.checking = true;
+    const epoch = this.invalidationEpoch;
+    try {
+      const installed = await this.opts.installed();
+      if (epoch !== this.invalidationEpoch) return this.status();
+      const exactId = id.trim().toLowerCase();
+      const target =
+        installed.find((s) => s.id.trim().toLowerCase() === exactId) ??
+        installed.find(
+          (s) => idsRelated(s.id, id) || Boolean(s.meta.packId && idsRelated(s.meta.packId, id)),
+        );
+      if (!target) return this.status();
+      const targetId = target.id.trim().toLowerCase();
+      const matchesEntry = (candidate: string) => {
+        const normalized = candidate.trim().toLowerCase();
+        return normalized === exactId || normalized === targetId;
+      };
+      const matchesPending = (key: string, pending: PendingUpdate) =>
+        matchesEntry(key) ||
+        matchesEntry(pending.entry.id) ||
+        idsRelated(key, id) ||
+        idsRelated(key, target.id) ||
+        Boolean(target.meta.packId && idsRelated(pending.manifest.id, target.meta.packId));
+      await this.takePending(
+        (key, pending) => matchesPending(key, pending),
+      );
+      if (epoch !== this.invalidationEpoch) return this.status();
+      const others = this.state.entries.filter((e) => !matchesEntry(e.id));
+      if (!target.meta.packId) {
+        this.state = {
+          ...this.state,
+          lastCheckAt: Date.now(),
+          entries: [
+            ...others,
+            {
+              id: target.id,
+              name: target.name,
+              currentVersion: target.meta.version,
+              version: target.meta.version ?? "0.0.0",
+              phase: "error",
+              notes: [],
+              error: "这个角色包没有 id/version，无法远程更新；可直接手动导入新版本",
+              sourceUrl: this.updateSourceOf(target),
+            },
+          ],
+        };
+        return this.status();
+      }
+
       this.state = {
         ...this.state,
-        lastCheckAt: Date.now(),
-        entries: [
-          ...others,
-          {
-            id: target.id,
-            name: target.name,
-            currentVersion: target.meta.version,
-            version: target.meta.version ?? "0.0.0",
-            phase: "error",
-            notes: [],
-            error: "这个角色包没有 id/version，无法远程更新；可直接手动导入新版本",
-            sourceUrl: this.updateSourceOf(target),
-          },
-        ],
+        entries: this.state.entries.map((e) =>
+          matchesEntry(e.id) ? { ...e, phase: "checking" } : e,
+        ),
       };
       this.opts.onChange?.(this.status());
-      return this.status();
-    }
-
-    this.checking = true;
-    this.state = {
-      ...this.state,
-      entries: this.state.entries.map((e) => (e.id === id ? { ...e, phase: "checking" } : e)),
-    };
-    this.opts.onChange?.(this.status());
-    try {
-      const entry = await this.inspect(target, new Map(), new Map());
-      const others = this.state.entries.filter((e) => e.id !== id);
+      const entry = await this.inspect(target, new Map(), new Map(), epoch);
+      if (epoch !== this.invalidationEpoch) return this.status();
+      const latestOthers = this.state.entries.filter((e) => !matchesEntry(e.id));
       if (entry) {
-        this.state = { ...this.state, entries: [...others, entry] };
+        this.state = { ...this.state, entries: [...latestOthers, entry] };
         if (entry.phase === "available") {
           this.opts.notify?.("发现角色更新", `${entry.name} ${entry.version} 可用`);
         } else if (entry.phase === "error") {
-          this.pending.delete(id);
+          this.pending.delete(target.id);
         }
       } else {
-        this.pending.delete(id);
-        this.state = { ...this.state, entries: others };
+        this.pending.delete(target.id);
+        this.state = { ...this.state, entries: latestOthers };
       }
       this.state = { ...this.state, lastCheckAt: Date.now() };
-      this.opts.onChange?.(this.status());
       return this.status();
     } finally {
       this.checking = false;
@@ -582,7 +784,12 @@ export class CharacterUpdateService {
     const { manifest, entry } = pending;
     this.setEntry({ ...entry, phase: "downloading" });
     try {
-      const bytes = await fetchBytes(manifest.asset.url, this.opts.fetchImpl);
+      const bytes = await fetchBytes(
+        manifest.asset.url,
+        this.opts.fetchImpl,
+        DEFAULT_DOWNLOAD_LIMITS,
+        this.opts.sleep,
+      );
       const hash = sha256Hex(bytes);
       if (hash !== manifest.asset.sha256) {
         throw new UpdateError("更新包校验失败（sha256 不符）", "BAD_HASH");
@@ -597,12 +804,24 @@ export class CharacterUpdateService {
         // 配置了受信公钥时必须验签：缺签名等同于不可信，不能因为「没带签名」就放行。
         throw new UpdateError("更新包缺少签名", "NO_SIGNATURE");
       }
-      await mkdir(this.opts.cacheDir, { recursive: true });
-      await writeFile(this.cacheFile(id, manifest.version), bytes);
+      if (this.pending.get(id) !== pending) {
+        throw new UpdateError("待应用的更新已失效", "INVALIDATED");
+      }
+      const target = this.cacheFile(id, manifest.version);
+      await writeFileAtomic(target, bytes);
+      if (this.pending.get(id) !== pending) {
+        const current = this.pending.get(id);
+        if (!current || current.manifest.version !== manifest.version) {
+          await rm(target, { force: true }).catch(() => undefined);
+        }
+        throw new UpdateError("待应用的更新已失效", "INVALIDATED");
+      }
       pending.bytes = bytes;
       this.setEntry({ ...entry, phase: "ready" });
     } catch (e) {
-      this.setEntry({ ...entry, phase: "error", error: message(e) });
+      if (this.pending.get(id) === pending) {
+        this.setEntry({ ...entry, phase: "error", error: message(e) });
+      }
       throw e;
     }
   }
@@ -621,17 +840,24 @@ export class CharacterUpdateService {
 
     try {
       let bytes = pending.bytes;
+      let fromCache = false;
+      const cache = this.cacheFile(id, manifest.version);
       if (!bytes) {
-        const file = this.cacheFile(id, manifest.version);
-        if (!existsSync(file)) {
+        try {
+          bytes = new Uint8Array(await readFile(cache));
+          fromCache = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           await this.download(id);
           bytes = pending.bytes;
-        } else {
-          bytes = new Uint8Array(await readFile(file));
         }
+      }
+      if (this.pending.get(id) !== pending) {
+        throw new UpdateError("待应用的更新已失效", "INVALIDATED");
       }
       if (!bytes) throw new UpdateError("没有下载好的更新包", "NO_BYTES");
       if (sha256Hex(bytes) !== manifest.asset.sha256) {
+        if (fromCache) await rm(cache, { force: true }).catch(() => undefined);
         throw new UpdateError("更新包校验失败（sha256 不符）", "BAD_HASH");
       }
       // 缓存文件可能在下载与落盘之间被改动：应用前按配置的公钥再验一次签。
@@ -646,16 +872,30 @@ export class CharacterUpdateService {
 
       // 内置角色不能直接改安装目录：走 hot_ 前缀，和现有热更语义一致
       const targetId = id.startsWith("builtin_") ? `hot_${id.slice("builtin_".length)}` : id;
+      if (this.pending.get(id) !== pending) {
+        throw new UpdateError("待应用的更新已失效", "INVALIDATED");
+      }
+      this.setEntry({ ...entry, phase: "applying" });
       const installed = await this.opts.install(bytes, manifest.id, targetId);
       try {
         await this.opts.onApplied?.(installed);
       } catch {
         // 刷新界面失败不能把一次已经成功的安装判成失败
       }
-      await rm(this.cacheFile(id, manifest.version), { force: true });
-      this.pending.delete(id);
-      this.state = { ...this.state, entries: this.state.entries.filter((e) => e.id !== id) };
-      this.opts.onChange?.(this.status());
+      if (this.pending.get(id) === pending) {
+        this.pending.delete(id);
+        await rm(cache, { force: true }).catch(() => undefined);
+        this.state = {
+          ...this.state,
+          entries: this.state.entries.filter((e) => !idsRelated(e.id, id)),
+        };
+        this.opts.onChange?.(this.status());
+      } else {
+        const current = this.pending.get(id);
+        if (!current || current.manifest.version !== manifest.version) {
+          await rm(cache, { force: true }).catch(() => undefined);
+        }
+      }
       return {
         ok: true,
         code: "UPDATED",
@@ -674,7 +914,9 @@ export class CharacterUpdateService {
             message: message(e),
             warnings: [],
           };
-      this.setEntry({ ...entry, phase: "error", error: result.message });
+      if (this.pending.get(id) === pending) {
+        this.setEntry({ ...entry, phase: "error", error: result.message });
+      }
       return result;
     }
   }
@@ -687,4 +929,20 @@ function tryManifest(json: unknown): UpdateManifest | undefined {
     /* 不是单清单就当 registry */
   }
   return undefined;
+}
+
+function idsRelated(a: string, b: string): boolean {
+  const left = a.trim().toLowerCase();
+  const right = b.trim().toLowerCase();
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const leftBase = characterBaseId(left);
+  const rightBase = characterBaseId(right);
+  return Boolean(leftBase) && leftBase === rightBase;
+}
+
+function characterBaseId(id: string): string {
+  if (id.startsWith("builtin_")) return id.slice("builtin_".length);
+  if (id.startsWith("hot_")) return id.slice("hot_".length);
+  return id;
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { test } from "node:test";
 
 import { IngestServer } from "../dist/main/agents/ingest-server.js";
@@ -18,6 +19,9 @@ async function withServer(opts, fn) {
       return events.filter((e) => e && typeof e === "object").length;
     },
     onHello: opts.onHello,
+    onActivity: opts.onActivity,
+    bodyTimeoutMs: opts.bodyTimeoutMs,
+    stopTimeoutMs: opts.stopTimeoutMs,
   });
   const port = await server.start();
   try {
@@ -31,6 +35,28 @@ const H = { "content-type": "application/json", "x-lingwu-bridge": "1" };
 const post = (port, pathname, body, extra = {}) =>
   fetch(`http://127.0.0.1:${port}${pathname}`, { method: "POST", headers: { ...H, ...extra }, body });
 const get = (port, pathname, headers = H) => fetch(`http://127.0.0.1:${port}${pathname}`, { headers });
+
+function startPartialPost(port) {
+  return new Promise((resolve) => {
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/v1/events",
+        method: "POST",
+        headers: { ...H, "transfer-encoding": "chunked" },
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => resolve({ status: res.statusCode, text }));
+      },
+    );
+    req.on("error", () => resolve({ status: 0, text: "" }));
+    req.write('{"schema":"lingwu-ingest/1","events":[');
+  });
+}
 
 test("缺桥接头、带 Origin 或网页 Sec-Fetch-Site → 403；正常头 selftest 200", async () => {
   await withServer({}, async ({ port }) => {
@@ -131,6 +157,52 @@ test("坏 JSON → 400；schema 不匹配 → 400；坏条目计入 dropped", as
     assert.deepEqual(await ok.json(), { ok: true, dropped: 2 });
     assert.equal(accepted.length, 1);
   });
+});
+
+test("全部条目无效时不刷新 lastEventAt，也不触发活动回调", async () => {
+  let activity = 0;
+  await withServer({ onActivity: () => (activity += 1) }, async ({ port, server }) => {
+    const res = await post(
+      port,
+      "/v1/events",
+      JSON.stringify({ schema: "lingwu-ingest/1", events: [null, 3] }),
+    );
+    assert.deepEqual(await res.json(), { ok: true, dropped: 2 });
+    assert.equal(server.lastEventTime(), undefined);
+    assert.equal(activity, 0);
+
+    const empty = await post(port, "/v1/events", JSON.stringify({ schema: "lingwu-ingest/1", events: [] }));
+    assert.equal(empty.status, 200);
+    assert.equal(server.lastEventTime(), undefined);
+    assert.equal(activity, 0);
+  });
+});
+
+test("请求体迟迟不结束 → 408，服务仍可继续处理请求", async () => {
+  await withServer({ bodyTimeoutMs: 60 }, async ({ port, server }) => {
+    const partial = await startPartialPost(port);
+    assert.equal(partial.status, 408);
+    assert.deepEqual(JSON.parse(partial.text), { ok: false, error: "request-timeout" });
+    assert.equal(server.lastEventTime(), undefined);
+    assert.equal((await get(port, "/v1/selftest")).status, 200);
+  });
+});
+
+test("stop 在宽限期后主动断开半开请求，不无限等待", async () => {
+  const server = new IngestServer({
+    appVersion: "0.3.0",
+    ports: freePorts(),
+    onEvents: () => 0,
+    stopTimeoutMs: 50,
+    bodyTimeoutMs: 5_000,
+  });
+  const port = await server.start();
+  void startPartialPost(port);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const startedAt = Date.now();
+  await server.stop();
+  assert.ok(Date.now() - startedAt < 1_000);
+  assert.equal(server.port(), undefined);
 });
 
 test("超过 64KB → 413", async () => {

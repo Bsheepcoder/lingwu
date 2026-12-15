@@ -50,7 +50,7 @@ input:focus-visible {
 .app-shell {
 	position: relative;
 	display: grid;
-	grid-template-columns: 332px minmax(0, 1fr);
+	grid-template-columns: 320px minmax(0, 1fr);
 	gap: var(--space-4);
 	width: 100%;
 	height: 100%;
@@ -62,7 +62,7 @@ input:focus-visible {
 }
 
 /*
- * 浏览器预览：真实窗口固定 900×560，不能被浏览器视口拉高。
+ * 浏览器预览：真实窗口固定 1000×640，不能被浏览器视口拉高。
  * 否则左栏舞台会跟着变高、角色显得越来越小，看起来像整页被缩小了。
  */
 html[data-preview="1"] body {
@@ -72,8 +72,8 @@ html[data-preview="1"] body {
 }
 
 html[data-preview="1"] .app-shell {
-	width: 900px;
-	height: 560px;
+	width: 1000px;
+	height: 640px;
 	background: var(--bg);
 	border-radius: var(--radius-md);
 	overflow: hidden;
@@ -150,6 +150,80 @@ html[data-preview="1"] .app-shell {
 	min-height: 0;
 }
 
+/* 主导航：五个一级入口常驻工作区顶部，切到深层页也不消失。 */
+.primary-nav {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+	flex: none;
+	gap: var(--space-1);
+	margin-bottom: var(--space-2);
+	padding: 0 2px var(--space-2);
+	border-bottom: 1px solid var(--line);
+}
+
+.primary-nav-item {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	min-width: 0;
+	height: 36px;
+	padding: 0 var(--space-2);
+	border: 1px solid transparent;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--muted);
+	font-size: var(--text-body);
+	font-weight: 500;
+	cursor: pointer;
+	transition:
+		background-color var(--dur-fast) ease,
+		border-color var(--dur-fast) ease,
+		color var(--dur-fast) ease;
+}
+
+.primary-nav-item:hover {
+	border-color: var(--line);
+	background: var(--panel-2);
+	color: var(--fg);
+}
+
+.primary-nav-item:focus-visible {
+	outline: 1px solid var(--primary);
+	outline-offset: -1px;
+}
+
+.primary-nav-item[aria-current="page"] {
+	border-color: color-mix(in srgb, var(--primary) 28%, var(--line));
+	background: var(--primary-weak);
+	color: var(--fg);
+}
+
+.primary-nav-icon {
+	flex: none;
+	color: var(--quiet);
+	transition: color var(--dur-fast) ease;
+}
+
+.primary-nav-item:hover .primary-nav-icon,
+.primary-nav-item[aria-current="page"] .primary-nav-icon {
+	color: var(--primary);
+}
+
+.primary-nav-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.primary-nav-dot {
+	width: 6px;
+	height: 6px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--warning);
+}
+
 .view-root {
 	position: relative;
 	flex: 1;
@@ -179,12 +253,4 @@ html[data-preview="1"] .app-shell {
 	color: var(--quiet);
 	font-size: var(--text-caption);
 	line-height: 1.6;
-}
-
-/* 窄窗口只影响舞台宽度；右栏最小宽度由窗口固定值保证。 */
-@media (max-width: 920px) {
-	.app-shell {
-		grid-template-columns: 320px minmax(0, 1fr);
-		gap: var(--space-4);
-	}
 }

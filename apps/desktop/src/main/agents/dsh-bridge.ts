@@ -46,6 +46,11 @@ interface Discovery {
   token?: string;
 }
 
+type DiscoveryRead =
+  | { kind: "ok"; discovery: Discovery }
+  | { kind: "missing" }
+  | { kind: "invalid"; error: string };
+
 function isObj(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -58,6 +63,19 @@ function str(value: unknown, max: number): string | undefined {
 
 function num(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function disconnected(error?: string): AgentBridgeStatus {
+  return {
+    connected: false,
+    approvals: [],
+    sessions: [],
+    ...(error ? { error } : {}),
+  };
+}
+
+function bridgeAuthError(status: number): string {
+  return `桥接鉴权失败（HTTP ${status}），请重启 DeepSeek Harness 以刷新令牌`;
 }
 
 function sanitizeActivity(raw: unknown): AgentBridgeActivity | undefined {
@@ -154,20 +172,32 @@ function localRequest(opts: {
       (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
+        let settled = false;
+        const fail = (error: Error): void => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        };
         res.on("data", (chunk: Buffer) => {
           size += chunk.length;
           if (size > 512 * 1024) {
-            req.destroy(new Error("bridge response too large"));
+            fail(new Error("bridge response too large"));
+            req.destroy();
             return;
           }
           chunks.push(chunk);
         });
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
-        res.on("error", reject);
+        res.on("end", () => {
+          if (settled) return;
+          settled = true;
+          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") });
+        });
+        res.on("aborted", () => fail(new Error("bridge response aborted")));
+        res.on("error", (error) => fail(error));
       },
     );
     req.setTimeout(opts.timeoutMs, () => req.destroy(new Error("bridge timeout")));
-    req.on("error", reject);
+    req.on("error", (error) => reject(error));
     if (opts.body) req.write(opts.body);
     req.end();
   });
@@ -177,7 +207,9 @@ export class DshBridgeClient {
   private snap: AgentBridgeStatus = { connected: false, approvals: [], sessions: [] };
   private readonly listeners = new Set<(snap: AgentBridgeStatus) => void>();
   private timer: NodeJS.Timeout | undefined;
-  private ticking = false;
+  private running = false;
+  private generation = 0;
+  private ticking = 0;
   private readonly intervalMs: number;
   private readonly timeoutMs: number;
   private readonly file: () => string;
@@ -190,12 +222,16 @@ export class DshBridgeClient {
 
   start(): void {
     if (this.timer) return;
-    void this.tick();
-    this.timer = setInterval(() => void this.tick(), this.intervalMs);
+    this.running = true;
+    const generation = ++this.generation;
+    this.timer = setInterval(() => void this.tick(generation), this.intervalMs);
     this.timer.unref?.();
+    void this.tick(generation);
   }
 
   stop(): void {
+    this.running = false;
+    this.generation += 1;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
   }
@@ -228,34 +264,59 @@ export class DshBridgeClient {
     }
   }
 
-  private async readDiscovery(): Promise<Discovery | undefined> {
+  private async readDiscovery(): Promise<DiscoveryRead> {
+    let raw: string;
     try {
-      const parsed: unknown = JSON.parse(await readFile(this.file(), "utf8"));
-      if (!isObj(parsed)) return undefined;
-      if (parsed.schema !== BRIDGE_SCHEMA) return undefined;
-      if (typeof parsed.port !== "number" || !Number.isFinite(parsed.port) || parsed.port <= 0) return undefined;
-      if (typeof parsed.token !== "string" || !parsed.token) return undefined;
-      return parsed as Discovery;
-    } catch {
-      return undefined;
+      raw = await readFile(this.file(), "utf8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return { kind: "missing" };
+      return { kind: "invalid", error: `读取桥接发现文件失败${code ? `（${code}）` : ""}` };
     }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { kind: "invalid", error: "桥接发现文件不是合法 JSON" };
+    }
+    if (!isObj(parsed)) {
+      return { kind: "invalid", error: "桥接发现文件顶层必须是对象" };
+    }
+    if (parsed.schema !== BRIDGE_SCHEMA) {
+      return { kind: "invalid", error: `桥接发现文件协议不匹配（期望 ${BRIDGE_SCHEMA}）` };
+    }
+    const port = parsed.port;
+    if (typeof port !== "number" || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      return { kind: "invalid", error: "桥接发现文件缺少合法端口" };
+    }
+    if (typeof parsed.token !== "string" || !parsed.token.trim()) {
+      return { kind: "invalid", error: "桥接发现文件缺少访问令牌" };
+    }
+    return { kind: "ok", discovery: parsed as Discovery };
   }
 
-  private async tick(): Promise<void> {
-    if (this.ticking) return;
-    this.ticking = true;
+  private isCurrent(generation: number): boolean {
+    return this.running && this.generation === generation;
+  }
+
+  private async tick(generation: number): Promise<void> {
+    if (!this.isCurrent(generation) || this.ticking === generation) return;
+    this.ticking = generation;
     try {
-      this.publish(await this.fetchState());
+      const next = await this.fetchState();
+      if (this.isCurrent(generation)) this.publish(next);
     } catch {
-      this.publish({ connected: false, approvals: [], sessions: [] });
+      if (this.isCurrent(generation)) this.publish(disconnected("读取桥接状态失败"));
     } finally {
-      this.ticking = false;
+      if (this.ticking === generation) this.ticking = 0;
     }
   }
 
   private async fetchState(): Promise<AgentBridgeStatus> {
-    const disc = await this.readDiscovery();
-    if (!disc) return { connected: false, approvals: [], sessions: [] };
+    const read = await this.readDiscovery();
+    if (read.kind === "missing") return disconnected();
+    if (read.kind === "invalid") return disconnected(read.error);
+    const disc = read.discovery;
     try {
       const res = await localRequest({
         port: disc.port!,
@@ -264,9 +325,16 @@ export class DshBridgeClient {
         path: "/state",
         timeoutMs: this.timeoutMs,
       });
-      if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-      const json: unknown = JSON.parse(res.body);
-      if (!isObj(json) || json.schema !== BRIDGE_SCHEMA) throw new Error("桥接返回格式不匹配");
+      if (res.status === 401 || res.status === 403) throw new Error(bridgeAuthError(res.status));
+      if (res.status !== 200) throw new Error(`桥接状态请求失败（HTTP ${res.status}）`);
+      let json: unknown;
+      try {
+        json = JSON.parse(res.body);
+      } catch {
+        throw new Error("桥接返回内容不是合法 JSON");
+      }
+      if (!isObj(json)) throw new Error("桥接返回内容顶层必须是对象");
+      if (json.schema !== BRIDGE_SCHEMA) throw new Error(`桥接返回协议不匹配（期望 ${BRIDGE_SCHEMA}）`);
       const sessions = Array.isArray(json.sessions)
         ? json.sessions.map(sanitizeSession).filter((s): s is AgentBridgeSession => Boolean(s))
         : [];
@@ -287,19 +355,16 @@ export class DshBridgeClient {
         sessions,
       };
     } catch (error) {
-      return {
-        connected: false,
-        approvals: [],
-        sessions: [],
-        error: error instanceof Error ? error.message : String(error),
-      };
+      return disconnected(error instanceof Error ? error.message : String(error));
     }
   }
 
   /** 终止某个会话的当前回合；传完整 id 或去掉 `session-` 前缀都行。 */
   async cancel(sessionId: string): Promise<{ ok: boolean; message: string }> {
-    const disc = await this.readDiscovery();
-    if (!disc) return { ok: false, message: "桥接插件未连接，无法终止会话" };
+    const read = await this.readDiscovery();
+    if (read.kind === "missing") return { ok: false, message: "桥接插件未连接，无法终止会话" };
+    if (read.kind === "invalid") return { ok: false, message: `无法终止会话：${read.error}` };
+    const disc = read.discovery;
     const short = sessionId.replace(/^session-/, "");
     const matched = this.snap.sessions.find(
       (s) => s.id === sessionId || s.id.replace(/^session-/, "") === short,
@@ -322,6 +387,9 @@ export class DshBridgeClient {
       }
       if (res.status === 200 && isObj(json) && json.ok === true) {
         return { ok: true, message: "已终止当前回合" };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, message: `终止失败：${bridgeAuthError(res.status)}` };
       }
       const err =
         isObj(json) && typeof json.error === "string"

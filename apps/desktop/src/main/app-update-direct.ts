@@ -28,6 +28,13 @@ export interface DirectDownloadOptions {
   fetchImpl: typeof fetch;
   onProgress?: (percent: number) => void;
   userAgent?: string;
+  /** 最多尝试次数（含首次），仅网络错误、超时、408、429、5xx 会重试。 */
+  attempts?: number;
+  retryBaseMs?: number;
+  releaseTimeoutMs?: number;
+  downloadTimeoutMs?: number;
+  /** 测试注入：覆盖重试等待。 */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export function pickReleaseAsset(
@@ -57,36 +64,116 @@ function expectedSha256(digest: string | undefined): string | undefined {
   return match[1].toLowerCase();
 }
 
-async function fetchRelease(opts: DirectDownloadOptions): Promise<{ assets: ReleaseAsset[] }> {
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": opts.userAgent ?? "Lingwu-Updater",
-  };
-  // 已知目标版本时必须读取同一 tag；回退 latest 可能静默下载另一个版本。
-  const url = opts.version
-    ? `https://api.github.com/repos/${opts.repo}/releases/tags/v${opts.version.replace(/^v/, "")}`
-    : `https://api.github.com/repos/${opts.repo}/releases/latest`;
-  let res: Response;
-  try {
-    res = await opts.fetchImpl(url, { headers });
-  } catch (error) {
-    throw error instanceof Error ? error : new Error("获取发布信息失败");
+class RetryableDownloadError extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message);
   }
-  if (!res.ok) throw new Error(`获取发布信息失败（HTTP ${res.status}）`);
-  const json = (await res.json()) as { assets?: unknown };
-  const assets = Array.isArray(json.assets)
-    ? json.assets
-        .filter((a): a is Record<string, unknown> => Boolean(a) && typeof a === "object")
-        .map((a) => ({
-          name: String(a.name ?? ""),
-          browser_download_url: String(a.browser_download_url ?? ""),
-          ...(typeof a.size === "number" ? { size: a.size } : {}),
-          ...(typeof a.digest === "string" && a.digest.trim() ? { digest: a.digest.trim() } : {}),
-        }))
-        .filter((a) => a.name && a.browser_download_url)
-    : [];
-  if (assets.length === 0) throw new Error("发布里没有可下载的安装包");
-  return { assets };
+}
+
+const LOCAL_FS_CODES = new Set([
+  "EACCES",
+  "EBUSY",
+  "EDQUOT",
+  "EEXIST",
+  "EIO",
+  "EISDIR",
+  "EMFILE",
+  "ENFILE",
+  "ENOENT",
+  "ENOSPC",
+  "ENOTDIR",
+  "ENOTEMPTY",
+  "EPERM",
+  "EROFS",
+]);
+
+function isLocalFilesystemError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code && LOCAL_FS_CODES.has(code)) return true;
+  return error instanceof AggregateError && error.errors.some(isLocalFilesystemError);
+}
+
+function retryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function retryAfterMs(res: Response): number | undefined {
+  const raw = res.headers.get("retry-after");
+  if (!raw) return undefined;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 30_000);
+  const at = Date.parse(raw);
+  if (Number.isFinite(at)) return Math.min(Math.max(at - Date.now(), 0), 30_000);
+  return undefined;
+}
+
+async function withRetries<T>(opts: DirectDownloadOptions, run: () => Promise<T>): Promise<T> {
+  const attempts = Math.max(1, Math.floor(opts.attempts ?? 3));
+  const baseMs = Math.max(0, opts.retryBaseMs ?? 500);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof RetryableDownloadError) || attempt >= attempts) throw error;
+      const delay =
+        error.retryAfterMs !== undefined
+          ? error.retryAfterMs
+          : Math.min(baseMs * 2 ** (attempt - 1), 30_000);
+      if (delay > 0) await (opts.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(delay);
+    }
+  }
+}
+
+async function fetchRelease(opts: DirectDownloadOptions): Promise<{ assets: ReleaseAsset[] }> {
+  return withRetries(opts, async () => {
+    const headers = {
+      Accept: "application/vnd.github+json",
+      "User-Agent": opts.userAgent ?? "Lingwu-Updater",
+    };
+    // 已知目标版本时必须读取同一 tag；回退 latest 可能静默下载另一个版本。
+    const url = opts.version
+      ? `https://api.github.com/repos/${opts.repo}/releases/tags/v${opts.version.replace(/^v/, "")}`
+      : `https://api.github.com/repos/${opts.repo}/releases/latest`;
+    let res: Response;
+    try {
+      res = await opts.fetchImpl(url, {
+        headers,
+        signal: AbortSignal.timeout(opts.releaseTimeoutMs ?? 15_000),
+      });
+    } catch (error) {
+      throw new RetryableDownloadError(error instanceof Error ? error.message : "获取发布信息失败");
+    }
+    if (!res.ok) {
+      const text = `获取发布信息失败（HTTP ${res.status}）`;
+      if (retryableStatus(res.status)) throw new RetryableDownloadError(text, retryAfterMs(res));
+      throw new Error(text);
+    }
+    let json: { assets?: unknown };
+    try {
+      json = (await res.json()) as { assets?: unknown };
+    } catch (error) {
+      throw new RetryableDownloadError(
+        `读取发布信息失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const assets = Array.isArray(json.assets)
+      ? json.assets
+          .filter((a): a is Record<string, unknown> => Boolean(a) && typeof a === "object")
+          .map((a) => ({
+            name: String(a.name ?? ""),
+            browser_download_url: String(a.browser_download_url ?? ""),
+            ...(typeof a.size === "number" ? { size: a.size } : {}),
+            ...(typeof a.digest === "string" && a.digest.trim() ? { digest: a.digest.trim() } : {}),
+          }))
+          .filter((a) => a.name && a.browser_download_url)
+      : [];
+    if (assets.length === 0) throw new Error("发布里没有可下载的安装包");
+    return { assets };
+  });
 }
 
 export async function downloadDirectUpdate(opts: DirectDownloadOptions): Promise<string> {
@@ -110,63 +197,99 @@ export async function downloadDirectUpdate(opts: DirectDownloadOptions): Promise
   if (path.dirname(dest) !== dir) throw new Error("安装包文件名不合法");
   await mkdir(dir, { recursive: true });
   const tmp = `${dest}.download`;
-  const res = await opts.fetchImpl(asset.browser_download_url, {
-    headers: { "User-Agent": opts.userAgent ?? "Lingwu-Updater" },
-  });
-  if (!res.ok) throw new Error(`下载安装包失败（HTTP ${res.status}）`);
-
-  const total = Number(res.headers.get("content-length")) || asset.size || 0;
-  let received = 0;
-  const hash = createHash("sha256");
-  try {
-    if (res.body && typeof res.body.getReader === "function") {
-      const meter = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          received += chunk.byteLength;
-          hash.update(chunk);
-          if (total > 0) {
-            try {
-              opts.onProgress?.((received / total) * 100);
-            } catch {
-              /* 进度回调异常不能中断已开始的下载 */
-            }
-          }
-          callback(null, chunk);
-        },
+  return withRetries(opts, async () => {
+    let res: Response;
+    try {
+      res = await opts.fetchImpl(asset.browser_download_url, {
+        headers: { "User-Agent": opts.userAgent ?? "Lingwu-Updater" },
+        signal: AbortSignal.timeout(opts.downloadTimeoutMs ?? 10 * 60_000),
       });
-      await pipeline(
-        Readable.from(res.body as unknown as AsyncIterable<Uint8Array>),
-        meter,
-        createWriteStream(tmp),
+    } catch (error) {
+      throw new RetryableDownloadError(
+        `下载安装包失败：${error instanceof Error ? error.message : String(error)}`,
       );
-    } else {
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      received = bytes.byteLength;
-      hash.update(bytes);
-      await pipeline(Readable.from([Buffer.from(bytes)]), createWriteStream(tmp));
-      if (total > 0) {
+    }
+    if (!res.ok) {
+      const text = `下载安装包失败（HTTP ${res.status}）`;
+      if (retryableStatus(res.status)) throw new RetryableDownloadError(text, retryAfterMs(res));
+      throw new Error(text);
+    }
+
+    const total = Number(res.headers.get("content-length")) || asset.size || 0;
+    let received = 0;
+    const hash = createHash("sha256");
+    try {
+      try {
+        opts.onProgress?.(0);
+      } catch {
+        /* 进度回调异常不能影响下载 */
+      }
+      if (res.body && typeof res.body.getReader === "function") {
+        const meter = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            received += chunk.byteLength;
+            hash.update(chunk);
+            if (total > 0) {
+              try {
+                opts.onProgress?.((received / total) * 100);
+              } catch {
+                /* 进度回调异常不能中断已开始的下载 */
+              }
+            }
+            callback(null, chunk);
+          },
+        });
+        await pipeline(
+          Readable.from(res.body as unknown as AsyncIterable<Uint8Array>),
+          meter,
+          createWriteStream(tmp),
+        );
+      } else {
+        let bytes: Uint8Array;
         try {
-          opts.onProgress?.(100);
-        } catch {
-          /* 进度回调异常不能中断已完成的下载 */
+          bytes = new Uint8Array(await res.arrayBuffer());
+        } catch (error) {
+          throw new RetryableDownloadError(
+            `读取安装包失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        received = bytes.byteLength;
+        hash.update(bytes);
+        await pipeline(Readable.from([Buffer.from(bytes)]), createWriteStream(tmp));
+        if (total > 0) {
+          try {
+            opts.onProgress?.(100);
+          } catch {
+            /* 进度回调异常不能中断已完成的下载 */
+          }
         }
       }
+      if (total > 0 && received !== total) {
+        throw new RetryableDownloadError(`下载不完整（${received}/${total} 字节）`);
+      }
+      if (expected && hash.digest("hex") !== expected) {
+        throw new Error("安装包 sha256 校验失败");
+      }
+      await rename(tmp, dest);
+      try {
+        opts.onProgress?.(100);
+      } catch {
+        /* 进度回调异常不能把已落盘的安装包判成失败 */
+      }
+      return dest;
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {});
+      if (error instanceof RetryableDownloadError) throw error;
+      if (error instanceof Error && error.message.includes("sha256 校验失败")) throw error;
+      if (isLocalFilesystemError(error)) {
+        throw new Error(
+          `保存安装包失败：${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      throw new RetryableDownloadError(
+        `下载安装包失败：${error instanceof Error ? error.message : String(error)}`,
+      );
     }
-    if (total > 0 && received !== total) {
-      throw new Error(`下载不完整（${received}/${total} 字节）`);
-    }
-    if (expected && hash.digest("hex") !== expected) {
-      throw new Error("安装包 sha256 校验失败");
-    }
-    await rename(tmp, dest);
-    try {
-      opts.onProgress?.(100);
-    } catch {
-      /* 进度回调异常不能把已落盘的安装包判成失败 */
-    }
-    return dest;
-  } catch (error) {
-    await rm(tmp, { force: true }).catch(() => {});
-    throw error;
-  }
+  });
 }

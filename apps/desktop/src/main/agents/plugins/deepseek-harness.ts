@@ -82,6 +82,14 @@ export function createDeepSeekHarnessPlugin(
       state.approvals = bridge.approvals;
       state.canCancelSessions = true;
     }
+    if (bridge && !bridge.connected && bridge.error) {
+      const bridgeIssue = `桥接异常：${bridge.error}`;
+      state = {
+        ...state,
+        status: state.status ? `${state.status} · ${bridgeIssue}` : bridgeIssue,
+        error: state.error ? `${state.error}；${bridgeIssue}` : bridgeIssue,
+      };
+    }
     return state;
   };
 

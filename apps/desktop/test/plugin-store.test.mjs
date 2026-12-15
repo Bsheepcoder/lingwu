@@ -45,8 +45,37 @@ test("损坏账本与非法 id 安全处理", async () => {
     const store = new AgentPluginStore(file);
     await store.load();
     assert.deepEqual(store.all(), []);
+    assert.match(store.getLoadError() ?? "", /已损坏/);
 
     await assert.rejects(store.install("../escape"), /非法/);
     assert.equal(store.isInstalled("../escape"), false);
+    await assert.rejects(store.install("codex"), /已保留原账本/);
+    await assert.rejects(store.uninstall("codex"), /已保留原账本/);
+    assert.equal(await readFile(file, "utf8"), "{ broken", "损坏账本必须原样保留");
+
+    await writeFile(file, JSON.stringify({ schema: 1, plugins: {} }), "utf8");
+    await store.load();
+    assert.equal(store.getLoadError(), undefined);
+    await store.install("codex");
+    assert.equal(store.isInstalled("codex"), true);
+  });
+});
+
+test("账本结构不合法或记录非法时 fail-closed，不把坏文件覆盖为空账本", async () => {
+  await withTmp(async (dir) => {
+    const cases = [
+      JSON.stringify({ schema: 2, plugins: {} }),
+      JSON.stringify({ schema: 1, plugins: [] }),
+      JSON.stringify({ schema: 1, plugins: { "../escape": { installedAt: 1 } } }),
+    ];
+    for (const [index, raw] of cases.entries()) {
+      const file = path.join(dir, `bad-${index}.json`);
+      await writeFile(file, raw, "utf8");
+      const store = new AgentPluginStore(file);
+      await store.load();
+      assert.ok(store.getLoadError());
+      await assert.rejects(store.install("codex"), /已保留原账本/);
+      assert.equal(await readFile(file, "utf8"), raw);
+    }
   });
 });

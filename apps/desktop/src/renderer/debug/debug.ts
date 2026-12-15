@@ -42,6 +42,12 @@ const appShellEl = document.querySelector<HTMLElement>(".app-shell");
 if (!appShellEl) throw new Error("缺元素 .app-shell");
 const appShell = appShellEl;
 const viewRoot = must("view-root");
+const primaryNav = must("primary-nav");
+const primaryNavItems = [
+  ...primaryNav.querySelectorAll<HTMLButtonElement>(".primary-nav-item"),
+];
+const navLibraryUpdateDot = must("nav-library-update-dot");
+const navUpdateDot = must("nav-update-dot");
 const toastEl = must("toast");
 const updateBar = must("update-bar");
 const updateText = must("update-text");
@@ -141,8 +147,21 @@ async function runUpdate(): Promise<void> {
   suppressUpdateToast = true;
   try {
     const checked = await bridge.checkUpdate();
+    if (checked.update.blocked) {
+      toast(checked.update.error ?? "更新已暂停，请先处理上次未完成的恢复事务", "error");
+      render(checked);
+      return;
+    }
     const phase = checked.update.phase;
-    if (phase === "available" || phase === "needs-restart" || phase === "error") {
+    if (phase === "error") {
+      toast(
+        checked.update.error ? `检查更新失败：${checked.update.error}` : "检查更新失败",
+        "error",
+      );
+      render(checked);
+      return;
+    }
+    if (phase === "available" || phase === "needs-restart") {
       const result = await bridge.applyUpdate();
       if (result.restarted) return;
       toast(result.message, result.ok ? "ok" : "error");
@@ -361,7 +380,11 @@ function renderUpdate(status: DebugStatus): void {
       updateText.textContent = "这个包改动了主程序，请换安装包";
       break;
     case "error":
-      updateText.textContent = update.error ? `更新失败：${update.error}` : "更新失败";
+      updateText.textContent = update.blocked
+        ? `更新已暂停：${update.error ?? "恢复事务尚未完成"}`
+        : update.error
+          ? `更新失败：${update.error}`
+          : "更新失败";
       break;
   }
 
@@ -647,6 +670,7 @@ function render(status: DebugStatus): void {
   observeAppUpdateStatus(status.appUpdate);
   syncAppUpdateDialog(status.appUpdate);
   renderTitlebar(status);
+  renderPrimaryNav(status);
   // 更新中要让“已用时”每秒跳动，否则秒数停在阶段切换那一刻，看着像卡死
   syncApplyingTicker(status.update.phase === "applying");
 
@@ -657,6 +681,21 @@ function render(status: DebugStatus): void {
   if (shown !== key) show(key);
   target.update(status);
   (window as unknown as { __PANEL_BOOTED__: boolean }).__PANEL_BOOTED__ = true;
+}
+
+function renderPrimaryNav(status: DebugStatus): void {
+  // 深层页沿用父级入口：状态树属于角色库，免得主导航突然全部失焦。
+  const activeView: PanelView = status.view === "tree" ? "library" : status.view;
+  for (const item of primaryNavItems) {
+    const active = item.dataset.primaryNav === activeView;
+    item.classList.toggle("active", active);
+    if (active) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  }
+  navLibraryUpdateDot.hidden = !status.characterUpdates.entries.some(
+    (entry) => entry.phase === "available" || entry.phase === "ready",
+  );
+  navUpdateDot.hidden = status.update.phase !== "available";
 }
 
 /**
@@ -754,6 +793,26 @@ function applyPreviewCollapsed(collapsed: boolean): void {
 }
 
 function wire(): void {
+  for (const item of primaryNavItems) {
+    item.addEventListener("click", () => {
+      const view = item.dataset.primaryNav as PanelView | undefined;
+      if (view) void bridge.navigate(view);
+    });
+  }
+  primaryNav.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const current = primaryNavItems.indexOf(document.activeElement as HTMLButtonElement);
+    if (current < 0) return;
+    event.preventDefault();
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? primaryNavItems.length - 1
+          : (current + (event.key === "ArrowRight" ? 1 : -1) + primaryNavItems.length) %
+            primaryNavItems.length;
+    primaryNavItems[next]?.focus();
+  });
   titleUpdate.addEventListener("click", handleTitlebarUpdateClick);
   appUpdateClose.addEventListener("click", () => closeAppUpdateDialog(true));
   appUpdateCancel.addEventListener("click", () => closeAppUpdateDialog(true));

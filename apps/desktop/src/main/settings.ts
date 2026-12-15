@@ -11,10 +11,12 @@
  * "不给用户填的数值"的区别。
  */
 
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
+import { writeFileAtomic } from "./atomic-file";
 import type {
   CharacterUpdateBehavior,
   GitHubSyncConfig,
@@ -164,44 +166,100 @@ const DEFAULTS: PanelSettings = {
   appAutoUpdate: true,
 };
 
+export type SettingsIssueEvent =
+  | "settings-read-failed"
+  | "settings-corrupt"
+  | "settings-backup-failed"
+  | "settings-write-failed";
+
+export interface SettingsIssue {
+  event: SettingsIssueEvent;
+  error: Error;
+  file: string;
+  backupPath?: string;
+}
+
+export interface SettingsWriteState {
+  ok: boolean;
+  error?: Error;
+}
+
 export class SettingsStore {
   private data: PanelSettings = { ...DEFAULTS };
   private pendingWrite: NodeJS.Timeout | undefined;
+  private writeChain: Promise<void> = Promise.resolve();
+  private lastWriteError: Error | undefined;
+  /** 读取/备份失败后原文件仍未知，未经备份不得用默认值覆盖。 */
+  private writeBlockedError: Error | undefined;
 
-  constructor(private readonly file: string) {}
+  constructor(
+    private readonly file: string,
+    private readonly onIssue?: (issue: SettingsIssue) => void,
+    private readonly onWriteState?: (state: SettingsWriteState) => void,
+  ) {}
 
   async load(): Promise<PanelSettings> {
+    let text: string;
     try {
-      const raw = JSON.parse(await readFile(this.file, "utf8")) as Partial<PanelSettings>;
-      const deviceId = typeof raw.deviceId === "string" && raw.deviceId ? raw.deviceId : randomUUID();
-      this.data = {
-        theme: isThemePref(raw.theme) ? raw.theme : DEFAULTS.theme,
-        scale: isScale(raw.scale) ? raw.scale : DEFAULTS.scale,
-        autostart: typeof raw.autostart === "boolean" ? raw.autostart : DEFAULTS.autostart,
-        showPet: typeof raw.showPet === "boolean" ? raw.showPet : DEFAULTS.showPet,
-        tray: typeof raw.tray === "boolean" ? raw.tray : DEFAULTS.tray,
-        previewCollapsed: raw.previewCollapsed === true,
-        position: isPoint(raw.position) ? raw.position : undefined,
-        characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
-        updateCheck: typeof raw.updateCheck === "boolean" ? raw.updateCheck : DEFAULTS.updateCheck,
-        updateBehavior: isUpdateBehavior(raw.updateBehavior)
-          ? raw.updateBehavior
-          : DEFAULTS.updateBehavior,
-        characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
-        autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
-        sync: normalizeSyncConfig(raw.sync),
-        agents: normalizeAgents(raw.agents),
-        appAutoUpdate:
-          typeof raw.appAutoUpdate === "boolean" ? raw.appAutoUpdate : DEFAULTS.appAutoUpdate,
-        deviceId,
-      };
-      // 首次生成设备 id 要落盘：多端同步靠它区分设备
-      if (raw.deviceId !== deviceId) this.schedule();
-    } catch {
-      // 首次启动 / 文件损坏 / 无权限：都当默认值
+      text = await readFile(this.file, "utf8");
+    } catch (error) {
       this.data = { ...DEFAULTS, deviceId: randomUUID() };
-      this.schedule();
+      if (isErrno(error, "ENOENT")) {
+        // 首次启动：生成设备 id 并落盘，多端同步靠它区分设备
+        this.schedule();
+      } else {
+        // 读权限错误等不能假定原文件为空，更不能自动覆盖它
+        const failure = asError(error);
+        this.blockWrites(failure);
+        this.report("settings-read-failed", failure);
+      }
+      return this.all();
     }
+
+    let raw: Partial<PanelSettings>;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("settings 顶层不是 JSON 对象");
+      }
+      raw = parsed as Partial<PanelSettings>;
+    } catch (error) {
+      this.data = { ...DEFAULTS, deviceId: randomUUID() };
+      const backup = await this.backupOriginal("corrupt");
+      if (backup.path) {
+        // 原件已备份；新配置只有在备份成功后才允许生成
+        this.schedule();
+      } else {
+        this.blockWrites(backup.error ?? asError(error));
+      }
+      this.report("settings-corrupt", asError(error), backup.path);
+      return this.all();
+    }
+
+    const deviceId = typeof raw.deviceId === "string" && raw.deviceId ? raw.deviceId : randomUUID();
+    this.data = {
+      theme: isThemePref(raw.theme) ? raw.theme : DEFAULTS.theme,
+      scale: isScale(raw.scale) ? raw.scale : DEFAULTS.scale,
+      autostart: typeof raw.autostart === "boolean" ? raw.autostart : DEFAULTS.autostart,
+      showPet: typeof raw.showPet === "boolean" ? raw.showPet : DEFAULTS.showPet,
+      tray: typeof raw.tray === "boolean" ? raw.tray : DEFAULTS.tray,
+      previewCollapsed: raw.previewCollapsed === true,
+      position: isPoint(raw.position) ? raw.position : undefined,
+      characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
+      updateCheck: typeof raw.updateCheck === "boolean" ? raw.updateCheck : DEFAULTS.updateCheck,
+      updateBehavior: isUpdateBehavior(raw.updateBehavior)
+        ? raw.updateBehavior
+        : DEFAULTS.updateBehavior,
+      characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
+      autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
+      sync: normalizeSyncConfig(raw.sync),
+      agents: normalizeAgents(raw.agents),
+      appAutoUpdate:
+        typeof raw.appAutoUpdate === "boolean" ? raw.appAutoUpdate : DEFAULTS.appAutoUpdate,
+      deviceId,
+    };
+    // 首次生成设备 id 要落盘：多端同步靠它区分设备
+    if (raw.deviceId !== deviceId) this.schedule();
     return this.all();
   }
 
@@ -340,28 +398,118 @@ export class SettingsStore {
     return this.data.deviceId;
   }
 
-  /** 退出前调一次，保证没被 debounce 吞掉。 */
-  async flush(): Promise<void> {
+  /** 退出前调一次，保证没被 debounce 吞掉；返回是否真正落盘成功。 */
+  async flush(): Promise<boolean> {
     if (this.pendingWrite) clearTimeout(this.pendingWrite);
     this.pendingWrite = undefined;
-    await this.write();
+    if (!(await this.ensureWriteAllowed())) return false;
+    await this.enqueueWrite();
+    return this.lastWriteError === undefined;
+  }
+
+  /** 最近一次写盘失败；成功写入新文件后清空。 */
+  getWriteError(): Error | undefined {
+    return this.lastWriteError;
   }
 
   private schedule(): void {
+    if (this.writeBlockedError) return;
     if (this.pendingWrite) clearTimeout(this.pendingWrite);
     this.pendingWrite = setTimeout(() => {
       this.pendingWrite = undefined;
-      void this.write();
+      void this.enqueueWrite();
     }, 400);
   }
 
-  private async write(): Promise<void> {
+  private enqueueWrite(): Promise<void> {
+    const payload = JSON.stringify(this.data, null, 2);
+    this.writeChain = this.writeChain.then(async () => {
+      if (this.writeBlockedError) return;
+      try {
+        await writeFileAtomic(this.file, payload);
+        this.lastWriteError = undefined;
+        this.notifyWriteState({ ok: true });
+      } catch (error) {
+        const failure = asError(error);
+        this.lastWriteError = failure;
+        this.report("settings-write-failed", failure);
+        this.notifyWriteState({ ok: false, error: failure });
+      }
+    });
+    return this.writeChain;
+  }
+
+  private blockWrites(error: Error): void {
+    this.writeBlockedError = error;
+    this.lastWriteError = error;
+    this.notifyWriteState({ ok: false, error });
+  }
+
+  /**
+   * 原文件状态未知时，第一次保存前先留一份备份；备份成功才解除写保护。
+   * 文件已不存在则视为可安全创建。
+   */
+  private async ensureWriteAllowed(): Promise<boolean> {
+    if (!this.writeBlockedError) return true;
+    if (!existsSync(this.file)) {
+      this.writeBlockedError = undefined;
+      return true;
+    }
+    const backup = await this.backupOriginal("blocked");
+    if (!backup.path) {
+      const failure = backup.error ?? new Error("无法备份现有设置文件");
+      this.lastWriteError = failure;
+      this.notifyWriteState({ ok: false, error: failure });
+      return false;
+    }
+    this.writeBlockedError = undefined;
+    return true;
+  }
+
+  private async backupOriginal(
+    label: "corrupt" | "blocked",
+  ): Promise<{ path?: string; error?: Error }> {
+    const parsed = path.parse(this.file);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const backupPath = path.join(
+      parsed.dir,
+      `${parsed.name}.${label}.${stamp}-${randomUUID().slice(0, 8)}${parsed.ext || ".json"}`,
+    );
     try {
       await mkdir(path.dirname(this.file), { recursive: true });
-      await writeFile(this.file, JSON.stringify(this.data, null, 2), "utf8");
-    } catch (e) {
-      // 写不进去不该弹框，也不该影响桌面上的那只
-      console.error(`[settings] 写入失败：${String(e)}`);
+      await copyFile(this.file, backupPath, constants.COPYFILE_EXCL);
+      return { path: backupPath };
+    } catch (error) {
+      const failure = asError(error);
+      this.report("settings-backup-failed", failure);
+      return { error: failure };
+    }
+  }
+
+  private report(event: SettingsIssueEvent, error: Error, backupPath?: string): void {
+    const issue: SettingsIssue = {
+      event,
+      error,
+      file: this.file,
+      ...(backupPath ? { backupPath } : {}),
+    };
+    if (this.onIssue) {
+      try {
+        this.onIssue(issue);
+      } catch {
+        /* 上报失败不能反过来打断设置保存 */
+      }
+    } else if (event !== "settings-corrupt" && event !== "settings-backup-failed") {
+      console.error(`[settings] ${event}：${String(error)}`);
+    }
+  }
+
+  private notifyWriteState(state: SettingsWriteState): void {
+    if (!this.onWriteState) return;
+    try {
+      this.onWriteState(state);
+    } catch {
+      /* 状态通知失败不能反过来打断设置保存 */
     }
   }
 }
@@ -374,4 +522,17 @@ function isPoint(v: unknown): v is { x: number; y: number } {
   if (!v || typeof v !== "object") return false;
   const p = v as { x?: unknown; y?: unknown };
   return Number.isFinite(p.x) && Number.isFinite(p.y);
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return (
+    Boolean(error) &&
+    typeof error === "object" &&
+    (error as NodeJS.ErrnoException).code === code
+  );
+}
+
+function asError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  return new Error(String(error));
 }

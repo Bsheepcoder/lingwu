@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { access, mkdtemp, readFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -159,14 +159,106 @@ test("指定版本获取失败时不回退下载最新版本", async () => {
 
 test("下载不完整时拒绝并清理临时文件", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "lingwu-update-"));
+  let downloads = 0;
   const fetchImpl = async (url) => {
     if (String(url).includes("api.github.com")) {
       return new Response(JSON.stringify({ assets: ASSETS }), { status: 200 });
     }
+    downloads += 1;
     return new Response(new Uint8Array([1, 2]), { status: 200, headers: { "content-length": "100" } });
   };
   await assert.rejects(
-    downloadDirectUpdate({ repo: "x/y", version: "0.2.8", platform: "darwin", arch: "arm64", dir, fetchImpl }),
+    downloadDirectUpdate({
+      repo: "x/y",
+      version: "0.2.8",
+      platform: "darwin",
+      arch: "arm64",
+      dir,
+      fetchImpl,
+      sleep: async () => {},
+    }),
     /下载不完整/,
   );
+  assert.equal(downloads, 3);
+});
+
+test("直接下载遇到 503 与网络断流会重试，404 不重试", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "lingwu-update-"));
+  let releaseCalls = 0;
+  let downloadCalls = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).includes("api.github.com")) {
+      releaseCalls += 1;
+      if (releaseCalls === 1) return new Response("busy", { status: 503 });
+      return new Response(JSON.stringify({ assets: ASSETS }), { status: 200 });
+    }
+    downloadCalls += 1;
+    if (downloadCalls === 1) throw new TypeError("socket reset");
+    return new Response(bytes, { status: 200, headers: { "content-length": String(bytes.byteLength) } });
+  };
+  const file = await downloadDirectUpdate({
+    repo: "x/y",
+    version: "0.2.8",
+    platform: "darwin",
+    arch: "arm64",
+    dir,
+    fetchImpl,
+    sleep: async () => {},
+  });
+  assert.equal(releaseCalls, 2);
+  assert.equal(downloadCalls, 2);
+  assert.deepEqual(new Uint8Array(await readFile(file)), bytes);
+
+  let notFoundCalls = 0;
+  await assert.rejects(
+    downloadDirectUpdate({
+      repo: "x/y",
+      version: "0.2.8",
+      platform: "darwin",
+      arch: "arm64",
+      dir,
+      fetchImpl: async () => {
+        notFoundCalls += 1;
+        return new Response("not found", { status: 404 });
+      },
+      sleep: async () => {},
+    }),
+    /HTTP 404/,
+  );
+  assert.equal(notFoundCalls, 1);
+});
+
+test("本地落盘失败不当成网络错误重试", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "lingwu-update-"));
+  try {
+    const dest = path.join(dir, "Lingwu-0.2.8-mac-arm64.dmg");
+    await mkdir(dest, { recursive: true });
+    let downloads = 0;
+    const fetchImpl = async (url) => {
+      if (String(url).includes("api.github.com")) {
+        return new Response(JSON.stringify({ assets: ASSETS }), { status: 200 });
+      }
+      downloads += 1;
+      return new Response(bytes, {
+        status: 200,
+        headers: { "content-length": String(bytes.byteLength) },
+      });
+    };
+    await assert.rejects(
+      downloadDirectUpdate({
+        repo: "x/y",
+        version: "0.2.8",
+        platform: "darwin",
+        arch: "arm64",
+        dir,
+        fetchImpl,
+        sleep: async () => {},
+      }),
+      /保存安装包失败/,
+    );
+    assert.equal(downloads, 1);
+    await assert.rejects(access(`${dest}.download`));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
