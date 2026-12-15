@@ -173,14 +173,18 @@ const toast = payload.toast;
 const SEV = { blocker: "阻断", major: "重要", minor: "细节" };
 const findings = [];
 
-for (const { view, data } of report) {
+for (const { view, data, activeView } of report) {
   if (!data) {
     findings.push({ sev: "blocker", view, msg: "探针没有返回任何数据（页面可能没起来）" });
     continue;
   }
 
-  if (data.activeView !== view) {
-    findings.push({ sev: "major", view, msg: `切页失败：当前显示的是 ${data.activeView}` });
+  if (data.activeView !== (activeView ?? view)) {
+    findings.push({
+      sev: "major",
+      view,
+      msg: `切页失败：当前显示的是 ${data.activeView}`,
+    });
   }
   if (
     data.primaryNav &&

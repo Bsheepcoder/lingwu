@@ -21,6 +21,8 @@ import type {
   CharacterUpdateBehavior,
   GitHubSyncConfig,
   PanelSettings,
+  PatternPref,
+  SkinPref,
   ThemePref,
   AgentSettings,
 } from "../shared/ipc";
@@ -32,9 +34,19 @@ export const SCALE_MAX = 100;
 export const SCALE_DEFAULT = 50;
 
 const THEMES: readonly ThemePref[] = ["auto", "light", "dark"];
+const SKINS: readonly SkinPref[] = ["jade", "dusk", "blossom", "tide", "violet", "silver"];
+const PATTERNS: readonly PatternPref[] = ["none", "dots", "grid", "waves", "diagonal", "aurora"];
 
 export function isThemePref(v: unknown): v is ThemePref {
   return typeof v === "string" && (THEMES as readonly string[]).includes(v);
+}
+
+export function isSkinPref(v: unknown): v is SkinPref {
+  return typeof v === "string" && (SKINS as readonly string[]).includes(v);
+}
+
+export function isPatternPref(v: unknown): v is PatternPref {
+  return typeof v === "string" && (PATTERNS as readonly string[]).includes(v);
 }
 
 const UPDATE_BEHAVIORS: readonly CharacterUpdateBehavior[] = ["notify", "download", "auto"];
@@ -154,6 +166,8 @@ export function scaleToEdge(pos: number): number {
 
 const DEFAULTS: PanelSettings = {
   theme: "auto",
+  skin: "jade",
+  pattern: "none",
   scale: SCALE_DEFAULT,
   autostart: false,
   showPet: true,
@@ -239,6 +253,8 @@ export class SettingsStore {
     const deviceId = typeof raw.deviceId === "string" && raw.deviceId ? raw.deviceId : randomUUID();
     this.data = {
       theme: isThemePref(raw.theme) ? raw.theme : DEFAULTS.theme,
+      skin: isSkinPref(raw.skin) ? raw.skin : DEFAULTS.skin,
+      pattern: isPatternPref(raw.pattern) ? raw.pattern : DEFAULTS.pattern,
       scale: isScale(raw.scale) ? raw.scale : DEFAULTS.scale,
       autostart: typeof raw.autostart === "boolean" ? raw.autostart : DEFAULTS.autostart,
       showPet: typeof raw.showPet === "boolean" ? raw.showPet : DEFAULTS.showPet,
@@ -273,6 +289,18 @@ export class SettingsStore {
 
   setTheme(theme: ThemePref): PanelSettings {
     this.data.theme = theme;
+    this.schedule();
+    return this.all();
+  }
+
+  setSkin(skin: SkinPref): PanelSettings {
+    if (isSkinPref(skin)) this.data.skin = skin;
+    this.schedule();
+    return this.all();
+  }
+
+  setPattern(pattern: PatternPref): PanelSettings {
+    if (isPatternPref(pattern)) this.data.pattern = pattern;
     this.schedule();
     return this.all();
   }

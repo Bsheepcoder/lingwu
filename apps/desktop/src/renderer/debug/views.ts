@@ -11,6 +11,7 @@ import type {
   AgentPluginKind,
   AgentPluginView,
   AgentSessionSummary,
+  AppearancePatch,
   CharacterView,
   CharacterSummary,
   CharacterUpdateBehavior,
@@ -18,8 +19,14 @@ import type {
   DebugBridge,
   DebugStatus,
   GitHubSyncConfig,
+  ModelCapabilityKey,
+  ModelImageInput,
+  ModelImageMimeType,
+  ModelStatus,
   PanelView,
+  PatternPref,
   SceneView,
+  SkinPref,
   ThemePref,
   UnifiedState,
 } from "../../shared/ipc";
@@ -52,6 +59,7 @@ import {
 } from "./components";
 import { parseRepoAddress, repoAddressOf } from "../../shared/repo-address";
 import { desktopBounds, type PetPresence } from "../../shared/perception";
+import { createLibraryView as createLibraryViewImpl } from "./library-view";
 
 export interface ViewContext {
   bridge: DebugBridge;
@@ -782,258 +790,13 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
 // ── 角色库 ──────────────────────────────────────────────
 
 export function createLibraryView(ctx: ViewContext): ViewInstance {
-  const el = makeView("library");
-  let lastStatus: DebugStatus | undefined;
-
-  const checkBtn = button({
-    id: "l-check-updates",
-    label: "全部检查",
-    variant: "field",
-    icon: "repeat",
-    onClick: () => {
-      const capable = lastStatus?.characters.filter((c) => Boolean(c.meta.packId)) ?? [];
-      if (capable.length === 0) {
-        ctx.toast("没有可远程检查的角色；内置或旧格式角色只能手动导入新版本", "error");
-        return;
-      }
-      checkBtn.disabled = true;
-      void ctx.bridge
-        .checkCharacterUpdates()
-        .then((s) => {
-          const updatable = s.entries.filter(
-            (e) => e.phase === "available" || e.phase === "ready",
-          );
-          const errors = s.entries.filter((e) => e.phase === "error");
-          if (errors.length) {
-            const first = errors[0]?.error ?? "未知原因";
-            ctx.toast(
-              `检查失败：${first}${errors.length > 1 ? `（共 ${errors.length} 个）` : ""}`,
-              "error",
-            );
-          } else if (updatable.length) {
-            ctx.toast(`发现 ${updatable.length} 个角色更新`, "ok");
-          } else {
-            ctx.toast("角色已是最新", "ok");
-          }
-        })
-        .catch((e) => ctx.toast(e instanceof Error ? e.message : "检查失败", "error"))
-        .finally(() => {
-          checkBtn.disabled = false;
-        });
-    },
+  return createLibraryViewImpl(ctx, {
+    createCharacterCard,
+    listFor,
+    thumbnail,
+    formatTime,
+    fieldBlock,
   });
-  const header = pageHeader({
-    title: "角色库",
-    note: "—",
-    actions: checkBtn,
-  });
-
-  const charCheck = toggle({
-    id: "l-char-check",
-    label: "自动检查角色更新",
-    onChange: (on) => void ctx.bridge.setUpdatePrefs({ updateCheck: on }),
-  });
-  const charBehavior = segmented<CharacterUpdateBehavior>({
-    value: "download",
-    ariaLabel: "发现更新后",
-    options: [
-      { value: "notify", label: "仅提醒" },
-      { value: "download", label: "自动下载" },
-      { value: "auto", label: "自动安装" },
-    ],
-    onChange: (value) => void ctx.bridge.setUpdatePrefs({ updateBehavior: value }),
-  });
-  charBehavior.el.classList.add("segmented-fit");
-  const autoRow = settingRow({
-    title: "自动检查",
-    sub: "启动时与定时检查各角色自己配置的通道",
-    control: charCheck.el,
-  });
-  const autoStatus = autoRow.querySelector(".setting-sub")!;
-  const prefsCard = card(
-    "settings-group library-prefs-card",
-    autoRow,
-    divider(),
-    settingRow({
-      title: "发现更新后",
-      sub: "只作用于已经配置更新通道的角色",
-      control: charBehavior.el,
-    }),
-  );
-
-  // ── 角色创作台：复制完整 Skill 规则 / 从模板新建标准包或 Git 仓库 ──
-  const copySkillBtn = button({
-    label: "复制完整 Skill 规则",
-    variant: "field",
-    onClick: () => {
-      copySkillBtn.disabled = true;
-      void ctx.bridge
-        .copyCharacterSkill()
-        .then((r) => ctx.toast(r.message, r.ok ? "ok" : "error"))
-        .catch(() => ctx.toast("复制规则失败", "error"))
-        .finally(() => {
-          copySkillBtn.disabled = false;
-        });
-    },
-  });
-  const creatorForm = h("div", { class: "creator-form", hidden: true });
-  const idField = textField({ label: "角色 id", placeholder: "my-character" });
-  const nameField = textField({ label: "角色名", placeholder: "我的角色" });
-  const versionField = textField({ label: "版本", value: "1.0.0", placeholder: "1.0.0" });
-  const authorField = textField({ label: "作者", placeholder: "可选" });
-  const licenseField = textField({ label: "许可", placeholder: "如 CC-BY-4.0" });
-  const repoField = textField({ label: "GitHub 仓库", placeholder: "owner/repo（可选）" });
-  let scaffoldKind: "pack" | "repo" = "pack";
-  const kindSeg = segmented<"pack" | "repo">({
-    value: "pack",
-    ariaLabel: "生成类型",
-    options: [
-      { value: "pack", label: "标准角色包" },
-      { value: "repo", label: "角色 Git 仓库" },
-    ],
-    onChange: (value) => {
-      scaffoldKind = value;
-    },
-  });
-  kindSeg.el.classList.add("segmented-fit");
-  const createBtn = button({
-    label: "生成",
-    variant: "primary",
-    icon: "plus",
-    onClick: () => {
-      if (createBtn.disabled) return;
-      createBtn.disabled = true;
-      void ctx.bridge
-        .createCharacterScaffold({
-          id: idField.el.value.trim(),
-          name: nameField.el.value.trim() || undefined,
-          version: versionField.el.value.trim() || "1.0.0",
-          author: authorField.el.value.trim() || undefined,
-          license: licenseField.el.value.trim() || undefined,
-          repo: repoField.el.value.trim() || undefined,
-          kind: scaffoldKind,
-        })
-        .then((r) => {
-          if (r.ok && r.dir) {
-            creatorResult.textContent = `已生成：${r.dir}${r.packPath ? ` · ${r.packPath}` : ""}${r.warnings[0] ? ` · ${r.warnings[0]}` : ""}`;
-            creatorResult.hidden = false;
-            ctx.toast(r.message, "ok");
-          } else if (!/已取消/.test(r.message)) {
-            ctx.toast(r.message, "error");
-          }
-        })
-        .catch((e) => ctx.toast(e instanceof Error ? e.message : "生成失败", "error"))
-        .finally(() => {
-          createBtn.disabled = false;
-        });
-    },
-  });
-  const cancelCreateBtn = button({
-    label: "取消",
-    variant: "ghost",
-    onClick: () => {
-      creatorForm.hidden = true;
-    },
-  });
-  const createRow = h("div", { class: "field-row creator-actions" });
-  createRow.append(kindSeg.el, createBtn, cancelCreateBtn);
-  const creatorGrid = h(
-    "div",
-    { class: "creator-grid" },
-    fieldBlock("角色 id", "必填；只能字母数字与 . _ -", idField.el),
-    fieldBlock("角色名", "显示名", nameField.el),
-    fieldBlock("初始版本", "semver；后续按版本维护", versionField.el),
-    fieldBlock("作者", "署名", authorField.el),
-    fieldBlock("许可", "素材发布前必须填写", licenseField.el),
-    fieldBlock("GitHub 仓库", "填写后预置 update.url", repoField.el),
-  );
-  const creatorResult = h("p", { class: "creator-result", hidden: true });
-  creatorForm.append(creatorGrid, createRow, creatorResult);
-  const openCreateBtn = button({
-    label: "新建角色",
-    variant: "primary",
-    icon: "plus",
-    onClick: () => {
-      creatorForm.hidden = !creatorForm.hidden;
-      if (!creatorForm.hidden) idField.el.focus();
-    },
-  });
-  const creatorTools = h("div", { class: "field-row creator-tools" });
-  creatorTools.append(copySkillBtn, openCreateBtn);
-  const creatorCard = card(
-    "settings-group library-creator-card",
-    settingRow({
-      title: "角色创作台",
-      sub: "复制规则给编码 Agent，或生成标准角色包 / Git 仓库",
-      control: creatorTools,
-    }),
-    creatorForm,
-  );
-
-  const list = h("div", { id: "l-list", class: "library-list" });
-  const body = h("div", { class: "view-scroll library-body" });
-  body.append(creatorCard, prefsCard, list);
-  const foot = h("p", {
-    class: "view-foot",
-    text: "每个角色可以有各自的更新通道；手动导入只更新目标角色，不会顺带切换当前角色。",
-  });
-  el.append(header.el, body, foot);
-
-  const importRow = rowButton({
-    class: "entry entry-import",
-    label: "导入角色包",
-    onClick: () => void ctx.importPack(),
-  });
-  const plus = h("span", { class: "entry-thumb entry-thumb-empty" });
-  plus.append(icon("plus", 24));
-  importRow.append(plus);
-  const importCopy = h("span", { class: "entry-copy" });
-  importCopy.append(
-    h("span", { class: "entry-name", text: "导入角色包" }),
-    h("span", { class: "entry-note", text: "选一个 zip 或 petpkg，立刻换成本人" }),
-  );
-  importRow.append(importCopy, h("span", { class: "entry-tail", text: "zip / petpkg" }));
-
-  const rows = new Map<string, CharacterCard>();
-  let orderKey = "";
-
-  return {
-    el,
-    update(status: DebugStatus) {
-      lastStatus = status;
-      const updates = status.characterUpdates.entries;
-      header.setNote(
-        updates.length
-          ? `${status.characters.length} 个 · ${updates.length} 个可更新`
-          : `${status.characters.length} 个 · 内置 ${status.characters.filter((c) => c.builtin).length}`,
-      );
-      charCheck.set(status.settings.updateCheck);
-      charBehavior.set(status.settings.updateBehavior);
-      autoStatus.textContent = status.characterUpdates.enabled
-        ? status.characterUpdates.lastCheckAt
-          ? `上次检查 ${formatTime(status.characterUpdates.lastCheckAt)}`
-          : "启动时与定时检查各角色自己配置的通道"
-        : "自动检查已关闭，仍可手动检查";
-
-      const updateById = new Map(updates.map((entry) => [entry.id, entry]));
-      const summaries = listFor(status);
-      const nextOrder = summaries.map((summary) => summary.id).join("|");
-      if (nextOrder !== orderKey) {
-        orderKey = nextOrder;
-        list.textContent = "";
-        rows.clear();
-        for (const summary of summaries) {
-          const row = createCharacterCard(ctx);
-          rows.set(summary.id, row);
-          list.append(row.el);
-        }
-        list.append(importRow);
-      }
-      for (const summary of summaries) {
-        rows.get(summary.id)?.update(summary, updateById.get(summary.id));
-      }
-    },
-  };
 }
 
 // ── 状态树 ──────────────────────────────────────────────
@@ -1050,7 +813,7 @@ export function createTreeView(ctx: ViewContext): ViewInstance {
   const header = pageHeader({
     title: "状态树",
     note: "—",
-    backLabel: "角色库",
+    backLabel: "角色",
     onBack: () => ctx.go("library"),
   });
   const hint = h("p", {
@@ -1074,7 +837,7 @@ export function createTreeView(ctx: ViewContext): ViewInstance {
   const empty = emptyState({
     icon: "paw",
     title: "还没有选角色",
-    note: "从角色库点一个角色，这里会画出它的状态树。",
+    note: "从角色页点一个角色，这里会画出它的状态树。",
   });
   const loading = emptyState({
     icon: "paw",
@@ -2206,11 +1969,29 @@ const STAGE_LABEL: Record<NonNullable<DebugStatus["update"]["stage"]>, string> =
   state: "收尾",
 };
 
+const SKIN_OPTIONS: readonly { value: SkinPref; label: string; note: string }[] = [
+  { value: "jade", label: "青玉", note: "清透 · 玉色" },
+  { value: "dusk", label: "暖琥珀", note: "温润 · 日落" },
+  { value: "blossom", label: "樱雾", note: "柔和 · 粉雾" },
+  { value: "tide", label: "海盐", note: "清爽 · 青蓝" },
+  { value: "violet", label: "紫藤", note: "梦幻 · 暮紫" },
+  { value: "silver", label: "月白", note: "克制 · 银灰" },
+];
+
+const PATTERN_OPTIONS: readonly { value: PatternPref; label: string; note: string }[] = [
+  { value: "none", label: "留白", note: "干净无纹" },
+  { value: "dots", label: "点阵", note: "细密颗粒" },
+  { value: "grid", label: "方格", note: "纸稿秩序" },
+  { value: "waves", label: "水波", note: "柔和涟漪" },
+  { value: "diagonal", label: "斜纹", note: "织物质感" },
+  { value: "aurora", label: "雾光", note: "流动氛围" },
+];
+
 export function createSettingsView(ctx: ViewContext): ViewInstance {
   const el = makeView("settings");
   const header = pageHeader({
     title: "设置",
-    note: "外观、桌面行为、同步、更新与关于",
+    note: "外观、模型、桌面行为、同步、更新与关于",
   });
 
   const saveErrorDetail = h("p", {
@@ -2283,10 +2064,111 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   });
   const themeRow = settingRow({
     id: "s-theme",
-    title: "外观",
-    sub: "跟随系统自动切换",
+    title: "明暗模式",
+    sub: "跟随系统，或固定亮色与暗色",
     control: theme.el,
   });
+
+  const skinOptions = new Map<SkinPref, { el: HTMLButtonElement; set: (on: boolean) => void }>();
+  const patternOptions = new Map<PatternPref, { el: HTMLButtonElement; set: (on: boolean) => void }>();
+  const createAppearanceOption = <T extends string>(
+    value: T,
+    label: string,
+    note: string,
+    kind: "skin" | "pattern",
+    onSelect: () => void,
+  ): { el: HTMLButtonElement; set: (on: boolean) => void } => {
+    const el = h("button", {
+      class: `appearance-option ${kind}-option`,
+      type: "button",
+      ariaLabel: `${label}，${note}`,
+      ariaPressed: "false",
+    });
+    const preview = h("span", { class: "appearance-preview" });
+    preview.setAttribute("aria-hidden", "true");
+    if (kind === "skin") {
+      const swatch = h("span", { class: "skin-swatch", dataset: { skinPreview: value } });
+      swatch.append(
+        h("span", { class: "skin-swatch-panel" }),
+        h("span", { class: "skin-swatch-accent" }),
+      );
+      preview.append(swatch);
+    } else {
+      preview.append(
+        h("span", {
+          class: "pattern-swatch",
+          dataset: { patternPreview: value },
+        }),
+      );
+    }
+    const copy = h("span", { class: "appearance-option-copy" });
+    copy.append(
+      h("span", { class: "appearance-option-name", text: label }),
+      h("span", { class: "appearance-option-note", text: note }),
+    );
+    el.append(preview, copy);
+    el.addEventListener("click", onSelect);
+    return {
+      el,
+      set(on) {
+        el.classList.toggle("selected", on);
+        el.setAttribute("aria-pressed", String(on));
+      },
+    };
+  };
+
+  const skinGrid = h("div", {
+    class: "appearance-grid skin-grid",
+    role: "group",
+    ariaLabel: "配色皮肤",
+  });
+  for (const option of SKIN_OPTIONS) {
+    const control = createAppearanceOption(option.value, option.label, option.note, "skin", () => {
+      const patch: AppearancePatch = { skin: option.value };
+      void ctx.bridge.setAppearance(patch);
+    });
+    skinOptions.set(option.value, control);
+    skinGrid.append(control.el);
+  }
+  const patternGrid = h("div", {
+    class: "appearance-grid pattern-grid",
+    role: "group",
+    ariaLabel: "背景纹理",
+  });
+  for (const option of PATTERN_OPTIONS) {
+    const control = createAppearanceOption(
+      option.value,
+      option.label,
+      option.note,
+      "pattern",
+      () => {
+        const patch: AppearancePatch = { pattern: option.value };
+        void ctx.bridge.setAppearance(patch);
+      },
+    );
+    patternOptions.set(option.value, control);
+    patternGrid.append(control.el);
+  }
+  const appearancePicker = h("div", { class: "appearance-picker" });
+  const skinSection = h("section", { class: "appearance-section" });
+  skinSection.append(
+    h("h3", { class: "appearance-section-title", text: "配色皮肤" }),
+    h("p", {
+      class: "appearance-section-note",
+      text: "与明暗模式自由叠加，只改变色彩氛围，不改变布局。",
+    }),
+    skinGrid,
+  );
+  const patternSection = h("section", { class: "appearance-section" });
+  patternSection.append(
+    h("h3", { class: "appearance-section-title", text: "背景纹理" }),
+    h("p", {
+      class: "appearance-section-note",
+      text: "用当前皮肤主色绘制，只出现在留白处，不干扰阅读。",
+    }),
+    patternGrid,
+  );
+  appearancePicker.append(skinSection, patternSection);
 
   const scale = slider({
     id: "s-scale",
@@ -2359,6 +2241,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     "settings-group",
     themeRow,
     divider(),
+    appearancePicker,
+    divider(),
     settingRow({ title: "比例", sub: "默认是它原来的大小", control: scaleControl }),
     divider(),
     showPetRow,
@@ -2368,6 +2252,465 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     autostartRow,
     divider(),
     trayRow,
+  );
+
+  // ── 用户模型 ─────────────────────────────────────────────
+  type ModelAction = "config" | "credential" | "clear" | `check:${ModelCapabilityKey}`;
+  const emptyModelStatus = (): ModelStatus => ({
+    configured: false,
+    hasCredential: false,
+    credentialState: "missing",
+    capabilities: {
+      text: { status: "unverified" },
+      structured: { status: "unverified" },
+      vision: { status: "unverified" },
+    },
+  });
+  let modelState = emptyModelStatus();
+  let modelAction: ModelAction | undefined;
+  let modelBaseDirty = false;
+  let modelNameDirty = false;
+  let readingVision = false;
+  const modelConfigDirty = (): boolean => modelBaseDirty || modelNameDirty;
+
+  const modelBaseInput = textField({
+    id: "s-model-base-url",
+    label: "模型服务地址",
+    placeholder: "https://api.example.com/v1",
+  });
+  const modelNameInput = textField({
+    id: "s-model-name",
+    label: "模型名",
+    placeholder: "模型服务提供的模型名",
+  });
+  const modelKeyInput = textField({
+    id: "s-model-key",
+    label: "模型凭据",
+    type: "password",
+    placeholder: "输入 API Key（不会回显）",
+  });
+
+  const modelStatusDot = dot();
+  const modelStatusTitle = h("p", {
+    id: "s-model-status",
+    class: "sync-status-title",
+    text: "尚未配置用户模型",
+  });
+  const modelStatusNote = h("p", {
+    id: "s-model-status-note",
+    class: "sync-status-note",
+    text: "由你提供兼容 OpenAI 的服务、模型和凭据；灵坞不内置模型，也不会自动切换到别家服务。",
+  });
+  const modelStatusHead = h("div", { class: "sync-status-head" });
+  modelStatusHead.append(modelStatusDot, modelStatusTitle);
+  const modelStatusPanel = h(
+    "div",
+    { class: "sync-status-panel model-status-panel" },
+    modelStatusHead,
+    modelStatusNote,
+  );
+
+  const modelSaveBtn = button({
+    id: "s-model-save",
+    label: "保存配置",
+    variant: "primary",
+    onClick: () => saveModelConfig(),
+  });
+  const modelKeySaveBtn = button({
+    id: "s-model-key-save",
+    label: "保存凭据",
+    variant: "field",
+    onClick: () => saveModelCredential(),
+  });
+  const modelKeyClearBtn = button({
+    id: "s-model-key-clear",
+    label: "移除凭据",
+    variant: "ghost",
+    onClick: () => clearModelCredential(),
+  });
+  const modelTextBtn = button({
+    id: "s-model-check-text",
+    label: "检查文本",
+    variant: "field",
+    onClick: () => runModelCheck("text"),
+  });
+  const modelStructuredBtn = button({
+    id: "s-model-check-structured",
+    label: "检查方案",
+    variant: "field",
+    onClick: () => runModelCheck("structured"),
+  });
+  const modelVisionBtn = button({
+    id: "s-model-check-vision",
+    label: "选择测试图并检查",
+    variant: "field",
+    onClick: () => chooseVisionImage(),
+  });
+  const modelVisionFile = h("input", { type: "file", hidden: true });
+  modelVisionFile.accept = "image/png,image/jpeg,image/webp";
+
+  const modelTextDetail = h("p", {
+    class: "model-capability-detail",
+    text: "确认服务能返回一段最小文本回复",
+  });
+  const modelStructuredDetail = h("p", {
+    class: "model-capability-detail",
+    text: "确认服务能按严格 JSON 返回受限方案",
+  });
+  const modelVisionDetail = h("p", {
+    class: "model-capability-detail",
+    text: "用你选择的测试图验证图片输入；不会截取桌面",
+  });
+  const modelCapabilityRow = (
+    title: string,
+    detail: HTMLElement,
+    controls: HTMLElement,
+  ): HTMLElement => {
+    const copy = h("div", { class: "model-capability-copy" });
+    copy.append(h("p", { class: "setting-title", text: title }), detail);
+    return h("div", { class: "model-capability-row" }, copy, controls);
+  };
+  const modelCapabilityList = h("div", { class: "model-capability-list" });
+  modelCapabilityList.append(
+    modelCapabilityRow("文本接口", modelTextDetail, modelTextBtn),
+    divider(),
+    modelCapabilityRow("结构化方案", modelStructuredDetail, modelStructuredBtn),
+    divider(),
+    modelCapabilityRow(
+      "视觉理解",
+      modelVisionDetail,
+      h("div", { class: "model-vision-control" }, modelVisionBtn, modelVisionFile),
+    ),
+  );
+
+  const canCheckModel = (): boolean =>
+    Boolean(
+      modelState.configured &&
+        modelState.hasCredential &&
+        !modelState.configError &&
+        !modelConfigDirty(),
+    );
+
+  const refreshModelControls = (): void => {
+    const busy = modelAction !== undefined || readingVision;
+    modelSaveBtn.disabled = busy;
+    modelKeySaveBtn.disabled =
+      busy || !modelState.configured || modelConfigDirty();
+    modelKeyClearBtn.disabled = busy || !modelState.hasCredential;
+    const blocked = busy || !canCheckModel();
+    modelTextBtn.disabled = blocked;
+    modelStructuredBtn.disabled = blocked;
+    modelVisionBtn.disabled = blocked;
+    modelVisionBtn.title = canCheckModel()
+      ? "选择本机测试图，不上传桌面截图"
+      : "先保存服务配置和凭据";
+  };
+
+  function saveModelConfig(): void {
+    if (modelAction) return;
+    const baseUrl = modelBaseInput.el.value.trim();
+    const modelName = modelNameInput.el.value.trim();
+    if (!baseUrl || !modelName) {
+      ctx.toast("请填写服务地址和模型名", "error");
+      (baseUrl ? modelNameInput : modelBaseInput).el.focus();
+      return;
+    }
+    const hadCredential = modelState.hasCredential;
+    const previousBase = modelState.config?.baseUrl;
+    modelAction = "config";
+    refreshModelControls();
+    void ctx.bridge
+      .saveModelConfig({ baseUrl, model: modelName })
+      .then((next) => {
+        modelBaseDirty = false;
+        modelNameDirty = false;
+        const config = next.model?.config;
+        if (config) {
+          modelBaseInput.set(config.baseUrl);
+          modelNameInput.set(config.model);
+        }
+        const credentialCleared = Boolean(
+          hadCredential &&
+            previousBase &&
+            config &&
+            config.baseUrl !== previousBase &&
+            !next.model?.hasCredential,
+        );
+        ctx.toast(
+          credentialCleared
+            ? "已保存；服务地址已更换，旧凭据已清除，请重新填写"
+            : "模型配置已保存",
+        );
+      })
+      .catch((e) =>
+        ctx.toast(e instanceof Error ? e.message : "保存模型配置失败", "error"),
+      )
+      .finally(() => {
+        modelAction = undefined;
+        refreshModelControls();
+      });
+  }
+
+  function saveModelCredential(): void {
+    if (modelAction) return;
+    if (!modelState.configured || modelConfigDirty()) {
+      ctx.toast("请先保存模型服务地址和模型名", "error");
+      return;
+    }
+    const credential = modelKeyInput.el.value.trim();
+    if (!credential) {
+      ctx.toast("请输入模型凭据", "error");
+      modelKeyInput.el.focus();
+      return;
+    }
+    modelAction = "credential";
+    refreshModelControls();
+    void ctx.bridge
+      .setModelCredential(credential)
+      .then(() => {
+        modelKeyInput.set("");
+        ctx.toast("模型凭据已保存到本机安全存储");
+      })
+      .catch((e) =>
+        ctx.toast(e instanceof Error ? e.message : "保存模型凭据失败", "error"),
+      )
+      .finally(() => {
+        modelAction = undefined;
+        refreshModelControls();
+      });
+  }
+
+  function clearModelCredential(): void {
+    if (modelAction || !modelState.hasCredential) return;
+    modelAction = "clear";
+    refreshModelControls();
+    void ctx.bridge
+      .clearModelCredential()
+      .then(() => ctx.toast("已移除本机保存的模型凭据"))
+      .catch((e) =>
+        ctx.toast(e instanceof Error ? e.message : "移除模型凭据失败", "error"),
+      )
+      .finally(() => {
+        modelAction = undefined;
+        refreshModelControls();
+      });
+  }
+
+  function runModelCheck(
+    capability: ModelCapabilityKey,
+    image?: ModelImageInput,
+  ): void {
+    if (modelAction || readingVision) return;
+    if (!canCheckModel()) {
+      ctx.toast(
+        modelConfigDirty()
+          ? "请先保存模型配置"
+          : "请先保存模型配置和凭据，或检查系统安全存储",
+        "error",
+      );
+      return;
+    }
+    modelAction = `check:${capability}`;
+    refreshModelControls();
+    void ctx.bridge
+      .checkModelCapability(capability, image)
+      .then((next) => {
+        const check = next.model?.capabilities[capability];
+        if (check?.status === "verified") {
+          ctx.toast("能力检查通过");
+        } else {
+          ctx.toast(
+            check?.error ?? "检查未完成，可能配置已变更，本次结果已丢弃",
+            "error",
+          );
+        }
+      })
+      .catch((e) =>
+        ctx.toast(e instanceof Error ? e.message : "能力检查失败", "error"),
+      )
+      .finally(() => {
+        modelAction = undefined;
+        refreshModelControls();
+      });
+  }
+
+  function chooseVisionImage(): void {
+    if (modelAction || readingVision) return;
+    if (!canCheckModel()) {
+      ctx.toast("请先保存模型配置和凭据", "error");
+      return;
+    }
+    modelVisionFile.click();
+  }
+
+  const isModelImageMime = (value: string): value is ModelImageMimeType =>
+    value === "image/png" || value === "image/jpeg" || value === "image/webp";
+
+  modelVisionFile.addEventListener("change", () => {
+    const file = modelVisionFile.files?.[0];
+    modelVisionFile.value = "";
+    if (!file) return;
+    if (!isModelImageMime(file.type)) {
+      ctx.toast("测试图只支持 PNG、JPEG 或 WebP", "error");
+      return;
+    }
+    if (file.size <= 0 || file.size > 5 * 1024 * 1024) {
+      ctx.toast("测试图需要大于 0 且不超过 5 MB", "error");
+      return;
+    }
+    readingVision = true;
+    refreshModelControls();
+    modelVisionBtn.setAttribute("aria-busy", "true");
+    const reader = new FileReader();
+    reader.onerror = () => {
+      readingVision = false;
+      modelVisionBtn.removeAttribute("aria-busy");
+      refreshModelControls();
+      ctx.toast("读取测试图失败，请重新选择", "error");
+    };
+    reader.onload = () => {
+      readingVision = false;
+      modelVisionBtn.removeAttribute("aria-busy");
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+      if (!match || !isModelImageMime(match[1] ?? "")) {
+        refreshModelControls();
+        ctx.toast("测试图编码无效，请重新选择", "error");
+        return;
+      }
+      runModelCheck("vision", {
+        mimeType: match[1] as ModelImageMimeType,
+        dataBase64: match[2] ?? "",
+      });
+    };
+    reader.readAsDataURL(file);
+  });
+
+  modelBaseInput.el.addEventListener("input", () => {
+    modelBaseDirty = true;
+    refreshModelControls();
+  });
+  modelNameInput.el.addEventListener("input", () => {
+    modelNameDirty = true;
+    refreshModelControls();
+  });
+
+  const capabilityStateText = (
+    state: ModelStatus["capabilities"][ModelCapabilityKey],
+  ): string => {
+    if (state.status === "verified") {
+      return `已验证${state.checkedAt ? ` · ${formatTime(state.checkedAt)}` : ""}`;
+    }
+    if (state.status === "failed") {
+      return `未通过${state.error ? `：${state.error}` : ""}`;
+    }
+    return "未检查";
+  };
+  const paintCapability = (
+    detail: HTMLElement,
+    base: string,
+    key: ModelCapabilityKey,
+  ): void => {
+    const state = modelState.capabilities[key];
+    detail.classList.toggle("error", state.status === "failed");
+    detail.textContent =
+      modelAction === `check:${key}`
+        ? `${base} · 正在检查…`
+        : `${base} · ${capabilityStateText(state)}`;
+  };
+  const renderModel = (next: ModelStatus | undefined): void => {
+    modelState = next ?? emptyModelStatus();
+    const config = modelState.config;
+    if (!modelBaseDirty) modelBaseInput.set(config?.baseUrl ?? "");
+    if (!modelNameDirty) modelNameInput.set(config?.model ?? "");
+    modelKeyInput.el.placeholder = modelState.hasCredential
+      ? "已保存，输入新值可替换"
+      : "输入 API Key（不会回显）";
+
+    const hasError = Boolean(
+      modelState.configError ||
+        modelState.credentialError ||
+        modelState.credentialState === "unavailable" ||
+        modelState.credentialState === "error",
+    );
+    modelStatusDot.classList.toggle(
+      "live",
+      Boolean(modelState.configured && modelState.hasCredential),
+    );
+    modelStatusDot.classList.toggle("danger", hasError);
+    if (modelState.configError) {
+      modelStatusTitle.textContent = "模型配置不可用";
+      modelStatusNote.textContent = modelState.configError;
+    } else if (!modelState.configured) {
+      modelStatusTitle.textContent = "尚未配置用户模型";
+      modelStatusNote.textContent =
+        "由你提供兼容 OpenAI 的服务、模型和凭据；灵坞不内置模型，也不会自动切换到别家服务。";
+    } else if (!modelState.hasCredential) {
+      modelStatusTitle.textContent = "模型配置已保存，等待凭据";
+      modelStatusNote.textContent = modelState.credentialError
+        ? modelState.credentialError
+        : `${config?.model ?? ""} · ${config?.baseUrl ?? ""} · 凭据只保存在本机安全存储`;
+    } else {
+      modelStatusTitle.textContent = "模型配置已就绪";
+      modelStatusNote.textContent = `${config?.model ?? ""} · ${config?.baseUrl ?? ""} · 凭据已加密保存，不会进入同步或诊断`;
+    }
+    modelStatusNote.classList.toggle("error", hasError);
+
+    paintCapability(modelTextDetail, "确认服务能返回一段最小文本回复", "text");
+    paintCapability(
+      modelStructuredDetail,
+      "确认服务能按严格 JSON 返回受限方案",
+      "structured",
+    );
+    paintCapability(
+      modelVisionDetail,
+      "用你选择的测试图验证图片输入；不会截取桌面",
+      "vision",
+    );
+    refreshModelControls();
+  };
+
+  const modelActions = h("div", { class: "field-row model-actions" }, modelSaveBtn);
+  const modelBody = h("div", { class: "model-body" });
+  modelBody.append(
+    sectionLabel("模型服务"),
+    fieldBlock(
+      "服务地址",
+      "OpenAI-compatible 基址，例如 https://api.example.com/v1；远程需 HTTPS，本机回环可用 HTTP",
+      modelBaseInput.el,
+    ),
+    divider(),
+    fieldBlock(
+      "模型名",
+      "填写服务端实际支持的模型标识；更换后需要重新检查能力",
+      modelNameInput.el,
+    ),
+    modelActions,
+    divider(),
+    fieldBlock(
+      "模型凭据",
+      "API Key 只存本机安全存储；不回显、不同步、不进入诊断或模型上下文",
+      modelKeyInput.el,
+      modelKeySaveBtn,
+      modelKeyClearBtn,
+    ),
+    divider(),
+    sectionLabel("能力检查"),
+    h("p", {
+      class: "model-help",
+      text: "三项能力分别验证，缺少哪项就关闭对应功能。视觉检查只发送你主动选择的测试图，不会截屏。",
+    }),
+    modelCapabilityList,
+    divider(),
+    h("p", {
+      class: "model-help model-help-bottom",
+      text: "模型只能看到性格行为说明、有效事实、已登记动作和约束；不能访问存储、MCP 或原始工具。服务地址、模型或凭据变化后，旧检查结果会失效。",
+    }),
+  );
+  const modelCard = card(
+    "settings-group model-card",
+    modelStatusPanel,
+    modelBody,
   );
 
   // ── 多端同步（GitHub）──────────────────────────────────
@@ -2448,7 +2791,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   });
   const syncCharactersToggle = toggle({
     id: "s-sync-characters",
-    label: "同步角色库",
+    label: "同步角色",
     onChange: (on) => {
       const previous = syncConfig.syncCharacters;
       if (!saveSyncConfig({ syncCharacters: on })) syncCharactersToggle.set(previous);
@@ -2588,12 +2931,12 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     sectionLabel("同步内容"),
     settingRow({
       title: "设置同步",
-      sub: "主题、比例、显示、自启与当前角色",
+      sub: "外观、比例、显示、自启与当前角色",
       control: syncSettingsToggle.el,
     }),
     divider(),
     settingRow({
-      title: "角色库同步",
+      title: "角色同步",
       sub: "角色包与版本；内置角色不上传",
       control: syncCharactersToggle.el,
     }),
@@ -2758,6 +3101,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const settingsBody = h("div", { class: "view-scroll settings-body" });
   const tabSpecs = [
     { key: "appearance", label: "外观", icon: "monitor" },
+    { key: "model", label: "模型", icon: "sliders" },
     { key: "sync", label: "同步", icon: "repeat" },
     { key: "update", label: "更新", icon: "download" },
     { key: "about", label: "关于", icon: "paw" },
@@ -2770,6 +3114,12 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       class: "settings-panel",
       role: "tabpanel",
       dataset: { settingsPanel: "appearance" },
+    }),
+    model: h("section", {
+      id: "settings-panel-model",
+      class: "settings-panel",
+      role: "tabpanel",
+      dataset: { settingsPanel: "model" },
     }),
     sync: h("section", {
       id: "settings-panel-sync",
@@ -2791,6 +3141,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     }),
   };
   panels.appearance.append(appearance);
+  panels.model.append(modelCard);
   panels.sync.append(syncCard);
   panels.update.append(appAutoCard, updateCard);
   panels.about.append(aboutCard, footer);
@@ -2857,7 +3208,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const settingsMain = h("div", { class: "settings-main" });
   settingsMain.append(saveError, settingsBody);
   layout.append(rail, settingsMain);
-  settingsBody.append(panels.appearance, panels.sync, panels.update, panels.about);
+  settingsBody.append(panels.appearance, panels.model, panels.sync, panels.update, panels.about);
   el.append(header.el, layout);
 
   return {
@@ -2865,7 +3216,25 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     update(status: DebugStatus) {
       last = status;
       renderSaveError(status.settingsSaveError);
+      renderModel(status.model);
+      const modelTabDot = tabDots.get("model");
+      if (modelTabDot) {
+        const attention = Boolean(
+          status.model?.configError ||
+            status.model?.credentialError ||
+            status.model?.credentialState === "unavailable" ||
+            status.model?.credentialState === "error",
+        );
+        modelTabDot.hidden = !attention;
+        modelTabDot.classList.toggle("danger", attention);
+      }
       theme.set(status.settings.theme);
+      for (const [value, control] of skinOptions) {
+        control.set(value === (status.settings.skin ?? "jade"));
+      }
+      for (const [value, control] of patternOptions) {
+        control.set(value === (status.settings.pattern ?? "none"));
+      }
       scale.set(status.settings.scale);
       showPet.set(status.settings.showPet);
       autoPlay.set(status.settings.autoPlay !== false);

@@ -1,0 +1,347 @@
+/**
+ * 首个用户模型适配器：OpenAI-compatible HTTP 接口。
+ *
+ * 只使用 chat/completions、文本消息、可选图片和 JSON 返回；不发送工具声明，
+ * 不跟随重定向，不接受工具调用结果。供应商错误统一转成固定短句，响应正文
+ * 不会进入日志或错误信息。
+ */
+
+import {
+  parseModelProposal,
+  type ModelPromptContext,
+  type ModelProposal,
+} from "@desktop-pet/core";
+
+import type {
+  ModelCapabilityKey,
+  ModelConfigView,
+  ModelImageInput,
+} from "../shared/model";
+import {
+  DEFAULT_MODEL_TIMEOUT_MS,
+  MAX_MODEL_RESPONSE_BYTES,
+  chatCompletionsUrl,
+} from "./model-target";
+import { OPENAI_COMPATIBLE_ADAPTER_ID } from "../shared/model";
+
+export const MODEL_PROBE_SCHEMA = "lingwu.model-probe/1";
+
+export interface ModelFetchResponse {
+  ok: boolean;
+  status: number;
+  headers: { get(name: string): string | null };
+  body?: {
+    getReader(): {
+      read(): Promise<{ done: boolean; value?: Uint8Array }>;
+      cancel(reason?: unknown): Promise<void>;
+    };
+  } | null;
+  text(): Promise<string>;
+}
+
+export type ModelFetch = (
+  url: string,
+  init: {
+    method: "POST";
+    headers: Record<string, string>;
+    body: string;
+    signal: AbortSignal;
+    redirect: "error";
+  },
+) => Promise<ModelFetchResponse>;
+
+export interface ModelTarget {
+  config: ModelConfigView;
+  credential: string;
+}
+
+export type ModelFailureCode =
+  | "timeout"
+  | "cancelled"
+  | "unavailable"
+  | "redirect"
+  | "http_error"
+  | "too_large"
+  | "invalid_response"
+  | "invalid_proposal";
+
+export interface ModelFailure {
+  ok: false;
+  code: ModelFailureCode;
+  message: string;
+}
+
+export type ModelProbeResult = { ok: true } | ModelFailure;
+export type ModelProposalResult =
+  | { ok: true; proposal: ModelProposal }
+  | ModelFailure;
+
+interface ChatRequest {
+  model: string;
+  messages: { role: "system" | "user"; content: unknown }[];
+  stream: false;
+  max_tokens?: number;
+  response_format?: { type: "json_object" };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function timeoutOf(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : DEFAULT_MODEL_TIMEOUT_MS;
+}
+
+function failure(code: ModelFailureCode, message: string): ModelFailure {
+  return { ok: false, code, message };
+}
+
+function classifyHttpError(status: number): ModelFailure {
+  if (status === 401 || status === 403) {
+    return failure("http_error", "模型服务拒绝了凭据，请检查 API Key");
+  }
+  if (status === 404) {
+    return failure("http_error", "模型接口不存在，请确认服务地址包含正确的基础路径");
+  }
+  if (status === 429) {
+    return failure("http_error", "模型服务暂时繁忙，请稍后再试");
+  }
+  if (status >= 300 && status < 400) {
+    return failure("redirect", "模型服务返回了重定向；为保护凭据，请填写最终地址");
+  }
+  if (status >= 500) {
+    return failure("http_error", "模型服务暂时不可用，请稍后再试");
+  }
+  return failure("http_error", `模型服务返回错误（HTTP ${status}）`);
+}
+
+async function readLimitedText(
+  response: ModelFetchResponse,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) return undefined;
+
+  if (response.body) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (!part.value || part.value.byteLength === 0) continue;
+      total += part.value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      chunks.push(part.value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(bytes);
+  }
+
+  const text = await response.text();
+  return new TextEncoder().encode(text).byteLength > maxBytes ? undefined : text;
+}
+
+function messageContent(payload: unknown): string | undefined {
+  if (!isRecord(payload) || !Array.isArray(payload.choices) || payload.choices.length === 0) {
+    return undefined;
+  }
+  const first = payload.choices[0];
+  if (!isRecord(first) || !isRecord(first.message)) return undefined;
+  const message = first.message;
+  if (message.tool_calls !== undefined || message.function_call !== undefined) return undefined;
+  return typeof message.content === "string" ? message.content : undefined;
+}
+
+function parseStrictJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function probeMatches(raw: string, kind: "structured" | "vision"): boolean {
+  const value = parseStrictJson(raw);
+  if (!isRecord(value)) return false;
+  const keys = Object.keys(value);
+  return (
+    keys.length === 3 &&
+    value.schema === MODEL_PROBE_SCHEMA &&
+    value.ok === true &&
+    value.kind === kind
+  );
+}
+
+function probePrompt(kind: "structured" | "vision"): string {
+  return [
+    "This is a capability probe for Lingwu.",
+    'Return exactly one JSON object with keys schema, ok, kind and values "lingwu.model-probe/1", true, and',
+    `"${kind}". Do not add Markdown, commentary, or extra keys.`,
+  ].join(" ");
+}
+
+/**
+ * 固定协议适配器。调用方提供配置与凭据；适配器本身不读写任何文件。
+ */
+export class OpenAiCompatibleModelAdapter {
+  constructor(
+    private readonly fetchImpl: ModelFetch,
+    private readonly timeoutMs: number = DEFAULT_MODEL_TIMEOUT_MS,
+    private readonly maxResponseBytes: number = MAX_MODEL_RESPONSE_BYTES,
+  ) {}
+
+  private async postChat(
+    target: ModelTarget,
+    request: ChatRequest,
+    externalSignal?: AbortSignal,
+  ): Promise<{ ok: true; content: string } | ModelFailure> {
+    if (externalSignal?.aborted) {
+      return failure("cancelled", "模型请求已取消");
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutOf(this.timeoutMs));
+    const onAbort = (): void => controller.abort();
+    externalSignal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      const response = await this.fetchImpl(chatCompletionsUrl(target.config), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${target.credential}`,
+        },
+        body: JSON.stringify(request),
+        signal: controller.signal,
+        redirect: "error",
+      });
+      if (!response.ok) return classifyHttpError(response.status);
+      const limited = await readLimitedText(response, this.maxResponseBytes);
+      if (limited === undefined) {
+        return failure("too_large", "模型响应超过大小限制，已停止读取");
+      }
+      const payload = parseStrictJson(limited);
+      const content = messageContent(payload);
+      if (content === undefined) {
+        return failure("invalid_response", "模型响应不符合约定的 chat/completions 格式");
+      }
+      return { ok: true, content };
+    } catch {
+      if (timedOut) return failure("timeout", "模型响应超时，请稍后再试");
+      if (controller.signal.aborted) return failure("cancelled", "模型请求已取消");
+      return failure("unavailable", "无法连接模型服务；不会自动切换其他服务");
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  async probe(
+    capability: ModelCapabilityKey,
+    target: ModelTarget,
+    image?: ModelImageInput,
+  ): Promise<ModelProbeResult> {
+    let request: ChatRequest;
+    if (capability === "text") {
+      request = {
+        model: target.config.model,
+        messages: [
+          {
+            role: "system",
+            content: "You are a connectivity probe. Reply with exactly LINGWU_OK and nothing else.",
+          },
+          { role: "user", content: "Reply with LINGWU_OK." },
+        ],
+        stream: false,
+        max_tokens: 32,
+      };
+    } else {
+      const content =
+        capability === "vision" && image
+          ? [
+              { type: "text", text: probePrompt("vision") },
+              {
+                type: "image_url",
+                image_url: { url: `data:${image.mimeType};base64,${image.dataBase64}` },
+              },
+            ]
+          : capability === "structured"
+            ? probePrompt("structured")
+            : undefined;
+      if (content === undefined) {
+        return failure("invalid_response", "视觉能力检查需要用户选择的测试图");
+      }
+      request = {
+        model: target.config.model,
+        messages: [
+          {
+            role: "system",
+            content: "Return only the JSON object requested by the user. Do not use tools.",
+          },
+          { role: "user", content },
+        ],
+        stream: false,
+        max_tokens: 256,
+        response_format: { type: "json_object" },
+      };
+    }
+
+    const result = await this.postChat(target, request);
+    if (!result.ok) return result;
+    if (capability === "text") {
+      return result.content.trim() === "LINGWU_OK"
+        ? { ok: true }
+        : failure("invalid_response", "文本响应不符合约定，请确认模型可用");
+    }
+    return probeMatches(result.content, capability)
+      ? { ok: true }
+      : failure("invalid_response", "模型未按约定返回结构化 JSON，请确认支持 response_format");
+  }
+
+  async propose(
+    context: ModelPromptContext,
+    target: ModelTarget,
+    signal?: AbortSignal,
+  ): Promise<ModelProposalResult> {
+    const request: ChatRequest = {
+      model: target.config.model,
+      messages: [
+        { role: "system", content: context.system },
+        { role: "user", content: context.user },
+      ],
+      stream: false,
+      max_tokens: 300,
+      response_format: { type: "json_object" },
+    };
+    const result = await this.postChat(target, request, signal);
+    if (!result.ok) return result;
+
+    const raw = parseStrictJson(result.content);
+    if (raw === undefined) {
+      return failure("invalid_response", "模型没有返回严格 JSON");
+    }
+    const proposal = parseModelProposal(raw);
+    if (!proposal) {
+      return failure("invalid_proposal", "模型方案未通过结构校验，本次不执行");
+    }
+    return { ok: true, proposal };
+  }
+}
+
+export { OPENAI_COMPATIBLE_ADAPTER_ID };

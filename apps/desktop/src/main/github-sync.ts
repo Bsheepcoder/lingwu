@@ -2,7 +2,7 @@
  * GitHub 多端同步（MVP）。
  *
  * 同步内容：
- *  - 设置：字段级合并（主题/比例/显示/自启/当前角色）；窗口位置不同步。
+ *  - 设置：字段级合并（明暗/皮肤/纹理/比例/显示/自启/当前角色）；窗口位置不同步。
  *  - 角色包：按 `packId@version` 不可变对象，存到 GitHub Releases 资产。
  *
  * 明确不做：
@@ -20,6 +20,7 @@ import path from "node:path";
 import { unzipSync } from "fflate";
 
 import { writeFileAtomic } from "./atomic-file";
+import { isPatternPref, isSkinPref } from "./settings";
 import {
   GitHubClient,
   GitHubError,
@@ -978,8 +979,8 @@ export class GitHubSyncService {
                 packs.downloaded ? `下载 ${packs.downloaded} 个角色包` : "",
               ]
                 .filter(Boolean)
-                .join(" · ") || "角色库已同步"
-            : "已跳过角色库",
+                .join(" · ") || "角色已同步"
+            : "已跳过角色",
           deferred ? "已合并当前角色" : "",
           ...packs.notes,
         ]
@@ -1528,6 +1529,12 @@ function settingsFieldProblem(name: string, field: unknown): string | undefined 
       if (value !== "auto" && value !== "light" && value !== "dark") {
         return "theme 值不合法";
       }
+      break;
+    case "skin":
+      if (!isSkinPref(value)) return "skin 值不合法";
+      break;
+    case "pattern":
+      if (!isPatternPref(value)) return "pattern 值不合法";
       break;
     case "scale":
       if (typeof value !== "number" || !Number.isFinite(value)) {

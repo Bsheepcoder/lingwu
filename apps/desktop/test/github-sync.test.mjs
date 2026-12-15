@@ -83,6 +83,8 @@ function digestOf(bytes) {
 function settings(overrides = {}) {
   return {
     theme: "light",
+    skin: "jade",
+    pattern: "none",
     scale: 50,
     autostart: false,
     showPet: true,
@@ -184,6 +186,8 @@ test("syncSettings：远端文档与合并结果一致时不发空提交", async
       schema: 1,
       fields: {
         theme: { value: "light", at: 1000, by: "d1" },
+        skin: { value: "jade", at: 1000, by: "d1" },
+        pattern: { value: "none", at: 1000, by: "d1" },
         scale: { value: 50, at: 1000, by: "d1" },
         autostart: { value: false, at: 1000, by: "d1" },
         showPet: { value: true, at: 1000, by: "d1" },
@@ -897,6 +901,62 @@ test("syncSettings：Contents 冲突时重新拉取并合并，不覆盖并发�
   });
 });
 
+test("syncSettings：皮肤与纹理随设置同步并应用到本机", async () => {
+  await withTmp(async (dir) => {
+    const remote = {
+      schema: 1,
+      fields: {
+        skin: { value: "dusk", at: 2000, by: "other-device" },
+        pattern: { value: "waves", at: 2000, by: "other-device" },
+      },
+    };
+    const remoteBytes = encode(JSON.stringify(remote, null, 2));
+    const client = {
+      async getFile() {
+        return { bytes: remoteBytes, sha: "remote-sha" };
+      },
+      async putFile() {},
+    };
+    const { svc, getSettings } = service(dir);
+
+    await svc.syncSettings(client, config());
+
+    assert.equal(getSettings().skin, "dusk");
+    assert.equal(getSettings().pattern, "waves");
+  });
+});
+
+test("syncSettings：远端皮肤或纹理非法时拒绝并保留本机外观", async () => {
+  await withTmp(async (dir) => {
+    for (const field of [
+      { name: "skin", value: "neon" },
+      { name: "pattern", value: "stars" },
+    ]) {
+      const remote = {
+        schema: 1,
+        fields: {
+          [field.name]: { value: field.value, at: 2000, by: "other-device" },
+        },
+      };
+      const client = {
+        async getFile() {
+          return { bytes: encode(JSON.stringify(remote)), sha: "remote-sha" };
+        },
+        async putFile() {
+          throw new Error("非法远端设置不应写回");
+        },
+      };
+      const { svc, getSettings } = service(dir);
+      await assert.rejects(
+        () => svc.syncSettings(client, config()),
+        new RegExp(`${field.name} 值不合法`),
+      );
+      assert.equal(getSettings().skin, "jade");
+      assert.equal(getSettings().pattern, "none");
+    }
+  });
+});
+
 test("syncNow：瞬态失败自动重试，展示重试摘要并最终成功", async () => {
   await withTmp(async (dir) => {
     const events = [];
@@ -947,7 +1007,7 @@ test("syncNow：瞬态失败自动重试，展示重试摘要并最终成功", a
     assert.equal(status.syncing, false);
     assert.equal(status.connected, true);
     assert.equal(status.error, undefined);
-    assert.match(status.summary ?? "", /已跳过设置 · 角色库已同步/);
+    assert.match(status.summary ?? "", /已跳过设置 · 角色已同步/);
     assert.equal(branchCalls, 2);
     assert.deepEqual(sleeps, [20]);
     assert.equal(events.length, 1);
@@ -955,7 +1015,7 @@ test("syncNow：瞬态失败自动重试，展示重试摘要并最终成功", a
     assert.equal(events[0].status, 503);
     assert.ok(changes.some((item) => item.syncing && /重试/.test(item.summary ?? "")));
     assert.ok(
-      changes.some((item) => !item.syncing && /角色库已同步/.test(item.summary ?? "")),
+      changes.some((item) => !item.syncing && /角色已同步/.test(item.summary ?? "")),
     );
   });
 });

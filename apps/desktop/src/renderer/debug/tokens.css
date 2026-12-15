@@ -63,6 +63,90 @@
 	--shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 	--scrim: rgba(5, 4, 3, 0.64);
 
+	/* ── 皮肤基底：字面色只在 token 块出现，选择器只负责引用 ── */
+	--theme-jade-dark-bg: #0d0c0a;
+	--theme-jade-dark-panel: #1a1815;
+	--theme-jade-dark-panel-2: #211e1a;
+	--theme-jade-dark-fg: #f4f0e7;
+	--theme-jade-dark-accent: #67d9ac;
+	--theme-jade-dark-on-accent: #07120d;
+	--theme-jade-light-bg: #eee9df;
+	--theme-jade-light-panel: #fdfaf3;
+	--theme-jade-light-panel-2: #f4efe5;
+	--theme-jade-light-fg: #231f18;
+	--theme-jade-light-accent: #0c7a58;
+	--theme-jade-light-on-accent: #f6fffa;
+
+	--theme-dusk-dark-bg: #100e0b;
+	--theme-dusk-dark-panel: #1d1914;
+	--theme-dusk-dark-panel-2: #262019;
+	--theme-dusk-dark-fg: #f7f0e4;
+	--theme-dusk-dark-accent: #efb46a;
+	--theme-dusk-dark-on-accent: #1b1205;
+	--theme-dusk-light-bg: #f0e9de;
+	--theme-dusk-light-panel: #fffaf0;
+	--theme-dusk-light-panel-2: #f3e8d8;
+	--theme-dusk-light-fg: #2c2217;
+	--theme-dusk-light-accent: #9b5a0e;
+	--theme-dusk-light-on-accent: #fffaf2;
+
+	--theme-blossom-dark-bg: #120d10;
+	--theme-blossom-dark-panel: #20181d;
+	--theme-blossom-dark-panel-2: #2a1e25;
+	--theme-blossom-dark-fg: #f7edf2;
+	--theme-blossom-dark-accent: #eea8bd;
+	--theme-blossom-dark-on-accent: #250c16;
+	--theme-blossom-light-bg: #f4e9ed;
+	--theme-blossom-light-panel: #fff8fa;
+	--theme-blossom-light-panel-2: #f4e2e9;
+	--theme-blossom-light-fg: #2e1c25;
+	--theme-blossom-light-accent: #9e3f64;
+	--theme-blossom-light-on-accent: #fff7fa;
+
+	--theme-tide-dark-bg: #091012;
+	--theme-tide-dark-panel: #132024;
+	--theme-tide-dark-panel-2: #192b30;
+	--theme-tide-dark-fg: #ebf4f4;
+	--theme-tide-dark-accent: #6ac7dd;
+	--theme-tide-dark-on-accent: #06191f;
+	--theme-tide-light-bg: #e8f1f1;
+	--theme-tide-light-panel: #f8fcfc;
+	--theme-tide-light-panel-2: #e4eff0;
+	--theme-tide-light-fg: #15272d;
+	--theme-tide-light-accent: #0b6f88;
+	--theme-tide-light-on-accent: #f7fdff;
+
+	--theme-violet-dark-bg: #0f0c14;
+	--theme-violet-dark-panel: #1b1723;
+	--theme-violet-dark-panel-2: #241e30;
+	--theme-violet-dark-fg: #f1ebf8;
+	--theme-violet-dark-accent: #b9a5f0;
+	--theme-violet-dark-on-accent: #140d26;
+	--theme-violet-light-bg: #eeeaf6;
+	--theme-violet-light-panel: #faf8ff;
+	--theme-violet-light-panel-2: #e9e2f5;
+	--theme-violet-light-fg: #261d38;
+	--theme-violet-light-accent: #6444a8;
+	--theme-violet-light-on-accent: #fbf8ff;
+
+	--theme-silver-dark-bg: #0d0f12;
+	--theme-silver-dark-panel: #181b20;
+	--theme-silver-dark-panel-2: #20242b;
+	--theme-silver-dark-fg: #eef1f5;
+	--theme-silver-dark-accent: #bec8d6;
+	--theme-silver-dark-on-accent: #0e131a;
+	--theme-silver-light-bg: #eceef1;
+	--theme-silver-light-panel: #fafbfd;
+	--theme-silver-light-panel-2: #e6e9ee;
+	--theme-silver-light-fg: #1e242c;
+	--theme-silver-light-accent: #4d5e74;
+	--theme-silver-light-on-accent: #f8fbff;
+
+	/* ── 背景纹理：只绘制在留白处，不遮挡卡片内容 ────── */
+	--pattern-image: none;
+	--pattern-size: auto;
+	--pattern-repeat: repeat;
+
 	/* ── 圆角：五档，规则里只准引用档名 ───────────────── */
 	--radius-xs: 8px;
 	--radius-sm: 10px;
@@ -138,4 +222,274 @@
 
 	--shadow: 0 8px 24px rgba(83, 63, 35, 0.12);
 	--scrim: rgba(31, 25, 17, 0.32);
+}
+
+/* ── 皮肤：选择器只引用基底，明暗模式仍由 .light 决定 ── */
+
+:root[data-skin="dusk"] {
+	--active-bg: var(--theme-dusk-dark-bg);
+	--active-panel: var(--theme-dusk-dark-panel);
+	--active-panel-2: var(--theme-dusk-dark-panel-2);
+	--active-fg: var(--theme-dusk-dark-fg);
+	--active-primary: var(--theme-dusk-dark-accent);
+	--active-on-primary: var(--theme-dusk-dark-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-dusk-dark-fg) 72%, var(--theme-dusk-dark-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-dusk-dark-fg) 58%, var(--theme-dusk-dark-panel));
+}
+
+:root.light[data-skin="dusk"] {
+	--active-bg: var(--theme-dusk-light-bg);
+	--active-panel: var(--theme-dusk-light-panel);
+	--active-panel-2: var(--theme-dusk-light-panel-2);
+	--active-fg: var(--theme-dusk-light-fg);
+	--active-primary: var(--theme-dusk-light-accent);
+	--active-on-primary: var(--theme-dusk-light-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-dusk-light-fg) 80%, var(--theme-dusk-light-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-dusk-light-fg) 68%, var(--theme-dusk-light-panel));
+}
+
+:root[data-skin="blossom"] {
+	--active-bg: var(--theme-blossom-dark-bg);
+	--active-panel: var(--theme-blossom-dark-panel);
+	--active-panel-2: var(--theme-blossom-dark-panel-2);
+	--active-fg: var(--theme-blossom-dark-fg);
+	--active-primary: var(--theme-blossom-dark-accent);
+	--active-on-primary: var(--theme-blossom-dark-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-blossom-dark-fg) 72%, var(--theme-blossom-dark-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-blossom-dark-fg) 58%, var(--theme-blossom-dark-panel));
+}
+
+:root.light[data-skin="blossom"] {
+	--active-bg: var(--theme-blossom-light-bg);
+	--active-panel: var(--theme-blossom-light-panel);
+	--active-panel-2: var(--theme-blossom-light-panel-2);
+	--active-fg: var(--theme-blossom-light-fg);
+	--active-primary: var(--theme-blossom-light-accent);
+	--active-on-primary: var(--theme-blossom-light-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-blossom-light-fg) 80%, var(--theme-blossom-light-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-blossom-light-fg) 68%, var(--theme-blossom-light-panel));
+}
+
+:root[data-skin="tide"] {
+	--active-bg: var(--theme-tide-dark-bg);
+	--active-panel: var(--theme-tide-dark-panel);
+	--active-panel-2: var(--theme-tide-dark-panel-2);
+	--active-fg: var(--theme-tide-dark-fg);
+	--active-primary: var(--theme-tide-dark-accent);
+	--active-on-primary: var(--theme-tide-dark-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-tide-dark-fg) 72%, var(--theme-tide-dark-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-tide-dark-fg) 58%, var(--theme-tide-dark-panel));
+}
+
+:root.light[data-skin="tide"] {
+	--active-bg: var(--theme-tide-light-bg);
+	--active-panel: var(--theme-tide-light-panel);
+	--active-panel-2: var(--theme-tide-light-panel-2);
+	--active-fg: var(--theme-tide-light-fg);
+	--active-primary: var(--theme-tide-light-accent);
+	--active-on-primary: var(--theme-tide-light-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-tide-light-fg) 80%, var(--theme-tide-light-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-tide-light-fg) 68%, var(--theme-tide-light-panel));
+}
+
+:root[data-skin="violet"] {
+	--active-bg: var(--theme-violet-dark-bg);
+	--active-panel: var(--theme-violet-dark-panel);
+	--active-panel-2: var(--theme-violet-dark-panel-2);
+	--active-fg: var(--theme-violet-dark-fg);
+	--active-primary: var(--theme-violet-dark-accent);
+	--active-on-primary: var(--theme-violet-dark-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-violet-dark-fg) 72%, var(--theme-violet-dark-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-violet-dark-fg) 58%, var(--theme-violet-dark-panel));
+}
+
+:root.light[data-skin="violet"] {
+	--active-bg: var(--theme-violet-light-bg);
+	--active-panel: var(--theme-violet-light-panel);
+	--active-panel-2: var(--theme-violet-light-panel-2);
+	--active-fg: var(--theme-violet-light-fg);
+	--active-primary: var(--theme-violet-light-accent);
+	--active-on-primary: var(--theme-violet-light-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-violet-light-fg) 80%, var(--theme-violet-light-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-violet-light-fg) 68%, var(--theme-violet-light-panel));
+}
+
+:root[data-skin="silver"] {
+	--active-bg: var(--theme-silver-dark-bg);
+	--active-panel: var(--theme-silver-dark-panel);
+	--active-panel-2: var(--theme-silver-dark-panel-2);
+	--active-fg: var(--theme-silver-dark-fg);
+	--active-primary: var(--theme-silver-dark-accent);
+	--active-on-primary: var(--theme-silver-dark-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-silver-dark-fg) 72%, var(--theme-silver-dark-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-silver-dark-fg) 58%, var(--theme-silver-dark-panel));
+}
+
+:root.light[data-skin="silver"] {
+	--active-bg: var(--theme-silver-light-bg);
+	--active-panel: var(--theme-silver-light-panel);
+	--active-panel-2: var(--theme-silver-light-panel-2);
+	--active-fg: var(--theme-silver-light-fg);
+	--active-primary: var(--theme-silver-light-accent);
+	--active-on-primary: var(--theme-silver-light-on-accent);
+	--active-muted: color-mix(in srgb, var(--theme-silver-light-fg) 80%, var(--theme-silver-light-panel));
+	--active-quiet: color-mix(in srgb, var(--theme-silver-light-fg) 68%, var(--theme-silver-light-panel));
+}
+
+:root[data-skin] {
+	--bg: var(--active-bg);
+	--surface: color-mix(in srgb, var(--active-panel) 84%, var(--active-bg));
+	--panel: var(--active-panel);
+	--panel-2: var(--active-panel-2);
+	--panel-3: color-mix(in srgb, var(--active-panel-2) 88%, var(--active-fg));
+	--fg: var(--active-fg);
+	--muted: var(--active-muted);
+	--quiet: var(--active-quiet);
+	--tick: color-mix(in srgb, var(--active-quiet) 55%, var(--active-panel));
+	--line: color-mix(in srgb, var(--active-fg) 8%, transparent);
+	--line-strong: color-mix(in srgb, var(--active-fg) 15%, transparent);
+	--primary: var(--active-primary);
+	--primary-strong: color-mix(in srgb, var(--active-primary) 84%, var(--active-fg));
+	--primary-weak: color-mix(in srgb, var(--active-primary) 13%, transparent);
+	--on-primary: var(--active-on-primary);
+	--stage-bg: color-mix(in srgb, var(--active-bg) 94%, var(--active-primary));
+	--stage-glow: color-mix(in srgb, var(--active-primary) 14%, transparent);
+}
+
+/* ── 背景纹理 ─────────────────────────────────────────── */
+
+:root[data-pattern="dots"],
+[data-pattern-preview="dots"] {
+	--pattern-image: radial-gradient(
+		circle,
+		color-mix(in srgb, var(--fg) 18%, transparent) 0 1px,
+		transparent 1.3px
+	);
+	--pattern-size: 18px 18px;
+	--pattern-repeat: repeat;
+}
+
+:root[data-pattern="grid"],
+[data-pattern-preview="grid"] {
+	--pattern-image:
+		linear-gradient(
+			to right,
+			color-mix(in srgb, var(--fg) 9%, transparent) 0 1px,
+			transparent 1px
+		),
+		linear-gradient(
+			to bottom,
+			color-mix(in srgb, var(--fg) 9%, transparent) 0 1px,
+			transparent 1px
+		);
+	--pattern-size: 26px 26px;
+	--pattern-repeat: repeat;
+}
+
+:root[data-pattern="waves"],
+[data-pattern-preview="waves"] {
+	--pattern-image: repeating-radial-gradient(
+		circle at 85% 12%,
+		transparent 0 17px,
+		color-mix(in srgb, var(--primary) 24%, transparent) 18px 19px,
+		transparent 20px 36px
+	);
+	--pattern-size: 100% 100%;
+	--pattern-repeat: no-repeat;
+}
+
+:root[data-pattern="diagonal"],
+[data-pattern-preview="diagonal"] {
+	--pattern-image: repeating-linear-gradient(
+		135deg,
+		transparent 0 13px,
+		color-mix(in srgb, var(--fg) 9%, transparent) 13px 14px
+	);
+	--pattern-size: auto;
+	--pattern-repeat: repeat;
+}
+
+:root[data-pattern="aurora"],
+[data-pattern-preview="aurora"] {
+	--pattern-image:
+		radial-gradient(
+			42% 55% at 10% 0%,
+			color-mix(in srgb, var(--primary) 22%, transparent),
+			transparent 74%
+		),
+		radial-gradient(
+			36% 44% at 92% 14%,
+			color-mix(in srgb, var(--primary) 15%, transparent),
+			transparent 72%
+		);
+	--pattern-size: 100% 100%;
+	--pattern-repeat: no-repeat;
+}
+
+[data-pattern-preview="none"] {
+	--pattern-image: none;
+}
+
+/* 选择器里的缩略图面积很小，单独提高纹理密度，便于辨认。 */
+[data-pattern-preview="dots"] {
+	--pattern-image: radial-gradient(
+		circle,
+		color-mix(in srgb, var(--fg) 32%, transparent) 0 1px,
+		transparent 1.2px
+	);
+	--pattern-size: 12px 12px;
+	--pattern-repeat: repeat;
+}
+
+[data-pattern-preview="grid"] {
+	--pattern-image:
+		linear-gradient(
+			to right,
+			color-mix(in srgb, var(--fg) 17%, transparent) 0 1px,
+			transparent 1px
+		),
+		linear-gradient(
+			to bottom,
+			color-mix(in srgb, var(--fg) 17%, transparent) 0 1px,
+			transparent 1px
+		);
+	--pattern-size: 14px 14px;
+	--pattern-repeat: repeat;
+}
+
+[data-pattern-preview="waves"] {
+	--pattern-image: repeating-radial-gradient(
+		circle at 88% 18%,
+		transparent 0 7px,
+		color-mix(in srgb, var(--primary) 40%, transparent) 8px 9px,
+		transparent 10px 16px
+	);
+	--pattern-size: 100% 100%;
+	--pattern-repeat: no-repeat;
+}
+
+[data-pattern-preview="diagonal"] {
+	--pattern-image: repeating-linear-gradient(
+		135deg,
+		transparent 0 8px,
+		color-mix(in srgb, var(--fg) 19%, transparent) 8px 9px
+	);
+	--pattern-size: auto;
+	--pattern-repeat: repeat;
+}
+
+[data-pattern-preview="aurora"] {
+	--pattern-image:
+		radial-gradient(
+			44% 58% at 12% 2%,
+			color-mix(in srgb, var(--primary) 42%, transparent),
+			transparent 74%
+		),
+		radial-gradient(
+			38% 46% at 92% 18%,
+			color-mix(in srgb, var(--primary) 28%, transparent),
+			transparent 72%
+		);
+	--pattern-size: 100% 100%;
+	--pattern-repeat: no-repeat;
 }

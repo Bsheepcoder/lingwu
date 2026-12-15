@@ -1,0 +1,369 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import Module, { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import {
+  BUILTIN_ACTIONS,
+  buildModelPromptContext,
+  createPersonaProfile,
+} from "@desktop-pet/core";
+
+// 单测在纯 Node 里运行；safeStorage 用一个明确可检测的可逆模拟实现。
+let encryptionAvailable = true;
+const MOCK_PREFIX = Buffer.from("MODEL-MOCK:");
+const originalLoad = Module._load;
+Module._load = function (request, ...args) {
+  if (request === "electron") {
+    return {
+      safeStorage: {
+        isEncryptionAvailable: () => encryptionAvailable,
+        encryptString: (value) => {
+          const bytes = Buffer.from(value, "utf8");
+          for (let i = 0; i < bytes.length; i += 1) bytes[i] ^= 0x5a;
+          return Buffer.concat([MOCK_PREFIX, bytes]);
+        },
+        decryptString: (buffer) => {
+          if (!buffer.subarray(0, MOCK_PREFIX.length).equals(MOCK_PREFIX)) {
+            throw new Error("模拟密文损坏");
+          }
+          const bytes = Buffer.from(buffer.subarray(MOCK_PREFIX.length));
+          for (let i = 0; i < bytes.length; i += 1) bytes[i] ^= 0x5a;
+          return bytes.toString("utf8");
+        },
+      },
+    };
+  }
+  return originalLoad.call(this, request, ...args);
+};
+
+const require = createRequire(import.meta.url);
+const { ModelService } = require("../dist/main/model-service.js");
+
+const SECRET = "sk-service-super-secret";
+const BASE_URL = "https://model.example.test/v1";
+
+function completion(content) {
+  return JSON.stringify({
+    choices: [{ message: { role: "assistant", content } }],
+  });
+}
+
+function response(json, { status = 200 } = {}) {
+  const text = typeof json === "string" ? json : JSON.stringify(json);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => null },
+    text: async () => text,
+    body: null,
+  };
+}
+
+function probeCompletion(body) {
+  if (!body.response_format) return completion("LINGWU_OK");
+  const user = body.messages[1].content;
+  const vision = Array.isArray(user) && user.some((part) => part.type === "image_url");
+  const kind = vision ? "vision" : "structured";
+  return completion(
+    JSON.stringify({ schema: "lingwu.model-probe/1", ok: true, kind }),
+  );
+}
+
+async function withTempDir(fn) {
+  const dir = await mkdtemp(path.join(tmpdir(), "lingwu-model-"));
+  try {
+    return await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+function serviceAt(dir, fetchImpl, now = () => 100_000) {
+  return new ModelService({
+    configFile: path.join(dir, "model-config.json"),
+    credentialFile: path.join(dir, "model-credential.bin"),
+    fetchImpl,
+    now,
+  });
+}
+
+test("模型服务校验地址并允许本机回环 HTTP", async () => {
+  await withTempDir(async (dir) => {
+    const service = serviceAt(dir, () => Promise.reject(new Error("不应联网")));
+    await assert.rejects(
+      () => service.saveConfig({ baseUrl: "http://remote.example.com/v1", model: "m" }),
+      /远程模型服务必须使用 HTTPS/,
+    );
+    await assert.rejects(
+      () =>
+        service.saveConfig({
+          baseUrl: "https://user:pass@model.example.com/v1",
+          model: "m",
+        }),
+      /用户名或密码/,
+    );
+    await assert.rejects(
+      () =>
+        service.saveConfig({
+          baseUrl: "https://model.example.com/v1?key=secret",
+          model: "m",
+        }),
+      /查询参数/,
+    );
+
+    const status = await service.saveConfig({
+      baseUrl: "http://127.0.0.1:11434/v1/",
+      model: " local-model ",
+    });
+    assert.equal(status.configured, true);
+    assert.deepEqual(status.config, {
+      adapterId: "openai-compatible",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      model: "local-model",
+    });
+    assert.equal(status.hasCredential, false);
+  });
+});
+
+test("凭据只存加密文件，状态与配置文件都不包含明文", async () => {
+  await withTempDir(async (dir) => {
+    const service = serviceAt(dir, () => Promise.reject(new Error("不应联网")));
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    const saved = await service.setCredential(SECRET);
+
+    assert.equal(saved.hasCredential, true);
+    assert.equal(saved.credentialState, "stored");
+    assert.equal(JSON.stringify(saved).includes(SECRET), false);
+
+    const configText = await readFile(path.join(dir, "model-config.json"), "utf8");
+    assert.equal(configText.includes(SECRET), false);
+    assert.equal(configText.includes("credential"), false);
+
+    const encrypted = await readFile(path.join(dir, "model-credential.bin"));
+    assert.equal(encrypted.includes(Buffer.from(SECRET, "utf8")), false);
+    assert.equal(encrypted.equals(Buffer.from(SECRET, "utf8")), false);
+
+    const cleared = await service.clearCredential();
+    assert.equal(cleared.hasCredential, false);
+    assert.equal(cleared.credentialState, "missing");
+    await assert.rejects(
+      () => readFile(path.join(dir, "model-credential.bin")),
+      /ENOENT/,
+    );
+  });
+});
+
+test("三项能力分别检查并持久化，视觉失败不关闭文本与结构化", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push({ init, body });
+      if (body.messages[1].content.some?.((part) => part.type === "image_url")) {
+        return response({ error: "bad image" }, { status: 400 });
+      }
+      return response(probeCompletion(body));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+
+    let status = await service.checkCapability("text");
+    assert.equal(status.capabilities.text.status, "verified");
+    status = await service.checkCapability("structured");
+    assert.equal(status.capabilities.structured.status, "verified");
+    status = await service.checkCapability("vision", {
+      mimeType: "image/png",
+      dataBase64: Buffer.from("test-image").toString("base64"),
+    });
+    assert.equal(status.capabilities.vision.status, "failed");
+    assert.match(status.capabilities.vision.error, /HTTP 400/);
+    assert.equal(status.capabilities.text.status, "verified");
+    assert.equal(status.capabilities.structured.status, "verified");
+    assert.equal(requests.length, 3);
+    assert.equal(requests.every((item) => !JSON.stringify(item.body).includes(SECRET)), true);
+    assert.equal(requests.every((item) => !("tools" in item.body)), true);
+    assert.equal(
+      requests.every(
+        (item) =>
+          item.init.headers.Authorization === `Bearer ${SECRET}` &&
+          item.init.redirect === "error",
+      ),
+      true,
+    );
+
+    const reloaded = serviceAt(dir, () => Promise.reject(new Error("不应联网")));
+    const persisted = await reloaded.getStatus();
+    assert.equal(persisted.capabilities.text.status, "verified");
+    assert.equal(persisted.capabilities.structured.status, "verified");
+    assert.equal(persisted.capabilities.vision.status, "failed");
+    assert.equal(persisted.hasCredential, true);
+  });
+});
+
+test("改模型重置检查但保留凭据，换服务地址会清除凭据", async () => {
+  await withTempDir(async (dir) => {
+    const service = serviceAt(dir, async (_url, init) =>
+      response(probeCompletion(JSON.parse(init.body))),
+    );
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+    await service.checkCapability("structured");
+
+    const renamed = await service.saveConfig({
+      baseUrl: BASE_URL,
+      model: "model-b",
+    });
+    assert.equal(renamed.hasCredential, true);
+    assert.equal(renamed.capabilities.structured.status, "unverified");
+
+    const moved = await service.saveConfig({
+      baseUrl: "https://other.example.test/v1",
+      model: "model-b",
+    });
+    assert.equal(moved.hasCredential, false);
+    assert.equal(moved.credentialState, "missing");
+    assert.equal(moved.capabilities.text.status, "unverified");
+    await assert.rejects(
+      () => readFile(path.join(dir, "model-credential.bin")),
+      /ENOENT/,
+    );
+  });
+});
+
+test("结构化能力未验证时不发起方案请求，验证后才走固定方案协议", async () => {
+  await withTempDir(async (dir) => {
+    const context = buildModelPromptContext({
+      persona: createPersonaProfile("ENFP"),
+      now: 100_000,
+      facts: [],
+      actions: BUILTIN_ACTIONS,
+      constraints: ["拿不准就不行动"],
+    });
+    const requests = [];
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (!body.response_format) return response(completion("LINGWU_OK"));
+      const user = body.messages[1].content;
+      if (typeof user === "string" && user.includes("capability probe")) {
+        return response(probeCompletion(body));
+      }
+      return response(
+        completion(
+          JSON.stringify({
+            schema: 1,
+            action: "bubble.say",
+            params: { text: "好呀" },
+            reason: "简短回应",
+          }),
+        ),
+      );
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+
+    const blocked = await service.propose(context);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, "unavailable");
+    assert.equal(requests.length, 0);
+
+    await service.checkCapability("structured");
+    const proposed = await service.propose(context);
+    assert.equal(proposed.ok, true);
+    assert.equal(proposed.proposal.action, "bubble.say");
+    assert.equal(requests.length, 2);
+    assert.equal(JSON.stringify(requests[1]).includes(SECRET), false);
+    assert.equal("tools" in requests[1], false);
+  });
+});
+
+test("检查期间切换模型会丢弃晚到结果，配置保存不被网络阻塞", async () => {
+  await withTempDir(async (dir) => {
+    let release;
+    let markStarted;
+    const started = new Promise((resolve) => {
+      markStarted = resolve;
+    });
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const service = serviceAt(dir, async () => {
+      markStarted();
+      await held;
+      return response(
+        completion(
+          JSON.stringify({
+            schema: "lingwu.model-probe/1",
+            ok: true,
+            kind: "structured",
+          }),
+        ),
+      );
+    });
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+
+    const pending = service.checkCapability("structured");
+    await started;
+    const changed = await service.saveConfig({
+      baseUrl: BASE_URL,
+      model: "model-b",
+    });
+    assert.equal(changed.config.model, "model-b");
+    assert.equal(changed.capabilities.structured.status, "unverified");
+    release();
+    const after = await pending;
+    assert.equal(after.config.model, "model-b");
+    assert.equal(after.capabilities.structured.status, "unverified");
+  });
+});
+
+test("系统安全存储不可用时如实报错，不把文件当成可用凭据", async () => {
+  await withTempDir(async (dir) => {
+    const service = serviceAt(dir, () => Promise.reject(new Error("不应联网")));
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+
+    encryptionAvailable = false;
+    try {
+      const unavailable = serviceAt(dir, () => Promise.reject(new Error("不应联网")));
+      const status = await unavailable.getStatus();
+      assert.equal(status.hasCredential, false);
+      assert.equal(status.credentialState, "unavailable");
+      assert.match(status.credentialError, /安全存储不可用/);
+      await assert.rejects(
+        () => unavailable.setCredential("new-secret"),
+        /系统安全存储不可用/,
+      );
+    } finally {
+      encryptionAvailable = true;
+    }
+  });
+});
+
+test("损坏配置不会被默认值覆盖，损坏凭据文件先保留再允许重写", async () => {
+  await withTempDir(async (dir) => {
+    await writeFile(path.join(dir, "model-config.json"), "{broken", "utf8");
+    const service = serviceAt(dir, () => Promise.reject(new Error("不应联网")));
+    const broken = await service.getStatus();
+    assert.equal(broken.configured, false);
+    assert.match(broken.configError, /损坏/);
+    assert.equal(
+      await readFile(path.join(dir, "model-config.json"), "utf8"),
+      "{broken",
+    );
+
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await writeFile(path.join(dir, "model-credential.bin"), Buffer.from("corrupt"));
+    const corrupt = await serviceAt(dir, () =>
+      Promise.reject(new Error("不应联网")),
+    ).getStatus();
+    assert.equal(corrupt.hasCredential, false);
+    assert.match(corrupt.credentialError, /无法解密/);
+  });
+});

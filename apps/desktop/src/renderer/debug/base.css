@@ -56,6 +56,10 @@ input:focus-visible {
 	height: 100%;
 	/* 标题栏独立成行，内容不再和窗口按钮抢右上角 */
 	padding: calc(var(--titlebar-h) + var(--space-3)) var(--space-4) var(--space-4);
+	background-color: var(--bg);
+	background-image: var(--pattern-image);
+	background-size: var(--pattern-size);
+	background-repeat: var(--pattern-repeat);
 	transition:
 		grid-template-columns var(--dur-move) var(--ease-move),
 		gap var(--dur-move) var(--ease-move);
@@ -74,7 +78,7 @@ html[data-preview="1"] body {
 html[data-preview="1"] .app-shell {
 	width: 1000px;
 	height: 640px;
-	background: var(--bg);
+	background-color: var(--bg);
 	border-radius: var(--radius-md);
 	overflow: hidden;
 	box-shadow:

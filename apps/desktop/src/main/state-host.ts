@@ -35,6 +35,7 @@ import type {
 import { buildAgentBubble } from "../shared/bubble";
 import { AutoDirector, type AutoAction, type AutoSceneGroup } from "./auto-director";
 import type { ImportedCharacter } from "./character-store";
+import { PresenceCoordinator, type InitiativePresence, type PresenceResult } from "./presence-coordinator";
 
 const TICK_MS = 100;
 const LOG_LIMIT = 30;
@@ -74,7 +75,7 @@ export class StateHost {
   private selectionCache: { view: CharacterView; ctx: SelectionContext } | undefined;
   private lastEmittedState: UnifiedState | undefined;
   private agentFocus: AgentFocusView | undefined;
-  private lastBubble: PetBubble | undefined;
+  private readonly presence: PresenceCoordinator;
 
   constructor(
     private readonly emit: (
@@ -94,6 +95,9 @@ export class StateHost {
       update?: () => UpdateState;
     } = {},
   ) {
+    this.presence = new PresenceCoordinator({
+      onBubble: (bubble) => this.events.onBubble?.(bubble),
+    });
     this.machine = new StateMachine(Date.now(), {
       disableDecay: options.disableDecay ?? true,
     });
@@ -101,6 +105,8 @@ export class StateHost {
       options.settings ??
       (() => ({
         theme: "auto",
+        skin: "jade",
+        pattern: "none",
         scale: 50,
         autostart: false,
         showPet: true,
@@ -137,6 +143,7 @@ export class StateHost {
     this.character = character;
     this.selectionCache = undefined;
     this.autoDirector.reset();
+    this.presence.clearInitiative();
     this.autoOverrideId = undefined;
     this.recent.length = 0;
     // 先推角色再重算：否则渲染层可能收到“播 X 组”却还不知道 X 组有哪些动作
@@ -261,10 +268,16 @@ export class StateHost {
   /** 计算并下发桌宠气泡；同一内容不重复发。 */
   private pushBubble(state: UnifiedState): void {
     const bubble = buildAgentBubble(state, this.agentFocus);
-    if (!bubble && !this.lastBubble) return;
-    if (bubble && this.lastBubble && bubble.id === this.lastBubble.id) return;
-    this.lastBubble = bubble;
-    this.events.onBubble?.(bubble);
+    this.presence.setAgentBubble(bubble);
+  }
+
+  /** 主动方案的表现入口：与 Agent 气泡共用唯一协调器。 */
+  presentInitiative(input: InitiativePresence): PresenceResult {
+    return this.presence.presentInitiative(input);
+  }
+
+  clearInitiative(id?: string): boolean {
+    return this.presence.clearInitiative(id);
   }
 
   /** 随机灌一批，用于验证"高频事件不会把画面刷成幻灯片"。 */
@@ -277,6 +290,7 @@ export class StateHost {
 
   status(): HostStatus {
     const snap = this.machine.snapshot();
+    const bubble = this.presence.currentBubble();
     return {
       state: snap.state,
       pending: snap.pending,
@@ -290,7 +304,7 @@ export class StateHost {
       update: this.readUpdate(),
       log: this.log,
       auto: this.autoStatus(),
-      ...(this.lastBubble ? { bubble: this.lastBubble } : {}),
+      ...(bubble ? { bubble } : {}),
     };
   }
 
@@ -326,6 +340,7 @@ export class StateHost {
       // 暂停/锁屏/手动后恢复普通 idle 动作
       this.recompute(true);
     }
+    if (this.presence.tick(now)) this.events.onStatus();
   }
 
   private record(t: Transition, source: string): void {

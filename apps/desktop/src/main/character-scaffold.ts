@@ -60,7 +60,7 @@ function readmeTemplate(id: string, name: string, version: string): string {
 
 ## 安装
 
-在灵坞 → 角色库 → 导入角色包，选择 \`${id}-${version}.petpkg\`（或直接导入仓库根目录，打包后导入）。
+在灵坞 → 角色 → 导入角色，选择 \`${id}-${version}.petpkg\`（或直接导入仓库根目录，打包后导入）。
 
 ## 目录结构
 
@@ -83,7 +83,7 @@ npm run build      # 产出 dist/${id}-${version}.petpkg 与 dist/${id}.update.j
 1. 修改素材或 \`states.json\`，保持 \`id\` 不变。
 2. 按 semver 升级 \`states.json.version\` 与 \`package.json.version\`。
 3. 提交并打 tag \`pack-${id}-v<version>\`，推送到 GitHub 触发发布工作流。
-4. 在灵坞角色库检查更新；安装为原子覆盖，保留上一版可回退。
+4. 在灵坞角色页检查更新；安装为原子覆盖，保留上一版可回退。
 
 更完整的规范见 \`SKILL.md\`。
 `;
