@@ -10,6 +10,7 @@ function fakeUpdater() {
     allowPrerelease: true,
     autoInstallOnAppQuit: true,
     checks: 0,
+    mode: "available",
     installArgs: null,
     on(event, cb) {
       listeners.set(event, [...(listeners.get(event) ?? []), cb]);
@@ -20,7 +21,11 @@ function fakeUpdater() {
     async checkForUpdates() {
       this.checks += 1;
       this.emit("checking-for-update");
-      this.emit("update-available", { version: "0.2.0" });
+      if (this.mode === "not-available") {
+        this.emit("update-not-available");
+      } else {
+        this.emit("update-available", { version: "0.2.0" });
+      }
     },
     async downloadUpdate() {
       this.emit("download-progress", { percent: 42 });
@@ -113,6 +118,47 @@ test("canRun=false（dev 态）：check 不调用 updater", async () => {
   await svc.check();
   assert.equal(updater.checks, 0);
   assert.equal(svc.status().phase, "idle");
+});
+
+test("checkIfStale：节流窗口内不重复查，过期后补查 not-available", async () => {
+  let now = 10_000;
+  const { svc, updater } = makeService({
+    staleAfterMs: 1_000,
+    now: () => now,
+  });
+  updater.mode = "not-available";
+
+  await svc.check();
+  assert.equal(updater.checks, 1);
+  assert.equal(svc.status().phase, "not-available");
+
+  now += 500;
+  await svc.checkIfStale();
+  assert.equal(updater.checks, 1, "节流窗口内不应重复检查");
+
+  now += 501;
+  await svc.checkIfStale();
+  assert.equal(updater.checks, 2, "过期后聚焦应重新检查");
+});
+
+test("checkIfStale：不覆盖可下载或等待安装的更新状态", async () => {
+  let now = 10_000;
+  const { svc, updater } = makeService({
+    staleAfterMs: 1_000,
+    now: () => now,
+  });
+
+  await svc.check();
+  assert.equal(svc.status().phase, "available");
+  now += 10_000;
+  await svc.checkIfStale();
+  assert.equal(updater.checks, 1, "available 时不应重新检查");
+
+  await svc.download();
+  assert.equal(svc.status().phase, "ready");
+  now += 10_000;
+  await svc.checkIfStale();
+  assert.equal(updater.checks, 1, "ready 时不应重新检查");
 });
 
 test("自动检查关闭时不排期；打开后才检查", async () => {

@@ -67,6 +67,8 @@ export class DevPanel {
       sync: () => GitHubSyncStatus;
       /** 按 URL 导入（网络实现在 main 里，面板只负责回执）。 */
       importUrl: (url: string) => Promise<ImportResult>;
+      /** 面板获得焦点时通知主进程；用于节流刷新应用更新状态。 */
+      onFocus?: () => void;
       /**
        * 只有 main 能装配的那几块状态（感知、Agent、应用更新）。
        *
@@ -121,6 +123,7 @@ export class DevPanel {
     // 和桌宠窗同一个坑：`ready-to-show` 不保证会来。两条路都铺。
     this.win.once("ready-to-show", () => this.show());
     void this.win.loadFile(this.htmlPath);
+    this.win.on("focus", () => this.opts.onFocus?.());
     this.win.webContents.on("did-finish-load", () => {
       this.show();
       void this.pushStatus();

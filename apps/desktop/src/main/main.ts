@@ -704,6 +704,7 @@ function boot(): void {
       characterUpdates: () => characterUpdates.status(),
       sync: () => sync.getStatus(),
       importUrl: importFromUrl,
+      onFocus: () => void appUpdate.checkIfStale(),
       versionInfo: () => ({
         appVersion: APP_VERSION,
         effectiveVersion: updates.get().current,
@@ -777,6 +778,7 @@ function boot(): void {
     dshBridge.start();
     // 只在打包态且开启自动检查时才会真正排期（dev 态空转无害）。
     appUpdate.start();
+    powerMonitor.on("resume", () => void appUpdate.checkIfStale());
 
     await sync.init();
     const startupSync = settings.all().sync;

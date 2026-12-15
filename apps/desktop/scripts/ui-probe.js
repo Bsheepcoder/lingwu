@@ -229,6 +229,32 @@ if (video) {
   };
 }
 
+const titleUpdate = document.getElementById("tb-update");
+const titleMeta = document.querySelector(".titlebar-meta");
+const windowControls = document.querySelector(".window-controls");
+if (titleUpdate && titleMeta && windowControls) {
+  const updateRect = titleUpdate.getBoundingClientRect();
+  const metaRect = titleMeta.getBoundingClientRect();
+  const controlsRect = windowControls.getBoundingClientRect();
+  OUT.titlebar = {
+    update: {
+      hidden: titleUpdate.hidden,
+      disabled: titleUpdate.disabled,
+      appRegion: getComputedStyle(titleUpdate).getPropertyValue("-webkit-app-region").trim(),
+      left: Math.round(updateRect.left),
+      right: Math.round(updateRect.right),
+      width: Math.round(updateRect.width),
+      height: Math.round(updateRect.height),
+    },
+    meta: {
+      appRegion: getComputedStyle(titleMeta).getPropertyValue("-webkit-app-region").trim(),
+      left: Math.round(metaRect.left),
+      right: Math.round(metaRect.right),
+    },
+    controls: { left: Math.round(controlsRect.left) },
+  };
+}
+
 // ── 5. 页面级健康 ──────────────────────────────────────
 
 OUT.docScroll = {

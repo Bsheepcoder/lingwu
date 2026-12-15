@@ -203,6 +203,22 @@ for (const { view, data } of report) {
       msg: `舞台动画没有播放：hidden ${data.stageVideo.hidden} / paused ${data.stageVideo.paused} / readyState ${data.stageVideo.readyState} / error ${data.stageVideo.error} / ${data.stageVideo.src}`,
     });
   }
+  if (data.titlebar?.update && !data.titlebar.update.hidden) {
+    if (data.titlebar.update.appRegion !== "no-drag") {
+      findings.push({
+        sev: "blocker",
+        view,
+        msg: `标题栏更新按钮未脱离拖拽区（app-region=${data.titlebar.update.appRegion || "空"}），点击会被窗口拖拽拦截`,
+      });
+    }
+    if (data.titlebar.update.right > data.titlebar.controls.left) {
+      findings.push({
+        sev: "major",
+        view,
+        msg: `标题栏更新按钮与窗口控制区重叠：right ${data.titlebar.update.right} > controls.left ${data.titlebar.controls.left}`,
+      });
+    }
+  }
   for (const t of data.tinyText ?? []) {
     findings.push({ sev: "minor", view, msg: `字号 ${t.fontSize}px < 11px：${t.el}` });
   }

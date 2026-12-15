@@ -38,6 +38,9 @@ export interface AppUpdateOptions {
   autoCheckEnabled: () => boolean;
   startupDelayMs?: number;
   periodicMs?: number;
+  /** 窗口重新聚焦时，距上次检查超过这个间隔才补查，避免来回点击刷请求。 */
+  staleAfterMs?: number;
+  now?: () => number;
   onChange?: (status: AppUpdateStatus) => void;
   notify?: (title: string, body: string) => void;
   /** 安装前收尾（main 里用来 flush 设置）。 */
@@ -54,14 +57,19 @@ export class AppUpdateService {
   private readonly updater: UpdaterLike;
   private readonly startupDelayMs: number;
   private readonly periodicMs: number;
+  private readonly staleAfterMs: number;
+  private readonly now: () => number;
   private startupTimer: NodeJS.Timeout | undefined;
   private periodicTimer: NodeJS.Timeout | undefined;
+  private lastCheckAt = 0;
   private state: AppUpdateStatus;
 
   constructor(private readonly opts: AppUpdateOptions) {
     this.updater = opts.updater;
     this.startupDelayMs = opts.startupDelayMs ?? 3000;
     this.periodicMs = opts.periodicMs ?? 6 * 60 * 60 * 1000;
+    this.staleAfterMs = opts.staleAfterMs ?? 30 * 60 * 1000;
+    this.now = opts.now ?? Date.now;
     this.updater.autoDownload = false;
     this.updater.allowPrerelease = false;
     this.updater.autoInstallOnAppQuit = false;
@@ -149,8 +157,32 @@ export class AppUpdateService {
       await this.updater.checkForUpdates();
     } catch (e) {
       this.set({ phase: "error", error: message(e) });
+    } finally {
+      this.lastCheckAt = this.now();
     }
     return this.status();
+  }
+
+  /**
+   * 窗口重新聚焦时的节流补查：只补已经过期的“已是最新/失败/idle”状态。
+   * 正在检查、已有待下载更新或等待安装时不能覆盖当前阶段。
+   */
+  async checkIfStale(): Promise<AppUpdateStatus> {
+    if (!this.opts.canRun) return this.status();
+    const { phase } = this.state;
+    if (
+      phase === "checking" ||
+      phase === "available" ||
+      phase === "downloading" ||
+      phase === "ready" ||
+      phase === "installing"
+    ) {
+      return this.status();
+    }
+    if (this.lastCheckAt > 0 && this.now() - this.lastCheckAt < this.staleAfterMs) {
+      return this.status();
+    }
+    return this.check();
   }
 
   async download(): Promise<AppUpdateStatus> {
