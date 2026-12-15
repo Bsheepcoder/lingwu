@@ -42,7 +42,7 @@ import { readZipSafely } from "./zip-safe";
 import type { ApplyResult, UpdateChanges, UpdateState } from "../shared/ipc";
 
 /** 编译进主进程的版本。热更新后实际生效的版本可能比它新。 */
-export const APP_VERSION = "0.3.9";
+export const APP_VERSION = "0.3.10";
 
 /** 包内必须齐全的文件。缺一个就整包拒绝——不做"部分应用"。 */
 const REQUIRED = [
@@ -855,7 +855,7 @@ export class UpdateService {
         }
         await writeFileAtomic(target, await readFile(backup));
       } else {
-        await rm(target, { force: true });
+        await removeCreatedMainFile(target);
       }
     }
   }
@@ -2790,6 +2790,15 @@ async function moveDir(from: string, to: string): Promise<void> {
     // 跨盘（理论上不会）或目标已存在：退回拷贝
     await copyDir(from, to);
     await rm(from, { recursive: true, force: true });
+  }
+}
+
+async function removeCreatedMainFile(target: string): Promise<void> {
+  try {
+    await rm(target, { force: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
   }
 }
 
