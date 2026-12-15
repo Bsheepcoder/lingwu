@@ -65,7 +65,7 @@ async function startFeed(version, bytes, corruptChecksum = false) {
   const server = createServer((req, res) => {
     const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
     requested.push(pathname);
-    if (pathname === "/latest.yml") {
+    if (pathname === "/latest.yml" || pathname === "/latest-mac.yml") {
       res.writeHead(200, { "content-type": "text/yaml", "content-length": Buffer.byteLength(latest) });
       res.end(latest);
       return;
@@ -164,7 +164,7 @@ test("真实 NsisUpdater：禁用差分下载时走完整下载并进入 ready�
     const progress = h.seen.flatMap((s) => (s.phase === "downloading" ? [s.progress ?? 0] : []));
     assert.ok(progress.length > 0, "应收到下载进度");
     assert.ok(progress.every((p) => p <= 99), `下载阶段不应提前显示 100%：${progress.join(",")}`);
-    assert.ok(h.feed.requested.includes("/latest.yml"));
+    assert.ok(h.feed.requested.some((url) => /^\/latest(?:-mac)?\.yml$/.test(url)));
     assert.ok(h.feed.requested.includes(`/${h.feed.fileName}`));
     assert.ok(
       h.feed.requested.every((url) => !url.endsWith(".blockmap")),
