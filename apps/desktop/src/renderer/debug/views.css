@@ -1263,7 +1263,7 @@
 }
 
 .plugin-actions {
-	padding: var(--space-3) var(--space-4);
+	padding: 0;
 }
 
 .agent-session-actions {
@@ -1313,6 +1313,40 @@
 	background: var(--primary-weak);
 }
 
+.agent-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	overflow: hidden;
+	border-radius: var(--radius-sm);
+	line-height: 0;
+}
+
+.agent-icon-md {
+	width: 36px;
+	height: 36px;
+}
+
+.agent-icon-lg {
+	width: 44px;
+	height: 44px;
+	border-radius: var(--radius-md);
+}
+
+.agent-icon.fallback {
+	border: 1px solid var(--line);
+	background: var(--panel-3);
+	color: var(--quiet);
+}
+
+.agent-icon-image {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
 .agent-link-copy {
 	display: flex;
 	flex-direction: column;
@@ -1336,12 +1370,11 @@
 
 .agent-link-state {
 	margin: 0;
-	overflow: hidden;
 	color: var(--quiet);
 	font-size: var(--text-body);
 	line-height: 1.45;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
+	white-space: normal;
 }
 
 /* 列表行尾的操作：不换行，避免把状态文字挤成两行 */
@@ -1362,9 +1395,17 @@
 /* 详情页头部：标题 + 摘要，跟列表行同一套字号节奏 */
 .agent-detail-head {
 	display: flex;
+	align-items: flex-start;
+	gap: var(--space-3);
+	padding: var(--space-1) 0 0;
+}
+
+.agent-detail-main {
+	display: flex;
 	flex-direction: column;
 	gap: var(--space-2);
-	padding: var(--space-1) var(--space-1) 0;
+	flex: 1;
+	min-width: 0;
 }
 
 .agent-detail-name {
@@ -1380,6 +1421,214 @@
 	color: var(--muted);
 	font-size: var(--text-body);
 	line-height: 1.6;
+}
+
+.agent-overview {
+	padding: var(--space-3) var(--space-4);
+}
+
+.agent-fact-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-3);
+	margin: 0;
+}
+
+.agent-fact {
+	min-width: 0;
+}
+
+.agent-fact.wide {
+	grid-column: 1 / -1;
+}
+
+.agent-fact dt {
+	margin: 0 0 var(--space-1);
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.3;
+}
+
+.agent-fact dd {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.agent-fact dd.agent-fact-mono {
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+.agent-session-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.agent-session-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.agent-session-empty {
+	padding: var(--space-3) var(--space-4);
+	border: 1px dashed var(--line-strong);
+	border-radius: var(--radius-md);
+	color: var(--quiet);
+	font-size: var(--text-body);
+	line-height: 1.55;
+}
+
+.agent-session-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.agent-session-card.focused {
+	border-color: var(--primary);
+}
+
+.agent-session-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: var(--space-2) var(--space-3);
+}
+
+.agent-session-identity {
+	flex: 1 1 180px;
+	min-width: 0;
+}
+
+.agent-session-title-row {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.agent-session-title {
+	min-width: 0;
+	margin: 0;
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.agent-session-key {
+	margin: var(--space-1) 0 0;
+	color: var(--quiet);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+.agent-session-evidence {
+	padding: var(--space-2) var(--space-3);
+	border-left: 2px solid var(--primary);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+}
+
+.agent-session-eyebrow {
+	display: block;
+	margin-bottom: var(--space-1);
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.3;
+}
+
+.agent-session-evidence-text {
+	margin: 0;
+	color: var(--fg);
+	font-size: var(--text-body);
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+
+.agent-session-facts {
+	padding-top: var(--space-3);
+	border-top: 1px solid var(--line);
+}
+
+.agent-approval-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.agent-approval-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+}
+
+.agent-approval-card {
+	padding: var(--space-3);
+	border: 1px solid var(--line-strong);
+	border-left: 2px solid var(--warning);
+	border-radius: var(--radius-sm);
+	background: var(--warning-weak);
+}
+
+.agent-approval-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: var(--space-2);
+}
+
+.agent-approval-title {
+	margin: 0;
+	color: var(--warning);
+	font-size: var(--text-body);
+	font-weight: 600;
+	line-height: 1.45;
+}
+
+.agent-approval-detail {
+	margin: var(--space-2) 0 0;
+	color: var(--fg);
+	font-size: var(--text-body);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.agent-approval-reason {
+	margin: var(--space-1) 0 0;
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.agent-approval-meta {
+	margin: var(--space-2) 0 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.45;
+	overflow-wrap: anywhere;
+}
+
+.agent-plugin-guide {
+	padding: 0 var(--space-4) var(--space-2);
+	overflow: visible;
+	line-height: 1.55;
+	text-overflow: clip;
+	white-space: normal;
 }
 
 .agent-steps {

@@ -10,6 +10,7 @@ import type {
   ActionView,
   AgentPluginActionId,
   AgentPluginView,
+  AgentSessionSummary,
   CharacterScaffoldInput,
   AppUpdateStatus,
   CharacterView,
@@ -22,6 +23,11 @@ import type {
   UnifiedState,
 } from "../../shared/ipc";
 import type { PerceptionSnapshot } from "../../shared/perception";
+import {
+  CODEX_ICON,
+  DEEPSEEK_HARNESS_ICON,
+  OPEN_VETTA_ICON,
+} from "../../shared/agent-icons";
 
 /** 预览服务把 resources/characters 挂在 /media 下，所以浏览器里也能播真动画。 */
 const MEDIA = "/media/dafiyu";
@@ -117,11 +123,44 @@ const GROUP_TRIED: Record<string, string[]> = {
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
+const PREVIEW_SESSIONS: AgentSessionSummary[] = [
+  {
+    key: "deepseek-harness:s1",
+    adapterId: "deepseek-harness",
+    label: "niop-atsp-doc",
+    cwd: "D:\\Code\\niop\\niop-atsp-doc",
+    state: "working",
+    confidence: "observed",
+    updatedAt: Date.now(),
+    evidence: "工具 x1",
+    evidenceKind: "plugin",
+    evidenceSource: "dsh-plugin",
+    active: true,
+  },
+  {
+    key: "open-vetta:v1",
+    adapterId: "open-vetta",
+    label: "vetta-demo",
+    cwd: "/work/vetta-demo",
+    state: "thinking",
+    confidence: "observed",
+    updatedAt: Date.now() - 4000,
+    evidence: "生成实现方案",
+    evidenceKind: "plugin",
+    evidenceSource: "open-vetta",
+    active: true,
+  },
+];
+
+const previewSessionsFor = (id: string): AgentSessionSummary[] =>
+  PREVIEW_SESSIONS.filter((session) => session.adapterId === id);
+
 /** 预览用的接入插件列表：两条观察者 + 一条主动上报。 */
 const PREVIEW_PLUGINS: AgentPluginView[] = [
   {
     id: "deepseek-harness",
     name: "DeepSeek Harness",
+    icon: DEEPSEEK_HARNESS_ICON,
     kind: "observer",
     summary: "连接时按需安装本机观察插件，只读会话投影；可另装桥接插件读取审批与过程。",
     location: "~/.dsh/storages/session_projcache/sessions",
@@ -144,7 +183,7 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
     approvals: [
       {
         id: "ap-preview-1",
-        sessionId: "session-1",
+        sessionId: "session-s1",
         toolName: "bash",
         detail: "bash · 运行测试 · npm test",
         reason: "需要在工作区外执行命令",
@@ -152,23 +191,12 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
       },
     ],
     canCancelSessions: true,
-    sessions: [
-      {
-        key: "deepseek-harness:s1",
-        adapterId: "deepseek-harness",
-        label: "niop-atsp-doc",
-        cwd: "D:\\Code\\niop\\niop-atsp-doc",
-        state: "working",
-        confidence: "observed",
-        updatedAt: Date.now(),
-        evidence: "工具 x1",
-        active: true,
-      },
-    ],
+    sessions: previewSessionsFor("deepseek-harness"),
   },
   {
     id: "codex",
     name: "Codex",
+    icon: CODEX_ICON,
     kind: "observer",
     summary: "连接时按需安装本机观察插件，只读 Codex 的会话日志，不修改 Codex 配置。",
     location: "~/.codex/sessions",
@@ -185,6 +213,7 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
   {
     id: "open-vetta",
     name: "open-vetta",
+    icon: OPEN_VETTA_ICON,
     kind: "reporter",
     summary: "由 open-vetta Agent 安装 lingwu-plugin-vetta 并主动上报；灵坞只提供可复制的安装提示词。",
     install: {
@@ -208,7 +237,7 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
       check: "检查插件更新",
       "copy-prompt": "复制安装提示词",
     },
-    sessions: [],
+    sessions: previewSessionsFor("open-vetta"),
   },
 ];
 
@@ -342,29 +371,7 @@ function initialStatus(view: PanelView, theme: ThemePref): DebugStatus {
           detail: "等待 lingwu-plugin-vetta 插件连接",
         },
       ],
-      sessions: [
-        {
-          key: "deepseek-harness:s1",
-          adapterId: "deepseek-harness",
-          label: "niop-atsp-doc",
-          cwd: "D:\\Code\\niop\\niop-atsp-doc",
-          state: "working",
-          confidence: "observed",
-          updatedAt: Date.now(),
-          evidence: "工具 x1",
-          active: true,
-        },
-        {
-          key: "open-vetta:v1",
-          adapterId: "open-vetta",
-          label: "vetta-demo",
-          cwd: "/work/vetta-demo",
-          state: "thinking",
-          confidence: "observed",
-          updatedAt: Date.now() - 4000,
-          active: true,
-        },
-      ],
+      sessions: PREVIEW_SESSIONS,
       plugins: PREVIEW_PLUGINS,
     },
   };

@@ -5,9 +5,11 @@
  */
 
 import type { AgentConfidence, UnifiedState } from "@desktop-pet/core";
+import type { AgentIconDataUrl } from "./agent-icons";
 import type { PerceptionSnapshot, PlacementCommand } from "./perception";
 
 export type { UnifiedState };
+export type { AgentIconDataUrl } from "./agent-icons";
 export type { PerceptionSnapshot, PlacementCommand } from "./perception";
 
 export type Rect = { x: number; y: number; width: number; height: number };
@@ -323,6 +325,10 @@ export interface AgentSessionSummary {
   confidence: AgentConfidence;
   updatedAt: number;
   evidence?: string;
+  /** 解析出这条状态的证据类型（如会话日志、快照、插件事件）。 */
+  evidenceKind?: string;
+  /** 证据由该 Agent 的哪条采集通道提供。 */
+  evidenceSource?: string;
   /** 是否在活跃窗口内、参与焦点仲裁。 */
   active: boolean;
 }
@@ -368,6 +374,8 @@ export type AgentPluginActionId =
 export interface AgentPluginView {
   id: string;
   name: string;
+  /** 该 Agent 自己的标识；缺失或非法时由面板显示通用兜底图标。 */
+  icon?: AgentIconDataUrl;
   kind: AgentPluginKind;
   /** 一句话说明它怎么工作。 */
   summary: string;

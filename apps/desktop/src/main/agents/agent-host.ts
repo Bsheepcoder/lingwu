@@ -230,6 +230,8 @@ export class AgentHost {
       ...(evt.agent.cwd ? { cwd: evt.agent.cwd } : {}),
       ...(evt.seq !== undefined ? { seq: evt.seq } : {}),
       ...(evt.evidence?.raw ? { evidence: evt.evidence.raw } : {}),
+      ...(evt.evidence?.kind ? { evidenceKind: evt.evidence.kind } : {}),
+      ...(evt.evidence?.src ? { evidenceSource: evt.evidence.src } : {}),
     };
     // 旧快照不覆盖新状态，也不刷新 updatedAt——否则一个陈旧副本就能续命 90 秒。
     if (this.store.isStale(rec)) return;
@@ -329,6 +331,8 @@ export class AgentHost {
         confidence: rec.confidence,
         updatedAt: rec.updatedAt,
         ...(rec.evidence ? { evidence: rec.evidence } : {}),
+        ...(rec.evidenceKind ? { evidenceKind: rec.evidenceKind } : {}),
+        ...(rec.evidenceSource ? { evidenceSource: rec.evidenceSource } : {}),
         active: rec.updatedAt >= cutoff,
       })),
       // 接入插件列表由 main 组装（需要插件服务状态）；这里先给空数组，
@@ -342,6 +346,7 @@ export class AgentHost {
     return [...this.runtimes.values()].map(({ adapter }) => ({
       id: adapter.id,
       name: adapter.displayName,
+      icon: adapter.icon,
       plugin: adapter.pluginConnection,
     }));
   }

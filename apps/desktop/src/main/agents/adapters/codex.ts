@@ -14,6 +14,7 @@ import path from "node:path";
 
 import { AGENT_SCHEMA } from "@desktop-pet/core";
 
+import { CODEX_ICON } from "../../../shared/agent-icons";
 import { deriveCodexLine, sessionIdFromFile, type CodexLine } from "./codex.derive";
 import { JsonlTail } from "../transports/jsonl-tail";
 import { createObserverPlugin } from "../plugins/observer";
@@ -44,6 +45,7 @@ export interface CodexAdapterOptions {
 export class CodexAdapter implements AgentAdapter {
   readonly id = "codex";
   readonly displayName = "Codex";
+  readonly icon = CODEX_ICON;
   readonly pluginConnection: AgentConnectionPlugin;
 
   private tail: JsonlTail<CodexLine> | undefined;

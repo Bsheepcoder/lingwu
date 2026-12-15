@@ -15,6 +15,7 @@ import {
   type UnifiedState,
 } from "@desktop-pet/core";
 
+import { OPEN_VETTA_ICON } from "../../../shared/agent-icons";
 import { INGEST_PORTS, IngestServer, type IngestHello } from "../ingest-server";
 import type { PluginVettaService } from "../plugin-vetta";
 import { createOpenVettaPlugin } from "../plugins/open-vetta";
@@ -66,6 +67,7 @@ export interface OpenVettaAdapterOptions {
 export class OpenVettaAdapter implements AgentAdapter {
   readonly id = "open-vetta";
   readonly displayName = "open-vetta";
+  readonly icon = OPEN_VETTA_ICON;
   readonly pluginConnection: AgentConnectionPlugin;
 
   private readonly ports: readonly number[];

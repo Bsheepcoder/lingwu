@@ -30,9 +30,10 @@
 ```bash
 npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 npm run dev          # 构建并启动
-npm test             # 326 项：core 48 + 桌面 278（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/Codex/插件动作）
+npm test             # 348 项：core 48 + 桌面 300（角色包/设置/热更新/同步/GitHub/导出/状态树/感知/Agent 接入/Codex/插件动作）
 npm run typecheck
 npm run verify:app-update:ui  # 真 Electron 回归：标题栏更新防双击、失败重试、返回状态合并
+npm run verify:mock          # 离线 mock 自动化：面板、桌宠与应用更新交互
 ```
 
 启动就是一只大肥鱼在桌面上待机。**不需要导入任何东西**——内置角色在 [apps/desktop/resources/characters/dafiyu](apps/desktop/resources/characters/dafiyu)，开发态在 `resources/`，打包后走 electron-builder 的 `extraResources` 落在 `process.resourcesPath/characters`（不进 asar，否则 `pet-media://` 的 `stat` 读不到）。
@@ -103,6 +104,15 @@ npm run audit:ui -- --banner  # 额外把更新横幅撑出来，量它带来的
 `stage.css`（左栏舞台）→ `components.css`（通用组件）→ `views.css`（各视图）。
 新增样式按层归位，视图样式不要反向覆盖组件。
 
+**离线 mock 自动化**（真实 Electron 渲染层 + 内存中的可控桥接，不联网、不读写用户目录）：
+
+```bash
+npm run verify:mock
+# 面板 14 组 + 桌宠 10 组 + 应用更新确认/下载/安装回执
+```
+
+覆盖面板与桌宠的主交互、角色库与独立更新通道、状态树、多设备同步、Agent 插件与会话解析、open-vetta 连接，以及异常/空态回执；CI 在 Windows 与 macOS 两端运行。
+
 打包与发布（两个平台分开打，产物由 CI 挂到同一个 Release）：
 
 ```bash
@@ -151,6 +161,8 @@ apps/desktop/
   scripts/build-update.mjs  打本地热更新包（可复现、带 sha256）
   scripts/pack-validate.mjs 角色包校验器（v2 规范）
   scripts/smoke-update.mjs  更新链路冒烟：好包热更 + 坏包回滚
+  scripts/verify-mock-ui.mjs  面板离线 mock 自动化
+  scripts/verify-mock-pet.mjs 桌宠离线 mock 自动化
   scripts/build-icon.mjs    应用图标生成（PNG/ICO/ICNS + 托盘）
   test/                 导入链路单测
 ```
@@ -197,7 +209,7 @@ npm run typecheck && npm test    # 合并前必须全绿
 ```
 
 提交用 `git commit -s` 签署 DCO（不签 CLA），素材必须自带许可声明。
-细节见 [CONTRIBUTING.md](CONTRIBUTING.md)。CI 在 macOS 与 Windows 两端跑类型检查与单测，
+细节见 [CONTRIBUTING.md](CONTRIBUTING.md)。CI 在 macOS 与 Windows 两端跑类型检查、单测与离线 mock 回归，
 面板 UI 审计的结果会作为 artifact 附在每次构建上。
 
 ---

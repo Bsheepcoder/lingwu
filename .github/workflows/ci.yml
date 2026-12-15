@@ -38,6 +38,9 @@ jobs:
       - name: 单测
         run: npm test
 
+      - name: 离线 mock 自动化回归
+        run: npm run verify:mock
+
   # 面板 UI 审计：只在 macOS 跑（需要真窗口），不阻塞合并
   ui-audit:
     name: ui-audit (macOS)

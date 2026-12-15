@@ -11,6 +11,7 @@ import type {
   AgentSessionSummary,
   AgentStatus,
 } from "../../shared/ipc";
+import type { AgentIconDataUrl } from "../../shared/agent-icons";
 import type {
   AgentPluginDefinition,
   AgentPluginInspection,
@@ -54,6 +55,15 @@ function fallbackStatus(
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function safeAgentIcon(value: unknown): AgentIconDataUrl | undefined {
+  if (typeof value !== "string") return undefined;
+  const icon = value.trim();
+  if (!icon.startsWith("data:image/svg+xml;charset=utf-8,")) return undefined;
+  return icon.length > "data:image/svg+xml;charset=utf-8,".length
+    ? (icon as AgentIconDataUrl)
+    : undefined;
 }
 
 async function pluginView(
@@ -108,9 +118,11 @@ async function pluginView(
       : inspected.error;
   const supportsApprovals = descriptor.capabilities?.includes("approvals") === true;
   const supportsCancel = descriptor.capabilities?.includes("cancel-session") === true;
+  const icon = safeAgentIcon(def.icon);
   return {
     id: def.id,
     name: def.name,
+    ...(icon ? { icon } : {}),
     kind: descriptor.kind,
     summary: descriptor.summary,
     ...(descriptor.observePath ? { location: descriptor.observePath } : {}),

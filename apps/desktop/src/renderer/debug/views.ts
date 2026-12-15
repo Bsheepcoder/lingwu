@@ -1408,9 +1408,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   let sig = "";
   let current: DebugStatus | undefined;
 
-  const clip = (text: string, max: number): string =>
-    text.length > max ? `${text.slice(0, max - 1)}…` : text;
-
   const runPluginAction = (
     p: AgentPluginView,
     action: AgentPluginActionId,
@@ -1602,20 +1599,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       body.append(list);
     }
 
-    if (agents.sessions.length > 0) {
-      body.append(sectionLabel("最近会话"));
-      const box = card("");
-      for (const s of sortSessions(agents.sessions).slice(0, 4)) {
-        const owner = agents.plugins.find((p) => p.id === s.adapterId);
-        box.append(
-          sessionRow(s, agents.focusKey, ctx, clip, {
-            canOpen: owner?.actions.includes("open") === true,
-            canCancel: s.active && owner?.canCancelSessions === true,
-          }),
-        );
-      }
-      body.append(box);
-    }
   };
 
   /** 一行插件：名称 + 类型 + 状态；点整行进详情，行尾只放最常用的动作。 */
@@ -1666,13 +1649,12 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     tail.append(
       button({ label: "详情", variant: "ghost", icon: "right", onClick: () => openDetail(p.id) }),
     );
-
     // 整行可点：把点击从按钮冒泡上去会重复触发，所以只让空白区域进详情。
     row.addEventListener("click", (e) => {
       if ((e.target as HTMLElement).closest("button")) return;
       openDetail(p.id);
     });
-    row.append(copy, tail);
+    row.append(agentBadge(p, "md"), copy, tail);
     return row;
   };
 
@@ -1690,7 +1672,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         }),
       ),
     );
-    const head = h("div", { class: "agent-detail-head" });
     const titleRow = h("div", { class: "agent-link-title-row" });
     const installState = p.installed
       ? { text: p.install.type === "prompt" ? "Agent 已安装" : "已安装", tone: "muted" as const }
@@ -1705,69 +1686,55 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       badge(installState.text, installState.tone),
       badge(connectionState.text, connectionState.tone),
     );
-    head.append(titleRow, h("p", { class: "agent-detail-summary", text: p.summary }));
+    const head = h(
+      "div",
+      { class: "agent-detail-head" },
+      agentBadge(p, "lg"),
+      h(
+        "div",
+        { class: "agent-detail-main" },
+        titleRow,
+        h("p", { class: "agent-detail-summary", text: p.summary }),
+      ),
+    );
     body.append(head);
 
     if (p.error) {
       body.append(card("plugin-card", h("p", { class: "plugin-error", text: p.error })));
     }
 
-    body.append(
-      card(
-        "",
-        settingRow({ title: "状态", sub: p.status, control: h("span") }),
-        ...(p.version
-          ? [divider(), settingRow({ title: "已装版本", sub: p.version, control: h("span") })]
-          : []),
-        ...(p.location
-          ? [divider(), settingRow({ title: "观察位置", sub: p.location, control: h("span") })]
-          : []),
-        ...(p.updateAvailable && p.latestVersion
-          ? [
-              divider(),
-              settingRow({ title: "可更新", sub: `最新 v${p.latestVersion}`, control: h("span") }),
-            ]
-          : []),
-        ...(p.install.type === "prompt" && !p.connected
-          ? [
-              divider(),
-              settingRow({
-                title: "下一步",
-                sub: p.linked
-                  ? "复制安装提示词交给对应 Agent，安装并授权插件后会自动连接。"
-                  : "先启用接入，再复制安装提示词交给对应 Agent。",
-                control: h("span"),
-              }),
-            ]
-          : []),
-        ...(p.restartRequired
-          ? [
-              divider(),
-              settingRow({
-                title: "下一步",
-                sub: "重启对应 Agent 后插件更新才会生效。",
-                control: h("span"),
-              }),
-            ]
-          : []),
-      ),
-    );
+    body.append(agentOverview(p));
 
-    if (p.install.type === "prompt") {
-      body.append(sectionLabel("安装方式 · 复制提示词交给 Agent"));
-      const steps = h("ol", { class: "agent-steps" });
-      for (const step of p.install.steps) steps.append(h("li", { text: step }));
-      body.append(steps);
-      const prompt = h("pre", { class: "plugin-prompt" });
-      prompt.textContent = p.install.prompt;
-      body.append(prompt);
-      body.append(
-        h("p", {
-          class: "setting-sub plugin-hint",
-          text: "灵坞不会下载或写入插件包。请把提示词粘贴给对应 Agent，由它完成下载、安装与授权；插件握手成功后会自动连接，卸载与更新请在对应 Agent 中管理。",
-        }),
-      );
-    } else {
+    const appendGuide = (): void => {
+      if (p.install.type === "prompt") {
+        if (!p.connected) {
+          body.append(sectionLabel("安装方式 · 复制提示词交给 Agent"));
+          const steps = h("ol", { class: "agent-steps" });
+          for (const step of p.install.steps) steps.append(h("li", { text: step }));
+          body.append(steps);
+          const prompt = h("pre", { class: "plugin-prompt" });
+          prompt.textContent = p.install.prompt;
+          body.append(prompt);
+          body.append(
+            h("p", {
+              class: "setting-sub plugin-hint",
+              text: "灵坞不会下载或写入插件包。请把提示词粘贴给对应 Agent，由它完成下载、安装与授权；插件握手成功后会自动连接，卸载与更新请在对应 Agent 中管理。",
+            }),
+          );
+          return;
+        }
+        body.append(sectionLabel("插件维护"));
+        body.append(
+          h("p", {
+            class: "setting-sub agent-plugin-guide",
+            text: p.updateAvailable
+              ? "插件已连接。新版本由对应 Agent 侧安装，可点上方「复制更新提示词」交给它处理。"
+              : "插件已连接。安装、更新与卸载均由对应 Agent 自行管理。",
+          }),
+        );
+        return;
+      }
+
       const hasOptionalBridge =
         p.actions.includes("check") || p.actions.includes("install");
       body.append(
@@ -1775,7 +1742,7 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       );
       body.append(
         h("p", {
-          class: "setting-sub",
+          class: "setting-sub agent-plugin-guide",
           text: hasOptionalBridge
             ? p.installed
               ? "只读观察插件已安装；桥接插件是可选增强，可按需检查或安装，不会改动 Agent 的会话数据。卸载连接插件不会自动卸载已安装的桥接增强。"
@@ -1785,66 +1752,23 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
               : "连接时会按需安装只读观察插件到灵坞；安装前不会启动观察，也不会修改 Agent 文件。",
         }),
       );
+    };
+
+    const guideFirst =
+      p.install.type === "prompt" ? !p.connected : !p.installed || !p.connected;
+    if (p.sessions.length > 0) {
+      body.append(appendSessionSection(p, agents.focusKey, ctx));
     }
 
     const acts = h("div", { class: "field-row plugin-actions" });
     actionsFor(p, acts, agents.enabled);
     if (acts.childNodes.length) body.append(acts);
 
-    if (p.approvals && p.approvals.length > 0) {
-      body.append(sectionLabel(`待审批 · ${p.approvals.length}`));
-      const approvalBox = card("");
-      for (const ap of p.approvals) {
-        const detailText = clip(ap.detail || ap.toolName, 90);
-        const reason = ap.reason ? clip(ap.reason, 60) : "";
-        const sub = [detailText, reason].filter(Boolean).join(" · ");
-        approvalBox.append(
-          settingRow({
-            title: `等待审批：${ap.toolName}`,
-            sub,
-            control: button({
-              label: "去处理",
-              variant: "field",
-              onClick: () => {
-                void ctx.bridge
-                  .runAgentPluginAction(p.id, "open")
-                  .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
-                  .catch(() => ctx.toast("打开失败", "error"));
-              },
-            }),
-          }),
-        );
-      }
-      body.append(approvalBox);
-    }
-
-    body.append(sectionLabel(`对接到的会话 · ${p.sessions.length}`));
+    if (guideFirst) appendGuide();
     if (p.sessions.length === 0) {
-      body.append(
-        emptyState({
-          icon: "puzzle",
-          title: "还没有会话",
-          note: p.install.type === "prompt"
-            ? p.linked
-              ? "复制安装提示词交给对应 Agent；插件安装并握手后，上报的会话会出现在这里。"
-              : "先启用接入并复制安装提示词，Agent 侧插件连接后会话会出现在这里。"
-            : !p.installed
-              ? "先连接并安装插件，建立连接后再让 Agent 运行任务，会话会出现在这里。"
-              : "让 Agent 跑一次任务，这里就会出现它的会话。",
-        }),
-      );
-    } else {
-      const box = card("");
-      for (const s of p.sessions) {
-        box.append(
-          sessionRow(s, agents.focusKey, ctx, clip, {
-            canOpen: p.actions.includes("open"),
-            canCancel: s.active && p.canCancelSessions === true,
-          }),
-        );
-      }
-      body.append(box);
+      body.append(appendSessionSection(p, agents.focusKey, ctx));
     }
+    if (!guideFirst) appendGuide();
   };
 
   /** 详情页操作全部由插件描述里的 actions 驱动，渲染层不认识具体 Agent。 */
@@ -1910,10 +1834,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   return { el, update: (status) => render(status) };
 }
 
-function sortSessions(list: AgentSessionSummary[]): AgentSessionSummary[] {
-  return [...list].sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt);
-}
-
 type PluginBadgeTone = "default" | "accent" | "muted" | "warning";
 
 function pluginStatusState(
@@ -1959,6 +1879,32 @@ function pluginConnectLabel(p: AgentPluginView): string {
   return "连接并安装";
 }
 
+function agentBadge(p: AgentPluginView, size: "md" | "lg"): HTMLElement {
+  const host = h("span", {
+    class: `agent-icon agent-icon-${size}${p.icon ? "" : " fallback"}`,
+  });
+  host.setAttribute("aria-hidden", "true");
+  const glyph = (): Element => icon("puzzle", size === "lg" ? 24 : 16);
+  if (p.icon) {
+    const img = h("img", { class: "agent-icon-image" });
+    img.addEventListener(
+      "error",
+      () => {
+        host.classList.add("fallback");
+        host.replaceChildren(glyph());
+      },
+      { once: true },
+    );
+    img.src = p.icon;
+    img.alt = "";
+    img.draggable = false;
+    host.append(img);
+  } else {
+    host.append(glyph());
+  }
+  return host;
+}
+
 function pluginErrorText(error: unknown, fallback: string): string {
   const raw =
     error instanceof Error ? error.message : typeof error === "string" ? error : String(error ?? "");
@@ -1988,48 +1934,185 @@ function pluginActionLabel(p: AgentPluginView, action: AgentPluginActionId): str
   return custom ?? action;
 }
 
-function sessionRow(
+const CONFIDENCE_LABEL: Record<AgentSessionSummary["confidence"], string> = {
+  observed: "直接观测",
+  inferred: "状态推断",
+  presence: "在线信号",
+};
+
+const EVIDENCE_KIND_LABEL: Record<string, string> = {
+  jsonl: "会话日志",
+  snapshot: "会话快照",
+  plugin: "插件上报",
+};
+
+function agentFact(
+  label: string,
+  value: string,
+  opts: { wide?: boolean; mono?: boolean } = {},
+): HTMLElement {
+  return h(
+    "div",
+    { class: `agent-fact${opts.wide ? " wide" : ""}` },
+    h("dt", { text: label }),
+    h("dd", { class: opts.mono ? "agent-fact-mono" : "", text: value }),
+  );
+}
+
+function agentOverview(p: AgentPluginView): HTMLElement {
+  const facts = h("dl", { class: "agent-fact-grid" });
+  facts.append(agentFact("运行状态", p.status, { wide: true }));
+  if (p.version) facts.append(agentFact("已装版本", p.version));
+  if (p.updateAvailable && p.latestVersion) {
+    facts.append(agentFact("可更新版本", `最新 v${p.latestVersion}`));
+  }
+  if (p.location) {
+    facts.append(
+      agentFact(p.kind === "observer" ? "观察位置" : "接入位置", p.location, {
+        wide: true,
+        mono: true,
+      }),
+    );
+  }
+  const next: string[] = [];
+  if (p.install.type === "prompt" && !p.connected) {
+    next.push(
+      p.linked
+        ? "复制安装提示词交给对应 Agent，安装并授权插件后会自动连接。"
+        : "先启用接入，再复制安装提示词交给对应 Agent。",
+    );
+  }
+  if (p.restartRequired) next.push("重启对应 Agent 后插件更新才会生效。");
+  if (next.length) facts.append(agentFact("下一步", next.join(" "), { wide: true }));
+  return card("agent-overview", facts);
+}
+
+function appendSessionSection(
+  p: AgentPluginView,
+  focusKey: string | undefined,
+  ctx: ViewContext,
+): HTMLElement {
+  const section = h("section", { class: "agent-session-section" });
+  section.append(sectionLabel(`会话解析 · ${p.sessions.length}`));
+  const approvals = p.approvals ?? [];
+  const matchedApprovalIds = new Set<string>();
+
+  if (p.sessions.length === 0) {
+    section.append(
+      h("div", {
+        class: "agent-session-empty",
+        text:
+          p.install.type === "prompt"
+            ? p.linked
+              ? "复制安装提示词交给对应 Agent；插件安装并握手后，上报的会话会出现在这里。"
+              : "先启用接入并复制安装提示词，Agent 侧插件连接后会话会出现在这里。"
+            : !p.installed
+              ? "先连接并安装插件，建立连接后再让 Agent 运行任务，会话会出现在这里。"
+              : "让 Agent 跑一次任务，这里就会出现它的会话。",
+      }),
+    );
+  } else {
+    const list = h("div", { class: "agent-session-list" });
+    for (const s of p.sessions) {
+      const related = approvals.filter((ap) => approvalMatchesSession(ap, s));
+      for (const ap of related) matchedApprovalIds.add(ap.id);
+      list.append(sessionCard(p, s, focusKey, ctx, related));
+    }
+    section.append(list);
+  }
+
+  const orphanApprovals = approvals.filter((ap) => !matchedApprovalIds.has(ap.id));
+  if (orphanApprovals.length > 0) {
+    const pending = h("div", { class: "agent-approval-section" });
+    pending.append(sectionLabel(`待审批 · ${orphanApprovals.length}`));
+    const list = h("div", { class: "agent-approval-list" });
+    for (const ap of orphanApprovals) list.append(approvalCard(p, ap, ctx, true));
+    pending.append(list);
+    section.append(pending);
+  }
+  return section;
+}
+
+function sessionIdOf(s: AgentSessionSummary): string {
+  return s.key.startsWith(`${s.adapterId}:`) ? s.key.slice(s.adapterId.length + 1) : s.key;
+}
+
+function shortSessionId(id: string): string {
+  return id.trim().replace(/^session-/, "");
+}
+
+function approvalMatchesSession(
+  ap: NonNullable<AgentPluginView["approvals"]>[number],
+  s: AgentSessionSummary,
+): boolean {
+  if (ap.sessionId === s.key) return true;
+  return shortSessionId(ap.sessionId) === shortSessionId(sessionIdOf(s));
+}
+
+function sessionSourceLabel(s: AgentSessionSummary): string {
+  const kind = s.evidenceKind
+    ? (EVIDENCE_KIND_LABEL[s.evidenceKind] ?? s.evidenceKind)
+    : undefined;
+  return [kind, s.evidenceSource].filter(Boolean).join(" · ") || "Agent 会话摘要";
+}
+
+function sessionCard(
+  p: AgentPluginView,
   s: AgentSessionSummary,
   focusKey: string | undefined,
   ctx: ViewContext,
-  clip: (text: string, max: number) => string,
-  opts: { canOpen: boolean; canCancel: boolean },
+  approvals: NonNullable<AgentPluginView["approvals"]>,
 ): HTMLElement {
-  const tone =
+  const stateTone: PluginBadgeTone =
     s.state === "waiting" || s.state === "error"
       ? "warning"
       : s.state === "working"
         ? "accent"
-        : "muted";
-  const badges = h("span", {}, badge(s.state, tone));
-  if (s.key === focusKey) badges.append(badge("上屏", "accent"));
-  badges.append(badge(s.confidence, "muted"));
-  const actions = h("span", { class: "agent-session-actions" }, badges);
-  if (opts.canOpen) {
+        : s.state === "thinking" || s.state === "done"
+          ? "default"
+          : "muted";
+  const cardEl = h("article", {
+    class: `agent-session-card${s.key === focusKey ? " focused" : ""}`,
+  });
+  const head = h("header", { class: "agent-session-head" });
+  const identity = h("div", { class: "agent-session-identity" });
+  const titleRow = h("div", { class: "agent-session-title-row" });
+  titleRow.append(
+    h("h3", { class: "agent-session-title", text: s.label || s.key }),
+    badge(STATE_LABEL[s.state].name, stateTone),
+  );
+  if (s.key === focusKey) titleRow.append(badge("上屏", "accent"));
+  titleRow.append(badge(CONFIDENCE_LABEL[s.confidence], "muted"));
+  identity.append(titleRow);
+  if (s.label) {
+    identity.append(h("p", { class: "agent-session-key", text: s.key, title: "会话标识" }));
+  }
+  head.append(identity);
+
+  const actions = h("div", { class: "agent-session-actions" });
+  if (p.actions.includes("open")) {
     actions.append(
       button({
         label: "打开",
         variant: "field",
         onClick: () => {
           void ctx.bridge
-            .runAgentPluginAction(s.adapterId, "open")
+            .runAgentPluginAction(p.id, "open")
             .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
             .catch(() => ctx.toast("打开 Agent 失败", "error"));
         },
       }),
     );
   }
-  if (opts.canCancel) {
-    const sid = s.key.startsWith(`${s.adapterId}:`)
-      ? s.key.slice(`${s.adapterId}:`.length)
-      : s.key;
+  if (s.active && p.canCancelSessions === true) {
+    const sid = sessionIdOf(s);
     const cancel = button({
       label: "终止",
       variant: "field",
       onClick: () => {
         cancel.disabled = true;
         void ctx.bridge
-          .runAgentPluginAction(s.adapterId, "cancel-session", { sessionId: sid })
+          .runAgentPluginAction(p.id, "cancel-session", { sessionId: sid })
           .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
           .catch(() => ctx.toast("终止会话失败", "error"))
           .finally(() => {
@@ -2039,9 +2122,71 @@ function sessionRow(
     });
     actions.append(cancel);
   }
-  const project = s.cwd ? s.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : "";
-  const sub = [project, s.evidence].filter(Boolean).join(" · ") || s.adapterId;
-  return settingRow({ title: s.label || s.key, sub: clip(sub, 80), control: actions });
+  if (actions.childNodes.length > 0) head.append(actions);
+  cardEl.append(head);
+
+  if (s.evidence) {
+    const evidence = h("div", { class: "agent-session-evidence" });
+    evidence.append(
+      h("span", { class: "agent-session-eyebrow", text: "解析依据" }),
+      h("p", { class: "agent-session-evidence-text", text: s.evidence }),
+    );
+    cardEl.append(evidence);
+  }
+
+  const facts = h("dl", { class: "agent-fact-grid agent-session-facts" });
+  facts.append(
+    agentFact("解析来源", sessionSourceLabel(s)),
+    agentFact("最近更新", formatTime(s.updatedAt)),
+  );
+  if (s.cwd) {
+    facts.append(agentFact("工作目录", s.cwd, { wide: true, mono: true }));
+  }
+  cardEl.append(facts);
+  for (const ap of approvals) cardEl.append(approvalCard(p, ap, ctx, false));
+  return cardEl;
+}
+
+function approvalCard(
+  p: AgentPluginView,
+  ap: NonNullable<AgentPluginView["approvals"]>[number],
+  ctx: ViewContext,
+  showSession: boolean,
+): HTMLElement {
+  const el = h("div", { class: "agent-approval-card" });
+  const head = h("div", { class: "agent-approval-head" });
+  head.append(
+    h("p", {
+      class: "agent-approval-title",
+      text: ap.title || `等待审批 · ${ap.toolName}`,
+    }),
+  );
+  if (ap.title) head.append(badge(ap.toolName, "warning"));
+  if (p.actions.includes("open")) {
+    head.append(
+      button({
+        label: "去处理",
+        variant: "field",
+        onClick: () => {
+          void ctx.bridge
+            .runAgentPluginAction(p.id, "open")
+            .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
+            .catch(() => ctx.toast("打开失败", "error"));
+        },
+      }),
+    );
+  }
+  el.append(head);
+  if (ap.detail) el.append(h("p", { class: "agent-approval-detail", text: ap.detail }));
+  if (ap.reason) {
+    el.append(h("p", { class: "agent-approval-reason", text: `原因：${ap.reason}` }));
+  }
+  const meta: string[] = [];
+  if (showSession) meta.push(`会话 ${ap.sessionId}`);
+  if (ap.cwd) meta.push(ap.cwd);
+  meta.push(`请求于 ${formatTime(ap.askedAt)}`);
+  el.append(h("p", { class: "agent-approval-meta", text: meta.join(" · ") }));
+  return el;
 }
 
 // ── 设置 ────────────────────────────────────────────────

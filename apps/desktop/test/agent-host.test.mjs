@@ -84,6 +84,24 @@ test("ingest → 按焦点喂给 StateHost，并打开衰减（只接受链接�
   assert.equal(sink.last().source, "agent:dsh");
 });
 
+test("会话摘要保留解析证据类型与采集来源", () => {
+  const sink = makeSink();
+  const host = new AgentHost({
+    sink,
+    settings: () => settingsFor("dsh"),
+    now: () => 1000,
+    sweepMs: 1e9,
+  });
+  host.ingest({
+    ...evt("dsh", "s1", "working", 1000),
+    evidence: { kind: "jsonl", raw: "工具 x2", src: "codex-session" },
+  });
+  const session = host.status().sessions.find((s) => s.key === "dsh:s1");
+  assert.equal(session.evidence, "工具 x2");
+  assert.equal(session.evidenceKind, "jsonl");
+  assert.equal(session.evidenceSource, "codex-session");
+});
+
 test("未链接的适配器事件被忽略", () => {
   const sink = makeSink();
   const host = new AgentHost({

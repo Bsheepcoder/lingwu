@@ -2,7 +2,7 @@
  * open-vetta 桥接的 HTTP ingest（transport，不认识具体 Agent）。
  *
  * 绑定 127.0.0.1 固定端口段，只接受带 `X-Lingwu-Bridge: 1` 的本机桥接插件请求；
- * 拒绝带 Origin / Sec-Fetch-* 的浏览器请求。无配对码、无 token。
+ * 拒绝带 Origin 或网页 Fetch Metadata 的浏览器请求。无配对码、无 token。
  * 限流 20/s（突发 60）；请求体上限 64KB；只认 `lingwu-ingest/1`。
  */
 
@@ -115,14 +115,17 @@ export class IngestServer {
 
   /**
    * 桥接头校验 + 浏览器页面请求拒绝。
-   * 缺头、带 Origin、或带 Sec-Fetch-Site（浏览器发起）按 403，不区分原因。
-   * 不拒绝 Sec-Fetch-Mode：Node/Electron 的 fetch 会自动附带。
+   * 缺头、带 Origin、或 Sec-Fetch-Site 不是 `none` 的请求按 403，不区分原因。
+   * open-vetta 0.6.53 的插件网络栈会附带 `Sec-Fetch-Site: none` 及 Mode/Dest；
+   * 网页内发起的请求则是 same-origin / same-site / cross-site。桥接头与无 Origin
+   * 仍是硬性前提，因此允许 `none` 不会放开普通网页访问。
    */
   private bridgeAllowed(req: IncomingMessage): boolean {
     const header = req.headers[BRIDGE_HEADER];
     if (header !== "1") return false;
     if (req.headers.origin !== undefined) return false;
-    if (req.headers["sec-fetch-site"] !== undefined) return false;
+    const fetchSite = req.headers["sec-fetch-site"];
+    if (fetchSite !== undefined && fetchSite !== "none") return false;
     return true;
   }
 

@@ -84,3 +84,52 @@ test("缺少桥接头的请求被 403", async () => {
     await adapter.stop();
   }
 });
+
+test("open-vetta 0.6.53 附带 Fetch Metadata 请求头可完成握手并上报事件", async () => {
+  const { adapter, port, events } = await startAdapter();
+  const headers = {
+    "content-type": "application/json",
+    "x-lingwu-bridge": "1",
+    "sec-fetch-site": "none",
+    "sec-fetch-mode": "cors",
+    "sec-fetch-dest": "empty",
+  };
+  try {
+    const before = await fetch(`http://127.0.0.1:${port}/v1/selftest`, { headers });
+    assert.equal(before.status, 200);
+    assert.equal((await before.json()).lastEventAt, null);
+    assert.equal(adapter.isConnected(), false);
+
+    const hello = await fetch(`http://127.0.0.1:${port}/v1/hello`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ plugin: { id: "lingwu-plugin-vetta", version: "0.6.53" } }),
+    });
+    assert.equal(hello.status, 200);
+    assert.equal(adapter.isConnected(), true);
+    assert.equal(adapter.plugin().version, "0.6.53");
+
+    const reported = await fetch(`http://127.0.0.1:${port}/v1/events`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        schema: "lingwu-ingest/1",
+        plugin: { id: "lingwu-plugin-vetta", version: "0.6.53" },
+        events: [{ session: "s1", cwd: "/work/demo", state: "working", seq: 7 }],
+      }),
+    });
+    assert.equal(reported.status, 200);
+    assert.deepEqual(await reported.json(), { ok: true, dropped: 0 });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].schema, AGENT_SCHEMA);
+    assert.equal(events[0].adapterId, "open-vetta");
+    assert.equal(events[0].agent.key, "open-vetta:s1");
+    assert.equal(events[0].state, "working");
+
+    const after = await fetch(`http://127.0.0.1:${port}/v1/selftest`, { headers });
+    assert.equal(after.status, 200);
+    assert.equal(typeof (await after.json()).lastEventAt, "number");
+  } finally {
+    await adapter.stop();
+  }
+});

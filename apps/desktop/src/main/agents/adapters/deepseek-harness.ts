@@ -14,6 +14,7 @@ import path from "node:path";
 
 import { AGENT_SCHEMA, type UnifiedState } from "@desktop-pet/core";
 
+import { DEEPSEEK_HARNESS_ICON } from "../../../shared/agent-icons";
 import { deriveHarnessState, type HarnessRows } from "./deepseek-harness.derive";
 import type { DshBridgeClient } from "../dsh-bridge";
 import type { DshPluginService } from "../dsh-plugin";
@@ -66,6 +67,7 @@ export interface DeepSeekHarnessAdapterOptions {
 export class DeepSeekHarnessAdapter implements AgentAdapter {
   readonly id = "deepseek-harness";
   readonly displayName = "DeepSeek Harness";
+  readonly icon = DEEPSEEK_HARNESS_ICON;
   readonly pluginConnection: AgentConnectionPlugin;
 
   private watcher: JsonSnapshotWatcher<ProjCache> | undefined;

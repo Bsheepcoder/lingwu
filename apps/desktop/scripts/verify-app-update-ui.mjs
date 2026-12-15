@@ -7,8 +7,10 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,8 +19,6 @@ const electron = require("electron");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
-const work = path.join(root, ".verify-app-update-ui");
-const PORT = 9422;
 const RELEASE_NOTES = "## v0.3.6 更新内容\n\n### 软件更新\n\n- 点击更新先查看更新内容\n- 确认后才开始下载\n\n使用 `Lingwu` 完成安装。";
 
 const initialStatus = {
@@ -145,6 +145,7 @@ window.__uiTest = {
 const main = `
 const { app, BrowserWindow } = require("electron");
 const path = require("node:path");
+app.setPath("userData", path.join(__dirname, "userdata"));
 app.commandLine.appendSwitch("disable-gpu");
 app.whenReady().then(async () => {
   const win = new BrowserWindow({
@@ -156,6 +157,7 @@ app.whenReady().then(async () => {
       contextIsolation: false,
       nodeIntegration: false,
       sandbox: false,
+      backgroundThrottling: false,
     },
   });
   await win.loadFile(path.join(${JSON.stringify(root)}, "src", "renderer", "debug", "index.html"));
@@ -163,8 +165,21 @@ app.whenReady().then(async () => {
 app.on("window-all-closed", () => app.quit());
 `;
 
-await rm(work, { recursive: true, force: true });
-await mkdir(work, { recursive: true });
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+const work = await mkdtemp(path.join(os.tmpdir(), "lingwu-app-update-ui-"));
+const PORT = await freePort();
+await mkdir(path.join(work, "userdata"), { recursive: true });
 await writeFile(path.join(work, "package.json"), JSON.stringify({ name: "lingwu-update-ui-test", main: "main.cjs" }));
 await writeFile(path.join(work, "main.cjs"), main, "utf8");
 await writeFile(path.join(work, "preload.cjs"), preload, "utf8");
@@ -191,13 +206,30 @@ function connect(wsUrl) {
       if (msg.error) rej(new Error(JSON.stringify(msg.error)));
       else res(msg.result);
     };
+    ws.onclose = () => {
+      for (const { rej } of waiters.values()) rej(new Error("CDP 连接已关闭"));
+      waiters.clear();
+    };
     ws.onerror = reject;
     ws.onopen = () =>
       resolve({
         send(method, params = {}) {
           const mid = ++id;
           return new Promise((res, rej) => {
-            waiters.set(mid, { res, rej });
+            const timer = setTimeout(() => {
+              waiters.delete(mid);
+              rej(new Error(`CDP 超时：${method}`));
+            }, 15000);
+            waiters.set(mid, {
+              res: (value) => {
+                clearTimeout(timer);
+                res(value);
+              },
+              rej: (error) => {
+                clearTimeout(timer);
+                rej(error);
+              },
+            });
             ws.send(JSON.stringify({ id: mid, method, params }));
           });
         },

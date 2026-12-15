@@ -13,6 +13,7 @@ import type {
   AgentPluginActionId,
   AgentPluginKind,
 } from "../../shared/ipc";
+import type { AgentIconDataUrl } from "../../shared/agent-icons";
 
 /** 插件可向面板暴露的能力；具体内容由该插件自己的 inspect 填充。 */
 export type AgentPluginCapability = "approvals" | "cancel-session";
@@ -90,6 +91,7 @@ export interface AgentConnectionPlugin {
 export interface AgentPluginDefinition {
   id: string;
   name: string;
+  icon?: AgentIconDataUrl;
   plugin: AgentConnectionPlugin;
 }
 
@@ -137,6 +139,8 @@ export interface AgentAdapter {
   /** 稳定 id，如 `deepseek-harness`。 */
   readonly id: string;
   readonly displayName: string;
+  /** 该 Agent 自己的视觉标识，替换连接插件时保持不变。 */
+  readonly icon: AgentIconDataUrl;
   /** 这个 Agent 唯一的连接插件；由适配器持有，可在装配时替换实现。 */
   readonly pluginConnection: AgentConnectionPlugin;
   /** 探测该 Agent 是否可用（路径/进程等），不产生副作用。 */

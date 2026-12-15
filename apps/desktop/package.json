@@ -17,6 +17,8 @@
     "smoke:update": "npm run build && node scripts/smoke-update.mjs",
     "verify:update:ui": "npm run build && node scripts/verify-update-ui.mjs",
     "verify:app-update:ui": "npm run build && node scripts/verify-app-update-ui.mjs",
+    "verify:mock:ui": "npm run build && node scripts/verify-mock-ui.mjs && node scripts/verify-mock-pet.mjs",
+    "verify:mock": "npm run build && node scripts/verify-mock-ui.mjs && node scripts/verify-mock-pet.mjs && node scripts/verify-app-update-ui.mjs",
     "audit:ui": "npm run build && node scripts/audit-ui.mjs",
     "update:pack": "npm run build && node scripts/build-update.mjs",
     "dist:win": "npm run build && npm run icon && electron-builder --win --x64",

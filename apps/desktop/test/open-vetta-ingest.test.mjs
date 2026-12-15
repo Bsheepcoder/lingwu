@@ -32,17 +32,76 @@ const post = (port, pathname, body, extra = {}) =>
   fetch(`http://127.0.0.1:${port}${pathname}`, { method: "POST", headers: { ...H, ...extra }, body });
 const get = (port, pathname, headers = H) => fetch(`http://127.0.0.1:${port}${pathname}`, { headers });
 
-test("缺桥接头或带 Origin/Sec-Fetch → 403；正常头 selftest 200", async () => {
+test("缺桥接头、带 Origin 或网页 Sec-Fetch-Site → 403；正常头 selftest 200", async () => {
   await withServer({}, async ({ port }) => {
     assert.equal((await fetch(`http://127.0.0.1:${port}/v1/selftest`)).status, 403);
     assert.equal((await get(port, "/v1/selftest", { "x-lingwu-bridge": "0" })).status, 403);
     assert.equal((await get(port, "/v1/selftest", { ...H, origin: "http://evil.example" })).status, 403);
-    assert.equal((await get(port, "/v1/selftest", { ...H, "sec-fetch-site": "cross-site" })).status, 403);
+    for (const site of ["same-origin", "same-site", "cross-site"]) {
+      assert.equal(
+        (
+          await get(port, "/v1/selftest", {
+            ...H,
+            "sec-fetch-site": site,
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+          })
+        ).status,
+        403,
+      );
+    }
     const ok = await get(port, "/v1/selftest");
     assert.equal(ok.status, 200);
     const json = await ok.json();
     assert.equal(json.protocol, "lingwu-ingest/1");
     assert.equal(json.appVersion, "0.3.0");
+  });
+});
+
+test("open-vetta 0.6.53 附带 Sec-Fetch-Site: none 可完成握手和事件上报", async () => {
+  await withServer({}, async ({ port, accepted, server }) => {
+    const pluginHeaders = {
+      ...H,
+      "sec-fetch-site": "none",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+    };
+    assert.equal((await get(port, "/v1/selftest", { "sec-fetch-site": "none" })).status, 403);
+    assert.equal(
+      (await get(port, "/v1/selftest", { ...pluginHeaders, origin: "http://127.0.0.1:18731" })).status,
+      403,
+    );
+
+    const before = await get(port, "/v1/selftest", pluginHeaders);
+    assert.equal(before.status, 200);
+    assert.equal((await before.json()).lastEventAt, null);
+
+    const hello = await post(
+      port,
+      "/v1/hello",
+      JSON.stringify({ plugin: { id: "lingwu-plugin-vetta", version: "0.6.53" } }),
+      pluginHeaders,
+    );
+    assert.equal(hello.status, 200);
+
+    const events = await post(
+      port,
+      "/v1/events",
+      JSON.stringify({
+        schema: "lingwu-ingest/1",
+        plugin: { id: "lingwu-plugin-vetta", version: "0.6.53" },
+        events: [{ session: "s1", state: "working" }],
+      }),
+      { "sec-fetch-site": "none", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "empty" },
+    );
+    assert.equal(events.status, 200);
+    assert.equal(accepted.length, 1);
+    assert.equal(accepted[0].meta.plugin.version, "0.6.53");
+
+    const after = await get(port, "/v1/selftest", pluginHeaders);
+    assert.equal(after.status, 200);
+    assert.equal(typeof (await after.json()).lastEventAt, "number");
+    assert.equal(typeof server.lastEventTime(), "number");
   });
 });
 
