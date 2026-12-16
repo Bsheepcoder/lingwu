@@ -1,6 +1,6 @@
 {
   "name": "@desktop-pet/desktop",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "灵坞 Lumi · A little world of digital life.",
@@ -27,7 +27,8 @@
     "verify:installer:win": "node scripts/verify-installer-guard.mjs",
     "pack:validate": "npm run build && node scripts/pack-validate.mjs",
     "icon": "node scripts/build-icon.mjs",
-    "probe:model": "npm run build && electron scripts/probe-model.cjs"
+    "probe:model": "npm run build && electron scripts/probe-model.cjs",
+    "soak": "npm run build && node scripts/soak.mjs"
   },
   "dependencies": {
     "@desktop-pet/core": "0.1.0",

@@ -3,26 +3,31 @@
  *
  * 只做三件事：
  *  1. 收到"播这个组"就换源，用两个 <video> 交叉淡化（120ms）；
- *  2. 把画面实际尺寸 / 命中框报给主进程（决定窗口多大、哪里可点）；
- *  3. 处理拖动与右键。
+ *  2. 把画面实际尺寸、命中框与对话框展开后的内容尺寸报给主进程；
+ *  3. 处理拖动、右键与桌面对话框。
  *
  * 不持有状态、不做状态裁决——那是主进程的事。
  */
 
+import { applyAppearanceVariables, resolveAppearance } from "../../shared/appearance";
 import type {
   ActionView,
   CharacterView,
+  ChatMessageView,
   PetBubble,
+  PetChatView,
   PetCommand,
   PetBridge,
   PlacementCommand,
   Rect,
   ThemePref,
 } from "../../shared/ipc";
+import { DEFAULT_TYPING, typingSchedule } from "../../shared/typing";
 
 const bridge: PetBridge = window.pet;
 
 const stage = document.getElementById("stage") as HTMLDivElement;
+const petBody = document.getElementById("pet-body") as HTMLDivElement;
 const hint = document.getElementById("hint") as HTMLDivElement;
 const videos: [HTMLVideoElement, HTMLVideoElement] = [
   document.getElementById("a") as HTMLVideoElement,
@@ -34,6 +39,15 @@ const tip = document.getElementById("ring-tip") as HTMLDivElement;
 const bubbleEl = document.getElementById("pet-bubble") as HTMLDivElement;
 const bubbleTitle = document.getElementById("pet-bubble-title") as HTMLDivElement;
 const bubbleDetail = document.getElementById("pet-bubble-detail") as HTMLDivElement;
+const composerEl = document.getElementById("pet-composer") as HTMLElement;
+const composerName = document.getElementById("composer-name") as HTMLSpanElement;
+const composerNote = document.getElementById("composer-note") as HTMLSpanElement;
+const composerClose = document.getElementById("composer-close") as HTMLButtonElement;
+const composerLog = document.getElementById("composer-log") as HTMLDivElement;
+const composerStatus = document.getElementById("composer-status") as HTMLDivElement;
+const composerForm = document.getElementById("composer-form") as HTMLFormElement;
+const composerInput = document.getElementById("composer-input") as HTMLTextAreaElement;
+const composerSend = document.getElementById("composer-send") as HTMLButtonElement;
 let bubbleTimer: number | undefined;
 
 /** 明暗跟随面板设置；`auto` 时按系统偏好解析。 */
@@ -59,6 +73,9 @@ const RING_STEP_DEG = 22;
 const RING_START_FROM_TOP_DEG = 30;
 /** 向下最多排到水平线以下这么多度，避免绕到底部。 */
 const RING_MAX_DOWN_DEG = 90;
+/** 对话框的目标内容宽度（不含外侧留白），窄角色也会把窗口撑到可打字。 */
+const COMPOSER_WIDTH = 330;
+const COMPOSER_GUTTER = 8;
 
 let active = 0;
 let actions: ActionView[] = [];
@@ -77,6 +94,8 @@ let ringOpen = false;
 let ringOpenTimer: number | undefined;
 /** 按下/拖动期间不弹菜单，避免手势打架。 */
 let interacting = false;
+/** 角色本体（含悬停留白）的高度，主进程据此定位对话框。 */
+let bodyHeight = 0;
 /**
  * 主进程推来的位置信息。
  *
@@ -96,6 +115,7 @@ async function boot(): Promise<void> {
   bridge.onCommand((cmd) => handle(cmd));
   wireRing();
   wireInteractions();
+  wireComposer();
   applyTheme();
 
   const character = await bridge.getCharacter();
@@ -142,6 +162,12 @@ function handle(cmd: PetCommand): void {
     if (cmd.character) adoptCharacter(cmd.character);
     return;
   }
+  if (cmd.type === "set-appearance") {
+    const resolved = resolveAppearance(cmd.appearance, !lightQuery.matches);
+    applyAppearanceVariables(document.documentElement, resolved);
+    document.documentElement.classList.toggle("light", resolved.mode === "light");
+    return;
+  }
   if (cmd.type === "set-state") {
     const next = cmd.actionId
       ? actions.find((a) => a.id === cmd.actionId)
@@ -169,6 +195,11 @@ function handle(cmd: PetCommand): void {
   }
   if (cmd.type === "set-ring") {
     if (!cmd.open) closeRing();
+    return;
+  }
+  if (cmd.type === "set-composer") {
+    if (cmd.open) void openComposer();
+    else closeComposer();
     return;
   }
   if (cmd.type === "set-hover") {
@@ -251,10 +282,12 @@ function crossfadeTo(action: ActionView): void {
     switchHoldUntil = Date.now() + SWITCH_HOLD_MS;
     reportGeometry(to);
 
-    // 淡出结束后暂停旧视频，省一次解码
+    // 淡出结束后彻底释放旧源：只 pause 会保留解码器与缓冲，长跑反复切场景会越积越多。
     window.setTimeout(() => {
       if (from === current()) return;
       from.pause();
+      from.removeAttribute("src");
+      from.load();
     }, 200);
   };
 
@@ -283,13 +316,39 @@ function schedulePending(): void {
   }, wait);
 }
 
+/** 把角色本体与命中框报给主进程。 */
 function reportGeometry(v: HTMLVideoElement): void {
   const size = computeDisplaySize(v);
-  bridge.reportContentSize({
-    width: size.width + RING_PAD * 2,
-    height: size.height + RING_PAD * 2,
-  });
+  bodyHeight = size.height + RING_PAD * 2;
+  petBody.style.height = `${bodyHeight}px`;
+  // 视频元素严格等于内容尺寸：窗口为对话框加宽时角色不会被放大。
+  petBody.style.setProperty("--body-w", `${size.width}px`);
+  petBody.style.setProperty("--body-h", `${size.height}px`);
   bridge.reportVideoHitbox(hitboxWithRing(v, size));
+  applyWindowSize(size);
+}
+
+/**
+ * 计算并上报窗口内容尺寸。
+ *
+ * 没有对话框时就是角色本体；对话框展开时把窗口撑到可打字的宽度、并在
+ * 高度上加上对话框，仍用 `bottom` 锚点让角色在屏幕上原地不动。
+ *
+ * `anchorOverride` 只给"收起对话框的那一帧"用：窗口从对话框高度缩回角色
+ * 高度时也必须锚底，否则角色会整体往下跳一截。之后仍回到居中锚定。
+ */
+function applyWindowSize(
+  size: { width: number; height: number },
+  anchorOverride?: "center" | "bottom",
+): void {
+  const composerHeight = composerOpen ? composerEl.offsetHeight : 0;
+  const bodyWidth = size.width + RING_PAD * 2;
+  // 只补到能放下对话框的宽度：多出来的透明区会挡住桌面上其它窗口的点击。
+  const width = composerOpen ? Math.max(bodyWidth, COMPOSER_WIDTH + COMPOSER_GUTTER * 2) : bodyWidth;
+  const height = bodyHeight + composerHeight;
+  const anchor = anchorOverride ?? (composerOpen ? "bottom" : "center");
+  composerEl.style.bottom = `${bodyHeight}px`;
+  bridge.reportContentSize({ width, height }, anchor);
 }
 
 /** 菜单展开时把按钮也算进命中框，否则鼠标移出角色就点不到按钮。 */
@@ -387,11 +446,11 @@ function ringSide(): 1 | -1 {
  */
 function applyPlacement(): void {
   if (!placement) return;
-  const body = document.body;
-  body.dataset.edgeHorizontal = placement.edges.horizontal ?? "";
-  body.dataset.edgeVertical = placement.edges.vertical ?? "";
-  body.dataset.corner = placement.corner ?? "";
-  body.dataset.clipped = placement.visibleRatio < 0.6 ? "1" : "0";
+  const root = document.body;
+  root.dataset.edgeHorizontal = placement.edges.horizontal ?? "";
+  root.dataset.edgeVertical = placement.edges.vertical ?? "";
+  root.dataset.corner = placement.corner ?? "";
+  root.dataset.clipped = placement.visibleRatio < 0.6 ? "1" : "0";
   if (ringOpen) {
     const v = current();
     if (v.src) layoutRing(v);
@@ -416,6 +475,7 @@ function layoutRing(v: HTMLVideoElement): void {
   // 用角色实际内容矩形（而非元素框）做圆心，object-fit: contain 留黑边时不跑偏。
   const base = computeHitbox(v, computeDisplaySize(v));
   const cx = base.x + base.width / 2;
+  // pet-body 贴在窗口底部，按钮坐标相对窗口；用 pet-body 的顶边换算。
   const cy = base.y + base.height / 2;
   const radius = Math.min(base.width, base.height) / 2 + RING_RADIUS_GAP;
   const side = ringSide();
@@ -458,7 +518,7 @@ function hideTip(): void {
 }
 
 function openRing(): void {
-  if (ringOpen || interacting || Date.now() < userHoldUntil) return;
+  if (ringOpen || interacting || composerOpen || Date.now() < userHoldUntil) return;
   const v = current();
   if (!v.src || !v.classList.contains("visible")) return;
 
@@ -489,11 +549,11 @@ function closeRing(): void {
 
 function scheduleRingOpen(): void {
   if (ringOpen || ringOpenTimer !== undefined || interacting) return;
-  // 180ms 的悬停意图：鼠标只是路过角色时不会闪出一圈按钮。
+  // 120ms 的悬停意图：比原来更快出菜单，又不至于鼠标路过就闪一圈按钮。
   ringOpenTimer = window.setTimeout(() => {
     ringOpenTimer = undefined;
     openRing();
-  }, 180);
+  }, 120);
 }
 
 function wireRing(): void {
@@ -513,7 +573,8 @@ function wireRing(): void {
       event.stopPropagation();
       const action = button.dataset.action;
       closeRing();
-      if (action === "panel") bridge.openPanel("panel");
+      if (action === "chat") void openComposer();
+      else if (action === "panel") bridge.openPanel("panel");
       else if (action === "library") bridge.openPanel("library");
       else if (action === "scenes") bridge.openPanel("scenes");
       else if (action === "hide") bridge.hidePet();
@@ -521,23 +582,292 @@ function wireRing(): void {
   });
 }
 
+// ── 桌面对话框 ────────────────────────────────────────────
+
+/** 渲染层是"确已展开"的真相；主进程据回执切焦点与穿透。 */
+let composerOpen = false;
+let composerBusy = false;
+/** 对话框展开后的延迟聚焦定时器；收起时要取消，否则会把焦点拉回隐藏输入框。 */
+let composerFocusTimer: number | undefined;
+/** 逐字输出的取消句柄：收起或新消息要立刻停掉上一条。 */
+let typingCancel: (() => void) | undefined;
+/** 已落定的会话消息；逐字更新只改最后一条的文本。 */
+let chatMessages: ChatMessageView[] = [];
+let chatContextKey = "";
+
+async function openComposer(): Promise<void> {
+  if (composerOpen) return;
+  composerOpen = true;
+  closeRing();
+  showBubble(undefined);
+  composerEl.dataset.open = "1";
+  composerEl.setAttribute("aria-hidden", "false");
+  document.body.classList.add("composer-open");
+  applyWindowSize(computeDisplaySize(current()));
+  bridge.setComposerOpen(true);
+  try {
+    applyChat(await bridge.getChat());
+  } catch {
+    composerNote.textContent = "没能读到会话，稍后再试";
+  }
+  // 等展开动画起头再聚焦，避免焦点环闪在未定位的输入框上。
+  if (composerFocusTimer !== undefined) window.clearTimeout(composerFocusTimer);
+  composerFocusTimer = window.setTimeout(() => {
+    composerFocusTimer = undefined;
+    if (composerOpen) composerInput.focus();
+  }, 120);
+}
+
+function closeComposer(): void {
+  if (!composerOpen) return;
+  composerOpen = false;
+  if (composerFocusTimer !== undefined) {
+    window.clearTimeout(composerFocusTimer);
+    composerFocusTimer = undefined;
+  }
+  cancelTyping();
+  setComposerBusy(false);
+  composerEl.dataset.open = "0";
+  composerEl.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("composer-open");
+  bridge.setComposerOpen(false);
+  // 收起这一帧也锚底：窗口从对话框高度缩回角色高度时角色不该往下跳。
+  applyWindowSize(computeDisplaySize(current()), "bottom");
+}
+
+function wireComposer(): void {
+  composerClose.addEventListener("click", () => closeComposer());
+
+  composerForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void sendComposerMessage();
+  });
+
+  composerInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeComposer();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void sendComposerMessage();
+    }
+  });
+
+  // 输入框随内容长高：最多到 CSS 的 max-height，之后内滚。
+  composerInput.addEventListener("input", () => {
+    composerInput.style.height = "auto";
+    composerInput.style.height = `${Math.min(composerInput.scrollHeight, 96)}px`;
+  });
+
+  // 点到对话框以外的空白（透明留白）就收起，符合"随手关掉"的直觉。
+  stage.addEventListener("pointerdown", (event) => {
+    if (!composerOpen) return;
+    if (composerEl.contains(event.target as Node)) return;
+    const v = current();
+    if (v.src && pointIn(event.clientX, event.clientY, v.getBoundingClientRect())) return;
+    closeComposer();
+  });
+
+  // 消息变多/输入框长高都会改变对话框高度，窗口要跟着长，否则内容被裁。
+  const observer = new ResizeObserver(() => {
+    if (composerOpen) applyWindowSize(computeDisplaySize(current()));
+  });
+  observer.observe(composerEl);
+}
+
+function setComposerBusy(next: boolean): void {
+  composerBusy = next;
+  composerSend.disabled = next || composerInput.disabled;
+  composerStatus.dataset.state = next ? "typing" : "idle";
+  composerStatus.setAttribute("aria-hidden", next ? "false" : "true");
+}
+
+/** 用已落定的消息整体重画。 */
+function renderComposerMessages(): void {
+  composerLog.replaceChildren();
+  if (chatMessages.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "composer-empty";
+    const title = document.createElement("p");
+    title.className = "composer-empty-title";
+    title.textContent = "它醒着呢";
+    const note = document.createElement("p");
+    note.className = "composer-empty-note";
+    note.textContent = "说一句「在吗」，看看它怎么回你。";
+    empty.append(title, note);
+    composerLog.append(empty);
+    return;
+  }
+  for (const message of chatMessages) {
+    const row = document.createElement("div");
+    row.className = "composer-msg";
+    row.dataset.role = message.role;
+    const text = document.createElement("p");
+    text.className = "composer-msg-bubble";
+    text.textContent = message.text;
+    row.append(text);
+    composerLog.append(row);
+  }
+  scrollComposerToEnd();
+}
+
+function scrollComposerToEnd(): void {
+  composerLog.scrollTop = composerLog.scrollHeight;
+}
+
+/**
+ * 刷新对话框会话。
+ *
+ * 条数一致时只同步文本，避免逐字阶段把整屏 DOM 换掉导致闪烁；条数变化
+ * 才整体重画。
+ */
+function applyChat(view: PetChatView): void {
+  const key = `${view.context?.characterName ?? ""}|${view.personaName ?? ""}`;
+  if (key !== chatContextKey) {
+    chatContextKey = key;
+    chatMessages = [];
+  }
+  composerName.textContent = view.personaName || view.context?.characterName || "对话";
+  composerNote.textContent = view.modelReady
+    ? "在线 · 逐字回复"
+    : "先在面板「设置 → 模型」通过文本检查";
+  composerInput.disabled = !view.modelReady;
+  composerSend.disabled = !view.modelReady || composerBusy;
+
+  chatMessages = view.messages;
+  if (view.messages.length === 0) {
+    renderComposerMessages();
+    return;
+  }
+  // 条数一致时只同步文本，逐字阶段不会被整屏重建打断。
+  const rows = composerLog.querySelectorAll<HTMLDivElement>(".composer-msg");
+  if (rows.length === chatMessages.length) {
+    chatMessages.forEach((message, index) => {
+      const text = rows[index]?.querySelector<HTMLParagraphElement>(".composer-msg-bubble");
+      if (text && text.textContent !== message.text) text.textContent = message.text;
+    });
+    scrollComposerToEnd();
+    return;
+  }
+  renderComposerMessages();
+}
+
+function cancelTyping(): void {
+  typingCancel?.();
+  typingCancel = undefined;
+}
+
+/** 节奏表缓存：同一条回复只算一次，逐字每帧只做计数比较。 */
+const scheduleCache = new Map<string, number[]>();
+
+function scheduleOf(text: string): number[] {
+  const cached = scheduleCache.get(text);
+  if (cached) return cached;
+  const schedule = typingSchedule(text, DEFAULT_TYPING);
+  if (scheduleCache.size > 32) scheduleCache.clear();
+  scheduleCache.set(text, schedule);
+  return schedule;
+}
+
+/**
+ * 逐字输出最后一条回复。
+ *
+ * 用 `requestAnimationFrame` 按真实时间推进：窗口失焦降频时也不会卡在半句。
+ * 输出期间显示"打字中"，结束或被打断都会立刻落定全文。
+ */
+function typeOutLastMessage(): void {
+  const last = chatMessages[chatMessages.length - 1];
+  if (!last || last.role !== "assistant" || !last.text) return;
+  const full = last.text;
+  const schedule = scheduleOf(full);
+  const chars = Array.from(full);
+
+  renderComposerMessages();
+  const row = composerLog.querySelector<HTMLDivElement>(".composer-msg:last-child");
+  const text = row?.querySelector<HTMLParagraphElement>(".composer-msg-bubble");
+  if (!text) return;
+
+  cancelTyping();
+  text.textContent = "";
+  const started = performance.now();
+  setComposerBusy(true);
+  let raf = 0;
+  let cursor = 0;
+
+  const finish = (): void => {
+    text.textContent = full;
+    typingCancel = undefined;
+    setComposerBusy(false);
+    scrollComposerToEnd();
+  };
+
+  const step = (): void => {
+    const elapsed = performance.now() - started;
+    // 时间单调递增，游标单向前进；长回复也不会每帧从头扫一遍。
+    while (cursor < schedule.length && (schedule[cursor] ?? Infinity) <= elapsed) cursor += 1;
+    text.textContent = chars.slice(0, cursor).join("");
+    scrollComposerToEnd();
+    if (cursor >= chars.length) {
+      finish();
+      return;
+    }
+    raf = requestAnimationFrame(step);
+  };
+
+  typingCancel = () => {
+    cancelAnimationFrame(raf);
+    finish();
+  };
+  raf = requestAnimationFrame(step);
+}
+
+async function sendComposerMessage(): Promise<void> {
+  const value = composerInput.value.trim();
+  if (!value) return;
+  composerInput.value = "";
+  composerInput.style.height = "auto";
+  cancelTyping();
+
+  // 乐观上屏：用户那句立刻出现，输入框即时清空，符合聊天软件手感。
+  chatMessages = [...chatMessages, { id: `local-${Date.now()}`, role: "user", text: value, at: Date.now() }];
+  renderComposerMessages();
+  setComposerBusy(true);
+
+  try {
+    const result = await bridge.sendChat(value);
+    if (result.chat) applyChat(result.chat);
+    if (result.ok) {
+      typeOutLastMessage();
+    } else {
+      composerNote.textContent = result.message ?? "这次没有回复";
+    }
+  } catch (error) {
+    composerNote.textContent = `发送失败：${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    if (!typingCancel) setComposerBusy(false);
+  }
+}
+
 function wireInteractions(): void {
   /** 按下但还没确定是“点”还是“拖”：先记起点，移动超过 4px 才算拖。 */
   let pending: { x: number; y: number } | undefined;
   let dragging = false;
 
-  stage.addEventListener("pointerdown", (e) => {
+  petBody.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
+    if (composerOpen) return;
     const v = current();
     if (!v.src || !pointIn(e.clientX, e.clientY, v.getBoundingClientRect())) return;
     interacting = true;
     closeRing();
     pending = { x: e.clientX, y: e.clientY };
     dragging = false;
-    stage.setPointerCapture(e.pointerId);
+    petBody.setPointerCapture(e.pointerId);
   });
 
-  stage.addEventListener("pointermove", (e) => {
+  petBody.addEventListener("pointermove", (e) => {
     if (!pending) return;
 
     if (!dragging) {
@@ -554,6 +884,7 @@ function wireInteractions(): void {
 
   const end = (e: PointerEvent): void => {
     if (!pending) return;
+    const wasDragging = dragging;
     if (dragging) {
       userHoldUntil = Date.now() + USER_HOLD_MS;
       bridge.endWindowMove();
@@ -562,11 +893,13 @@ function wireInteractions(): void {
     dragging = false;
     pending = undefined;
     interacting = false;
-    if (stage.hasPointerCapture(e.pointerId)) stage.releasePointerCapture(e.pointerId);
+    if (petBody.hasPointerCapture(e.pointerId)) petBody.releasePointerCapture(e.pointerId);
+    // 单击角色＝打开对话框；拖动不算点击。
+    if (!wasDragging && !composerOpen) void openComposer();
   };
 
-  stage.addEventListener("pointerup", end);
-  stage.addEventListener("pointercancel", end);
+  petBody.addEventListener("pointerup", end);
+  petBody.addEventListener("pointercancel", end);
 
   stage.addEventListener("contextmenu", (e) => {
     e.preventDefault();

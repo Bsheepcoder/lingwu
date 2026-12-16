@@ -84,8 +84,10 @@ export interface InitiativeServiceDeps {
   now?: () => number;
   /** 非气泡动作在接入能力层之前只记一笔，不产生外部副作用。 */
   onFakeAction?: (actionId: string, params: Readonly<Record<string, string>>, decision: Decision) => void;
-  /** 当前角色可用的一次性观察授权；没有时模型仍会拿到 no_action 的硬条件拦截。 */
+  /** 当前角色可用的观察授权。持续授权会在每次使用后保持可用；一次性授权用掉即失效。 */
   getAvailableAuthorization?: () => OneTimeAuthorization | undefined;
+  /** 是否有持续授权：有它时窗口观察不需要一次性授权也能反复执行。 */
+  hasStandingAuthorization?: () => boolean;
   observer?: Pick<AuthorizedWindowObserver, "observe">;
   summarizer?: ObservationSummarizer;
   /** 视觉能力门控：未通过时不消耗授权、不自动观察。 */
@@ -99,6 +101,8 @@ const DEFAULT_TEXT = "回来啦，先歇一会儿";
 const MAX_TEXT_CHARS = 60; // 与 BUILTIN_ACTIONS 的 bubble.say maxLength 一致
 const FAKE_KEY = "fake:return";
 const RETURN_KEY = "return:desk";
+/** 定时观察的机会 key：与“刚回来”分开，冷却/忽略互不影响。 */
+const TIMED_KEY = "timer:observe";
 const RETURN_ACTIONS: readonly RegisteredAction[] = BUILTIN_ACTIONS.filter(
   (action) => action.id === "window.observe" || action.id === "bubble.say",
 );
@@ -402,6 +406,167 @@ export class InitiativeService {
     });
     if (second.decision.decision !== "act" || !second.decision.actionId) {
       this.runtime.noteNoAction(RETURN_KEY);
+      return { ok: false, reason: second.decision.reason, summary: described.text };
+    }
+    const applied = this.runtime.apply(second.decision);
+    this.emitLifecycle({
+      kind: "action",
+      ok: applied.ok,
+      ...(second.decision.actionId ? { actionId: second.decision.actionId } : {}),
+      ...(applied.reason ? { reason: applied.reason } : {}),
+    });
+    return {
+      ok: applied.ok,
+      ...(applied.reason ? { reason: applied.reason } : {}),
+      actionId: second.decision.actionId,
+      summary: described.text,
+    };
+  }
+
+  /**
+   * 定时主动观察入口：角色按设定间隔自己获取信息并用气泡说话。
+   *
+   * 与 `runReturn` 共用同一条链路（机会 → 裁决 → 持续授权 → 观察 → 视觉摘要
+   * → 第二轮只允许 bubble.say），区别只在机会 key 与情境文案。
+   */
+  async runTimed(): Promise<{
+    ok: boolean;
+    reason?: string;
+    actionId?: string;
+    summary?: string;
+  }> {
+    const now = this.now();
+    const actor = this.bindActor(now);
+    if (!actor) return { ok: false, reason: "stale" };
+    const blocked = this.session.blockersFor(TIMED_KEY, now);
+    if (blocked.length > 0) return { ok: false, reason: blocked[0] };
+
+    const authorization = this.deps.getAvailableAuthorization?.();
+    const opportunity = this.fixedOpportunity(actor, TIMED_KEY, now, authorization?.id);
+    this.emitLifecycle({
+      kind: "opportunity",
+      key: TIMED_KEY,
+      factCount: this.deps.getFacts?.().length ?? 0,
+      ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+    });
+    const outcome = await this.propose(opportunity, undefined, undefined, {
+      actions: RETURN_ACTIONS,
+      situation: "到了定时观察的时间，可以看看眼前在忙什么",
+    });
+    if (!outcome.ok) return { ok: false, reason: outcome.code };
+    this.emitLifecycle({
+      kind: "decision",
+      round: 1,
+      decision: outcome.decision.decision,
+      reason: outcome.decision.reason,
+      ...(outcome.decision.actionId ? { actionId: outcome.decision.actionId } : {}),
+      score: outcome.decision.score,
+      threshold: outcome.decision.threshold,
+    });
+    if (outcome.decision.decision !== "act" || !outcome.decision.actionId) {
+      this.runtime.noteNoAction(TIMED_KEY);
+      return { ok: false, reason: outcome.decision.reason };
+    }
+
+    if (outcome.decision.actionId !== "window.observe") {
+      const applied = this.runtime.apply(outcome.decision);
+      this.emitLifecycle({
+        kind: "action",
+        ok: applied.ok,
+        ...(outcome.decision.actionId ? { actionId: outcome.decision.actionId } : {}),
+        ...(applied.reason ? { reason: applied.reason } : {}),
+      });
+      return {
+        ok: applied.ok,
+        ...(applied.reason ? { reason: applied.reason } : {}),
+        actionId: outcome.decision.actionId,
+      };
+    }
+
+    if (!this.deps.observer || !this.deps.summarizer) {
+      this.runtime.noteNoAction(TIMED_KEY);
+      return { ok: false, reason: "observe_not_connected" };
+    }
+    if (this.deps.canObserve && !this.deps.canObserve()) {
+      this.emitLifecycle({
+        kind: "observe",
+        status: "failed",
+        reason: "vision_unavailable",
+        ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+      });
+      this.runtime.noteNoAction(TIMED_KEY);
+      return { ok: false, reason: "vision_unavailable" };
+    }
+
+    this.emitLifecycle({
+      kind: "observe",
+      status: "running",
+      ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+    });
+    const observed = await this.deps.observer.observe(outcome.decision);
+    if (!observed.ok) {
+      this.emitLifecycle({
+        kind: "observe",
+        status: "failed",
+        reason: observed.reason,
+        ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+      });
+      this.runtime.noteNoAction(TIMED_KEY);
+      return { ok: false, reason: observed.reason };
+    }
+    this.emitLifecycle({
+      kind: "observe",
+      status: "success",
+      target: observed.observation.target,
+      summary: observed.observation.summary,
+      observedAt: observed.observation.observedAt,
+      expiresAt: observed.observation.expiresAt,
+      bytes: observed.observation.image?.byteLength ?? 0,
+      ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+    });
+    this.deps.onObservation?.(observed.observation);
+    const image = observed.observation.image;
+    if (!image || image.byteLength === 0) {
+      this.emitLifecycle({
+        kind: "observe",
+        status: "failed",
+        reason: "observe_empty",
+        target: observed.observation.target,
+        ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+      });
+      this.runtime.noteNoAction(TIMED_KEY);
+      return { ok: false, reason: "observe_empty" };
+    }
+
+    const described = await this.deps.summarizer.summarizeImage({
+      mimeType: "image/png",
+      dataBase64: Buffer.from(image).toString("base64"),
+    });
+    if (!described.ok) {
+      this.runtime.noteNoAction(TIMED_KEY);
+      return { ok: false, reason: described.code };
+    }
+
+    const secondOpportunity = this.fixedOpportunity(actor, TIMED_KEY, now);
+    const second = await this.propose(secondOpportunity, undefined, undefined, {
+      actions: SECOND_ROUND_ACTIONS,
+      situation: `定时观察了一下当前画面。画面摘要：${described.text}`,
+    });
+    if (!second.ok) {
+      this.runtime.noteNoAction(TIMED_KEY);
+      return { ok: false, reason: second.code, summary: described.text };
+    }
+    this.emitLifecycle({
+      kind: "decision",
+      round: 2,
+      decision: second.decision.decision,
+      reason: second.decision.reason,
+      ...(second.decision.actionId ? { actionId: second.decision.actionId } : {}),
+      score: second.decision.score,
+      threshold: second.decision.threshold,
+    });
+    if (second.decision.decision !== "act" || !second.decision.actionId) {
+      this.runtime.noteNoAction(TIMED_KEY);
       return { ok: false, reason: second.decision.reason, summary: described.text };
     }
     const applied = this.runtime.apply(second.decision);

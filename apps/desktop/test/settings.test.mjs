@@ -34,6 +34,7 @@ test("没有文件时用默认值：跟随系统、中点、不自启", async ()
     assert.equal(all.autostart, false);
     assert.equal(all.showPet, true);
     assert.equal(all.previewCollapsed, false);
+    assert.equal(all.followRoleAppearance, false);
     assert.equal(all.updateCheck, true);
     assert.equal(all.updateBehavior, "download");
     assert.ok(all.deviceId, "首次加载应生成本机设备 id");
@@ -302,6 +303,20 @@ test("主题只收三个词", () => {
   assert.equal(isThemePref(undefined), false);
 });
 
+test("跟随角色定调是本机开关，落盘后能读回", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    const store = new SettingsStore(file);
+    await store.load();
+    assert.equal(store.all().followRoleAppearance, false);
+    store.setFollowRoleAppearance(true);
+    assert.equal(await store.flush(), true);
+    assert.equal(JSON.parse(await readFile(file, "utf8")).followRoleAppearance, true);
+    const reopened = new SettingsStore(file);
+    assert.equal((await reopened.load()).followRoleAppearance, true);
+  });
+});
+
 test("皮肤与纹理只收白名单值", () => {
   assert.equal(isSkinPref("jade"), true);
   assert.equal(isSkinPref("dusk"), true);
@@ -339,5 +354,27 @@ test("生命周期观察器偏好按节点落盘并读回", async () => {
     assert.equal(all.lifecycleObservers?.model?.detail, "summary");
     assert.equal(all.lifecycleObservers?.act?.enabled, true);
     assert.equal(all.lifecycleObservers?.act?.detail, "full");
+  });
+});
+
+test("定时主动观察间隔：落盘、夹紧到 0–60 分钟，重启后保留", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    const s = new SettingsStore(file);
+    await s.load();
+    assert.equal(s.all().proactiveIntervalMin, 0, "默认不定时");
+
+    s.setProactiveIntervalMin(15);
+    assert.equal(s.all().proactiveIntervalMin, 15);
+    s.setProactiveIntervalMin(999);
+    assert.equal(s.all().proactiveIntervalMin, 60);
+    s.setProactiveIntervalMin(-5);
+    assert.equal(s.all().proactiveIntervalMin, 0);
+    s.setProactiveIntervalMin(15);
+    assert.equal(await s.flush(), true);
+
+    const reopened = new SettingsStore(file);
+    const loaded = await reopened.load();
+    assert.equal(loaded.proactiveIntervalMin, 15);
   });
 });

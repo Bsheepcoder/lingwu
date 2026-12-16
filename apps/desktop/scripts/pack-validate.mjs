@@ -28,7 +28,7 @@ if (!file) {
 
 try {
   const bytes = new Uint8Array(await readFile(file));
-  const info = inspectEntries(readZipSafely(bytes));
+  const info = inspectEntries(await readZipSafely(bytes));
   const ok =
     Boolean(info.meta.packId) &&
     Boolean(info.meta.version) &&
@@ -45,6 +45,7 @@ try {
           version: info.meta.version ?? null,
           name: info.name,
           description: info.description,
+          appearance: info.appearance ?? null,
           actions: info.actions,
           scenes: info.scenes,
           warnings: info.warnings,
@@ -58,6 +59,13 @@ try {
     console.log(`id：${info.meta.packId ?? "（缺失，无法原地更新）"}`);
     console.log(`版本：${info.meta.version ?? "（缺失，无法参与自动更新）"}`);
     console.log(`动作：${info.actions} 段；场景：${info.scenes.length} 个`);
+    console.log(
+      `定调：${
+        info.appearance
+          ? `${info.appearance.themeId}${info.appearance.accentId ? ` · ${info.appearance.accentId}` : ""}`
+          : "（未声明）"
+      }`,
+    );
     for (const s of info.scenes) {
       console.log(`  - ${s.key}（${s.label}）${s.required ? " · 必备" : ""}：${s.actions} 段`);
     }

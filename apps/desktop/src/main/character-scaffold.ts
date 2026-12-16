@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { zipSync } from "fflate";
+import { zip } from "fflate";
 
 import type {
   CharacterScaffoldInput,
@@ -285,6 +285,8 @@ function buildTemplateFiles(
     ...(author ? { author } : {}),
     ...(license ? { license } : {}),
     ...(url ? { update: { url } } : {}),
+    // 新包默认给一个中性世界气质；作者可在 states.json 里改成更贴合角色的主题。
+    appearance: { themeId: "native", accentId: "cobalt" },
     states,
   };
   files["states.json"] = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -317,16 +319,21 @@ async function writeFilesToDir(dir: string, files: FileMap): Promise<void> {
   }
 }
 
-function zipFiles(files: FileMap): Uint8Array {
+function zipFiles(files: FileMap): Promise<Uint8Array> {
   const entries: Record<string, Uint8Array> = {};
   for (const [key, value] of Object.entries(files).sort(([a], [b]) => a.localeCompare(b))) {
     entries[key] = toBytes(value);
   }
-  return zipSync(entries, { level: 6 });
+  return new Promise((resolve, reject) => {
+    zip(entries, { level: 6 }, (error, data) => {
+      if (error) reject(error);
+      else resolve(data);
+    });
+  });
 }
 
-function validateGeneratedPack(bytes: Uint8Array): string[] {
-  const info = inspectEntries(readZipSafely(bytes));
+async function validateGeneratedPack(bytes: Uint8Array): Promise<string[]> {
+  const info = inspectEntries(await readZipSafely(bytes));
   const problems: string[] = [];
   if (info.actions === 0) problems.push("生成包没有任何动作");
   if (!info.meta.packId) problems.push("生成包缺少合法 id");
@@ -372,8 +379,8 @@ async function writeScaffold(opts: {
     throw error;
   }
 
-  const zip = zipFiles(opts.packFiles);
-  const problems = validateGeneratedPack(zip);
+  const zip = await zipFiles(opts.packFiles);
+  const problems = await validateGeneratedPack(zip);
   if (problems.length > 0) {
     await rm(target, { recursive: true, force: true }).catch(() => {});
     throw new Error(`生成包校验失败：${problems.join("；")}`);

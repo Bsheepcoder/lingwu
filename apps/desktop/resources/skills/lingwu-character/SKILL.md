@@ -27,6 +27,7 @@ packFormat: homeport-pack/2
   "minApp": "0.2.0",
   "update": { "url": "https://cdn.jsdelivr.net/gh/owner/repo@latest/my-character.update.latest.json" },
   "portrait": "portrait.png",
+  "appearance": { "themeId": "organic", "accentId": "leaf" },
   "states": {
     "idle": { "label_zh": "待机", "actions": [] },
     "working": { "label_zh": "工作", "actions": [] },
@@ -42,6 +43,7 @@ packFormat: homeport-pack/2
 - `id`: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`；安装目录名就是它，**保持不变**才能原地更新。
 - `version`: semver（如 `1.2.0` / `1.2.0-beta.1`）；不升版本，灵坞不会认为有更新。
 - `name` / `description` / `author` / `license` / `homepage` / `minApp` / `channel`: 可选但不建议省；`license` 缺失时应补。
+- `appearance`（可选）：角色建议的主题定调，只引用六套官方主题之一（`native` / `glass` / `studio` / `organic` / `atelier` / `lab`）；`accentId` 必须是该主题自带的强调色，`mode` 只能写主题支持的 `light` / `dark`。不要写任意颜色、密度或动效——那是用户偏好，且会绕过主题的对比度与材质规则。不写就保持用户当前主题。
 - 必填 `states`；每个状态目录是一个场景容器。
 
 ## 2. 四个基础场景与 8 态

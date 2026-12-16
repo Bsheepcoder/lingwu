@@ -62,6 +62,7 @@ test("并发消耗只成功一次，成功返回前已经落盘", async () => {
       characterId: "role-1",
       actionId: "window.observe",
       target: "win-42",
+      usage: "once",
     });
 
     const input = { id: auth.id, characterId: "role-1", actionId: "window.observe", revision: auth.revision };
@@ -211,5 +212,62 @@ test("损坏的授权文件先备份再清空，不拖垮启动", async () => {
     assert.deepEqual(env.store.list(), []);
     assert.ok(env.issues.some((issue) => issue.event === "authorization-corrupt"));
     assert.ok(env.issues.some((issue) => issue.backupPath));
+  });
+});
+
+test("持续授权：issue 默认持久可用，consume 只记录最近使用、不消耗", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const env = setup(file);
+    const auth = await env.store.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "screen:primary",
+      scope: "screen",
+    });
+    assert.equal(auth.usage, "standing");
+    assert.equal(auth.scope, "screen");
+    assert.equal(env.store.standing("role-1")?.id, auth.id);
+
+    const input = { id: auth.id, characterId: "role-1", actionId: "window.observe", revision: auth.revision };
+    const first = await env.store.consume(input);
+    assert.equal(first.ok, true);
+    assert.equal(first.authorization.status, "available");
+    assert.equal(first.authorization.lastUsedAt, 1_000);
+
+    const second = await env.store.consume({
+      ...input,
+      revision: first.authorization.revision,
+    });
+    assert.equal(second.ok, true, "持续授权可反复使用");
+    assert.equal(env.store.get(auth.id).status, "available");
+
+    // 重启后仍可解析出 usage/scope。
+    const reopened = setup(file);
+    await reopened.store.load();
+    const loaded = reopened.store.get(auth.id);
+    assert.equal(loaded.usage, "standing");
+    assert.equal(loaded.scope, "screen");
+  });
+});
+
+test("持续授权可续期，撤销后立即失效且不能再使用", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const env = setup(file);
+    const auth = await env.store.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "win-42",
+      ttlMs: 60_000,
+    });
+    env.advance(30_000);
+    const extended = await env.store.extend(auth.id, 120_000);
+    assert.equal(extended.expiresAt, 31_000 + 120_000);
+    assert.equal(extended.revision, auth.revision + 1);
+
+    await env.store.revoke(auth.id);
+    assert.equal(env.store.get(auth.id).status, "revoked");
+    assert.equal(env.store.standing("role-1"), undefined);
   });
 });

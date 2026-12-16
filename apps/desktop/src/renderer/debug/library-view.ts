@@ -33,6 +33,7 @@ import {
   toggle,
   type IconName,
 } from "./components";
+import { OFFICIAL_THEMES } from "../../shared/appearance";
 import type { ViewContext, ViewInstance } from "./views";
 
 type RoleTab = "packs" | "personas" | "identity" | "digital-humans";
@@ -1593,6 +1594,17 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
         ),
         chip("身份", item.identityName || "未定义"),
       );
+      const appearanceHint = summary?.meta.appearance;
+      if (appearanceHint) {
+        const themeName =
+          OFFICIAL_THEMES.find((theme) => theme.id === appearanceHint.themeId)?.name ??
+          appearanceHint.themeId;
+        const accentLabel =
+          OFFICIAL_THEMES.find((theme) => theme.id === appearanceHint.themeId)?.accents.find(
+            (accent) => accent.id === appearanceHint.accentId,
+          )?.label ?? appearanceHint.accentId;
+        composition.append(chip("定调", `${themeName} · ${accentLabel}`));
+      }
 
       const controls = h("div", { class: "digital-controls digital-bindings" });
       const bindingField = (label: string, select: HTMLSelectElement): HTMLElement => {

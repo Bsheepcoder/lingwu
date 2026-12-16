@@ -11,6 +11,20 @@ body {
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
+  font-family: var(--composer-font, -apple-system, "Segoe UI", "PingFang SC", sans-serif);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/*
+ * 社交产品里最耐看的一档：系统级中文无衬线打底，西文优先 Inter / SF，
+ * 数字与标点都清楚；不引外部字体，离线也不掉字形。
+ */
+:root {
+  --composer-font:
+    "Inter", "SF Pro Text", -apple-system, "Segoe UI Variable Text", "Segoe UI",
+    "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 }
 
 #stage {
@@ -18,19 +32,35 @@ body {
   position: relative;
   width: 100%;
   height: 100%;
+  /* 对话框从角色上方长出来：角色本体贴底，窗口往上加高时它原地不动 */
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  justify-content: flex-end;
   /* 空白区域不吃事件由主进程的 setIgnoreMouseEvents 控制，
      这里再加 draggable=false 防止原生拖拽启动 */
   -webkit-app-region: no-drag;
 }
 
-#stage video {
+#pet-body {
+  position: relative;
+  flex: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/*
+ * 视频严格按角色内容尺寸居中，不吃窗口宽度。
+ * 对话框把窗口加宽时，角色若跟着变宽就会被放大——这两个变量是唯一尺寸源。
+ */
+#pet-body video {
   position: absolute;
-  inset: var(--ring-pad);
-  width: calc(100% - var(--ring-pad) * 2);
-  height: calc(100% - var(--ring-pad) * 2);
+  left: 50%;
+  top: 50%;
+  width: var(--body-w, 300px);
+  height: var(--body-h, 300px);
+  transform: translate(-50%, -50%);
   object-fit: contain;
   /* 关键：透明背景，否则 video 的默认黑底会把整块区域涂黑 */
   background: transparent;
@@ -39,7 +69,7 @@ body {
   pointer-events: none;
 }
 
-#stage video.visible {
+#pet-body video.visible {
   opacity: 1;
 }
 
@@ -50,9 +80,9 @@ body {
   left: 0;
   right: 0;
   text-align: center;
-  font: 12px/1.4 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: rgba(255, 255, 255, 0.75);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  font: 12px/1.4 var(--composer-font);
+  color: var(--tooltip-fg, rgba(255, 255, 255, 0.75));
+  text-shadow: 0 1px 2px color-mix(in srgb, var(--tooltip-bg, #000) 70%, transparent);
   pointer-events: none;
 }
 
@@ -79,33 +109,37 @@ body {
   width: 34px;
   height: 34px;
   padding: 0;
-  border: 1px solid rgba(255, 250, 240, 0.16);
+  border: 1px solid var(--line-strong, rgba(255, 250, 240, 0.16));
   border-radius: 50%;
-  background: rgba(18, 16, 14, 0.86);
+  background: color-mix(in srgb, var(--panel, #12100e) 88%, transparent);
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
   box-shadow:
-    0 4px 14px rgba(0, 0, 0, 0.38),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  color: rgba(244, 240, 231, 0.78);
+    var(--shadow, 0 4px 14px rgba(0, 0, 0, 0.38)),
+    inset 0 1px 0 color-mix(in srgb, var(--fg, #fff) 7%, transparent);
+  color: var(--muted, rgba(244, 240, 231, 0.78));
   cursor: pointer;
   opacity: 0;
   transform: scale(0.82);
   transition:
-    opacity 120ms ease,
-    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 120ms ease,
-    border-color 120ms ease,
-    background-color 120ms ease;
+    opacity 90ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 90ms ease,
+    border-color 90ms ease,
+    background-color 90ms ease;
   /* 收起时立即淡出：延迟只作用于打开（见下面 data-open 规则）。 */
   transition-delay: 0ms;
   pointer-events: none;
+  /* 命中判定交给渲染层，指针事件走系统穿透；这里只保证光标样式正确 */
+  will-change: transform, opacity;
 }
 
 .pet-ring[data-open="1"] .ring-btn {
   opacity: 1;
   transform: scale(1);
   pointer-events: auto;
-  /* 依次点亮：--i 由 pet.ts 按下标写入，自顶向下依次入场。 */
-  transition-delay: calc(var(--i, 0) * 40ms);
+  /* 依次点亮：--i 由 pet.ts 按下标写入，自顶向下依次入场。比原来更快。 */
+  transition-delay: calc(var(--i, 0) * 24ms);
 }
 
 /* 自绘提示：贴按钮内侧显示，不参与命中，避免被窗口边缘裁掉。 */
@@ -114,19 +148,19 @@ body {
   z-index: 3;
   max-width: 160px;
   padding: 4px 8px;
-  border: 1px solid rgba(255, 250, 240, 0.14);
-  border-radius: 7px;
-  background: rgba(18, 16, 14, 0.92);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
-  color: rgba(244, 240, 231, 0.92);
-  font: 12px/1.3 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  border: 1px solid var(--line, rgba(255, 250, 240, 0.14));
+  border-radius: var(--button-radius, 7px);
+  background: var(--tooltip-bg, rgba(18, 16, 14, 0.92));
+  box-shadow: var(--shadow, 0 6px 18px rgba(0, 0, 0, 0.4));
+  color: var(--tooltip-fg, rgba(244, 240, 231, 0.92));
+  font: 12px/1.3 var(--composer-font);
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
   transform: translateY(-2px);
   transition:
-    opacity 100ms ease,
-    transform 100ms ease;
+    opacity 80ms ease,
+    transform 80ms ease;
 }
 
 .ring-tip[data-show="1"] {
@@ -146,9 +180,9 @@ body {
 
 .ring-btn:hover,
 .ring-btn:focus-visible {
-  border-color: rgba(103, 217, 172, 0.6);
-  background: rgba(28, 25, 21, 0.94);
-  color: #83edc1;
+  border-color: color-mix(in srgb, var(--primary, #83edc1) 60%, var(--line-strong, transparent));
+  background: color-mix(in srgb, var(--panel-2, #1c1915) 94%, var(--primary, #83edc1));
+  color: var(--primary, #83edc1);
   outline: none;
 }
 
@@ -161,31 +195,31 @@ body {
  * 只换颜色，不动尺寸与动效，和面板 tokens 的明暗规则一致。
  */
 html.light #hint {
-  color: rgba(35, 31, 24, 0.72);
-  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.7);
+  color: var(--tooltip-fg, rgba(35, 31, 24, 0.72));
+  text-shadow: 0 1px 2px color-mix(in srgb, var(--tooltip-bg, #fff) 70%, transparent);
 }
 
 html.light .ring-btn {
-  border-color: rgba(48, 38, 24, 0.16);
-  background: rgba(253, 250, 243, 0.92);
+  border-color: var(--line-strong, rgba(48, 38, 24, 0.16));
+  background: color-mix(in srgb, var(--panel, #fdfaf3) 92%, transparent);
   box-shadow:
-    0 4px 14px rgba(83, 63, 35, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.6);
-  color: rgba(35, 31, 24, 0.72);
+    var(--shadow, 0 4px 14px rgba(83, 63, 35, 0.18)),
+    inset 0 1px 0 color-mix(in srgb, var(--fg, #fff) 8%, transparent);
+  color: var(--muted, rgba(35, 31, 24, 0.72));
 }
 
 html.light .ring-btn:hover,
 html.light .ring-btn:focus-visible {
-  border-color: rgba(12, 122, 88, 0.6);
-  background: #fdfaf3;
-  color: #096649;
+  border-color: color-mix(in srgb, var(--primary, #096649) 60%, var(--line-strong, transparent));
+  background: color-mix(in srgb, var(--panel, #fdfaf3) 90%, var(--primary, #096649));
+  color: var(--primary, #096649);
 }
 
 html.light .ring-tip {
-  border-color: rgba(48, 38, 24, 0.12);
-  background: rgba(253, 250, 243, 0.97);
-  box-shadow: 0 6px 18px rgba(83, 63, 35, 0.2);
-  color: #231f18;
+  border-color: var(--line, rgba(48, 38, 24, 0.12));
+  background: var(--tooltip-bg, rgba(253, 250, 243, 0.97));
+  box-shadow: var(--shadow, 0 6px 18px rgba(83, 63, 35, 0.2));
+  color: var(--tooltip-fg, #231f18);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -199,33 +233,38 @@ html.light .ring-tip {
   }
 }
 
-
 /* ── 会话气泡：状态 + Agent 焦点上下文的轻提示 ───────────── */
 .pet-bubble {
   position: absolute;
-  top: 5px;
+  top: 4px;
   left: 50%;
   z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  max-width: calc(100% - 18px);
-  padding: 6px 10px 7px;
-  border: 1px solid rgba(255, 250, 240, 0.16);
-  border-radius: 12px;
-  background: rgba(18, 16, 14, 0.92);
+  gap: 2px;
+  max-width: calc(100% - 24px);
+  padding: 7px 11px 8px;
+  border: 1px solid var(--line-strong, rgba(255, 250, 240, 0.16));
+  border-radius: calc(var(--dialog-radius, 12px) * 0.85);
+  background: color-mix(in srgb, var(--panel, #12100e) 92%, transparent);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
   box-shadow:
-    0 8px 22px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  color: rgba(244, 240, 231, 0.94);
-  font: 12px/1.35 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    var(--shadow, 0 8px 22px rgba(0, 0, 0, 0.42)),
+    inset 0 1px 0 color-mix(in srgb, var(--fg, #fff) 7%, transparent);
+  color: var(--fg, rgba(244, 240, 231, 0.94));
+  font-family: var(--composer-font);
+  font-size: 12px;
+  line-height: 1.45;
+  letter-spacing: 0.005em;
+  text-rendering: optimizeLegibility;
   pointer-events: none;
   opacity: 0;
-  transform: translate(-50%, -4px) scale(0.97);
+  transform: translate(-50%, 4px) scale(0.97);
   transform-origin: 50% 100%;
   transition:
-    opacity 160ms ease,
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 140ms ease,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .pet-bubble[data-show="1"] {
@@ -233,7 +272,8 @@ html.light .ring-tip {
   transform: translate(-50%, 0) scale(1);
 }
 
-body.ring-open .pet-bubble {
+body.ring-open .pet-bubble,
+body.composer-open .pet-bubble {
   opacity: 0;
 }
 
@@ -259,46 +299,452 @@ body.ring-open .pet-bubble {
 }
 
 .pet-bubble[data-tone="accent"] .pet-bubble-title::before {
-  background: #83edc1;
+  background: var(--primary, #83edc1);
   opacity: 1;
 }
 
 .pet-bubble[data-tone="warning"] .pet-bubble-title::before {
-  background: #e0a75a;
+  background: var(--warning, #e0a75a);
   opacity: 1;
 }
 
 .pet-bubble[data-tone="danger"] .pet-bubble-title::before {
-  background: #e87367;
+  background: var(--danger, #e87367);
   opacity: 1;
 }
 
 .pet-bubble-detail {
   overflow: hidden;
-  color: rgba(244, 240, 231, 0.72);
+  color: var(--muted, rgba(244, 240, 231, 0.72));
   font-size: 11px;
-  line-height: 1.35;
+  line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .pet-bubble[data-tone="warning"] {
-  border-color: rgba(224, 167, 90, 0.42);
+  border-color: color-mix(in srgb, var(--warning, #e0a75a) 42%, var(--line-strong, transparent));
 }
 
 .pet-bubble[data-tone="danger"] {
-  border-color: rgba(232, 115, 103, 0.46);
+  border-color: color-mix(in srgb, var(--danger, #e87367) 46%, var(--line-strong, transparent));
 }
 
 html.light .pet-bubble {
-  border-color: rgba(48, 38, 24, 0.16);
-  background: rgba(253, 250, 243, 0.96);
+  border-color: var(--line-strong, rgba(48, 38, 24, 0.16));
+  background: color-mix(in srgb, var(--panel, #fdfaf3) 94%, transparent);
   box-shadow:
-    0 8px 22px rgba(83, 63, 35, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.7);
-  color: rgba(35, 31, 24, 0.94);
+    var(--shadow, 0 8px 22px rgba(83, 63, 35, 0.2)),
+    inset 0 1px 0 color-mix(in srgb, var(--fg, #fff) 8%, transparent);
+  color: var(--fg, rgba(35, 31, 24, 0.94));
 }
 
 html.light .pet-bubble-detail {
-  color: rgba(35, 31, 24, 0.68);
+  color: var(--muted, rgba(35, 31, 24, 0.68));
+}
+
+/* ── 产品级桌面对话框 ─────────────────────────────────────
+ *
+ * 结构：头部（头像 + 名字 + 在线状态 + 收起）→ 消息流 → 打字中 → 输入框。
+ * 关闭态整段 translateY 下沉并淡出，pointer-events 关掉，不参与命中；
+ * 窗口高度由 pet.ts 上报，这里只管视觉。
+ */
+.pet-composer {
+  position: absolute;
+  bottom: var(--ring-pad);
+  left: 50%;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  width: 330px;
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  border: 1px solid var(--line-strong, rgba(255, 250, 240, 0.16));
+  border-radius: var(--dialog-radius, 16px);
+  background: color-mix(in srgb, var(--panel, #12100e) 96%, transparent);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow:
+    0 18px 44px color-mix(in srgb, #000 42%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--fg, #fff) 8%, transparent);
+  color: var(--fg, rgba(244, 240, 231, 0.94));
+  font-family: var(--composer-font);
+  opacity: 0;
+  transform: translate(-50%, 10px) scale(0.98);
+  transform-origin: 50% 100%;
+  pointer-events: none;
+  transition:
+    opacity 150ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pet-composer[data-open="1"] {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+  pointer-events: auto;
+}
+
+.composer-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 8px;
+}
+
+.composer-avatar {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid color-mix(in srgb, var(--primary, #83edc1) 42%, var(--line));
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--primary, #83edc1) 14%, transparent);
+}
+
+.composer-avatar-core {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--primary, #83edc1);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--primary, #83edc1) 60%, transparent);
+  animation: composer-breathe 2.6s ease-in-out infinite;
+}
+
+.composer-id {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.composer-name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-note {
+  overflow: hidden;
+  color: var(--quiet, rgba(244, 240, 231, 0.55));
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted, rgba(244, 240, 231, 0.72));
+  cursor: pointer;
+  transition:
+    background-color 90ms ease,
+    color 90ms ease,
+    border-color 90ms ease;
+}
+
+.composer-close svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.composer-close:hover,
+.composer-close:focus-visible {
+  border-color: var(--line, rgba(255, 250, 240, 0.14));
+  background: color-mix(in srgb, var(--fg, #fff) 6%, transparent);
+  color: var(--fg, #f4f0e7);
+  outline: none;
+}
+
+.composer-log {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 76px;
+  max-height: 220px;
+  padding: 4px 12px 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb, rgba(255, 255, 255, 0.16)) transparent;
+}
+
+.composer-empty {
+  margin: auto;
+  padding: 10px 0;
+  text-align: center;
+}
+
+.composer-empty-title {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.composer-empty-note {
+  margin: 0;
+  color: var(--quiet, rgba(244, 240, 231, 0.55));
+  font-size: 11px;
+}
+
+.composer-msg {
+  display: flex;
+  max-width: 84%;
+  animation: composer-msg-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.composer-msg[data-role="user"] {
+  align-self: flex-end;
+  justify-content: flex-end;
+}
+
+.composer-msg[data-role="assistant"] {
+  align-self: flex-start;
+}
+
+.composer-msg-bubble {
+  margin: 0;
+  padding: 7px 11px;
+  border-radius: 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  letter-spacing: 0.006em;
+  text-rendering: optimizeLegibility;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.composer-msg[data-role="user"] .composer-msg-bubble {
+  border-bottom-right-radius: 5px;
+  background: var(--primary, #6fd9ad);
+  color: var(--on-primary, #07120d);
+}
+
+.composer-msg[data-role="assistant"] .composer-msg-bubble {
+  border-bottom-left-radius: 5px;
+  background: color-mix(in srgb, var(--fg, #fff) 7%, transparent);
+  color: var(--fg, #f4f0e7);
+}
+
+/* 打字中：三点呼吸，比 "..." 更像真实对话 */
+.composer-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 0;
+  padding: 0 14px;
+  opacity: 0;
+  transition:
+    height 140ms ease,
+    opacity 140ms ease;
+}
+
+.composer-status[data-state="typing"] {
+  height: 16px;
+  opacity: 1;
+}
+
+.typing-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted, rgba(244, 240, 231, 0.72));
+  animation: composer-typing 1.1s ease-in-out infinite;
+}
+
+.typing-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.composer-form {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 6px 10px 10px;
+  border-top: 1px solid var(--line, rgba(255, 250, 240, 0.1));
+}
+
+.composer-input {
+  flex: 1;
+  min-height: 34px;
+  max-height: 96px;
+  padding: 8px 11px;
+  border: 1px solid var(--line-strong, rgba(255, 250, 240, 0.16));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--fg, #fff) 4%, transparent);
+  color: var(--fg, #f4f0e7);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+  outline: none;
+  transition:
+    border-color 90ms ease,
+    background-color 90ms ease;
+}
+
+.composer-input::placeholder {
+  color: var(--quiet, rgba(244, 240, 231, 0.45));
+}
+
+.composer-input:focus {
+  border-color: color-mix(in srgb, var(--primary, #83edc1) 55%, var(--line-strong));
+  background: color-mix(in srgb, var(--fg, #fff) 6%, transparent);
+}
+
+.composer-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.composer-send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--primary, #6fd9ad);
+  color: var(--on-primary, #07120d);
+  cursor: pointer;
+  transition:
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 90ms ease,
+    filter 90ms ease;
+}
+
+.composer-send svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.composer-send:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.composer-send:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.composer-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+html.light .pet-composer {
+  border-color: var(--line-strong, rgba(48, 38, 24, 0.16));
+  background: color-mix(in srgb, var(--panel, #fdfaf3) 97%, transparent);
+  box-shadow:
+    0 18px 44px color-mix(in srgb, #4a3618 22%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 70%, transparent);
+  color: var(--fg, rgba(35, 31, 24, 0.94));
+}
+
+html.light .composer-note,
+html.light .composer-empty-note {
+  color: var(--quiet, rgba(35, 31, 24, 0.55));
+}
+
+html.light .composer-close:hover,
+html.light .composer-close:focus-visible {
+  background: color-mix(in srgb, var(--fg, #231f18) 6%, transparent);
+  color: var(--fg, #231f18);
+}
+
+html.light .composer-msg[data-role="assistant"] .composer-msg-bubble {
+  background: color-mix(in srgb, var(--fg, #231f18) 7%, transparent);
+  color: var(--fg, #231f18);
+}
+
+html.light .composer-status .typing-dot {
+  background: var(--muted, rgba(35, 31, 24, 0.6));
+}
+
+html.light .composer-input {
+  border-color: var(--line-strong, rgba(48, 38, 24, 0.16));
+  background: color-mix(in srgb, var(--fg, #231f18) 3%, transparent);
+  color: var(--fg, #231f18);
+}
+
+html.light .composer-input:focus {
+  border-color: color-mix(in srgb, var(--primary, #096649) 55%, var(--line-strong));
+}
+
+@keyframes composer-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.86);
+  }
+}
+
+@keyframes composer-typing {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes composer-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-composer,
+  .composer-msg,
+  .composer-avatar-core,
+  .typing-dot {
+    animation: none;
+    transition: none;
+  }
 }

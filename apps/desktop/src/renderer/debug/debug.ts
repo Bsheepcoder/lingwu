@@ -117,22 +117,38 @@ function applyTheme(pref: ThemePref): void {
   document.documentElement.classList.toggle("light", effectiveTheme(pref) === "light");
 }
 
+let lastAppearanceKey = "";
 function applyAppearance(settings: Pick<PanelSettings, "skin" | "pattern">): void {
   const root = document.documentElement;
   const full = settings as PanelSettings;
   const preferences =
     full.appearance ?? migrateLegacyAppearance(full.theme ?? "auto", full.skin ?? "jade", !lightQuery.matches);
+  const pattern = settings.pattern ?? "none";
+  // 每次状态推送都重写几十个 CSS 变量很贵；键不变就直接跳过。
+  const key = `${JSON.stringify(preferences)}|${pattern}|${lightQuery.matches ? 1 : 0}`;
+  if (key === lastAppearanceKey && !root.classList.contains("appearance-pending")) {
+    return;
+  }
+  lastAppearanceKey = key;
   const resolved = resolveAppearance(preferences, !lightQuery.matches);
   applyAppearanceVariables(root, resolved);
   root.classList.remove("appearance-pending");
   root.classList.toggle("light", resolved.mode === "light");
-  const pattern = settings.pattern ?? "none";
   if (pattern === "none") delete root.dataset.pattern;
   else root.dataset.pattern = pattern;
 }
 
 lightQuery.addEventListener("change", () => {
   if (latest) applyAppearance(latest.settings);
+});
+
+// 面板隐藏/最小化时停掉舞台视频解码，重新可见时恢复；省后台 GPU/CPU。
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stageVideo.pause();
+  } else if (!stageVideo.hidden && stageVideo.getAttribute("src")) {
+    void stageVideo.play().catch(() => undefined);
+  }
 });
 
 function must<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -227,7 +243,7 @@ let applyingTicker: number | undefined;
 function syncApplyingTicker(running: boolean): void {
   if (running && applyingTicker === undefined) {
     applyingTicker = window.setInterval(() => {
-      if (latest) views.settings.update(latest);
+      if (latest) viewCache.get("settings")?.update(latest);
     }, 1000);
   } else if (!running && applyingTicker !== undefined) {
     window.clearInterval(applyingTicker);
@@ -247,42 +263,50 @@ const ctx: ViewContext = {
   rollbackUpdate,
 };
 
-const views: Record<PanelView, ViewInstance> = {
-  panel: createPanelView(ctx),
-  chat: createChatView(ctx),
-  library: createLibraryView(ctx),
-  tree: createTreeView(ctx),
-  plugins: createPluginsView(ctx),
-  scenes: createScenesView(ctx),
-  identity: createIdentityView(ctx),
-  capabilities: createCapabilitiesViewV2(ctx),
-  settings: createSettingsView(ctx),
+const viewFactories: Record<PanelView, () => ViewInstance> = {
+  panel: () => createPanelView(ctx),
+  chat: () => createChatView(ctx),
+  library: () => createLibraryView(ctx),
+  tree: () => createTreeView(ctx),
+  plugins: () => createPluginsView(ctx),
+  scenes: () => createScenesView(ctx),
+  identity: () => createIdentityView(ctx),
+  capabilities: () => createCapabilitiesViewV2(ctx),
+  settings: () => createSettingsView(ctx),
 };
+const viewCache = new Map<PanelView, ViewInstance>();
 const emptyView = createEmptyView(ctx);
-
-for (const view of Object.values(views)) {
-  view.el.hidden = true;
-  viewRoot.append(view.el);
-}
 emptyView.el.hidden = true;
 viewRoot.append(emptyView.el);
 
+/** 视图懒创建：首次访问才构建 DOM 与绑定事件，避免启动时把九个视图全建出来。 */
+function viewOf(name: PanelView): ViewInstance {
+  let instance = viewCache.get(name);
+  if (!instance) {
+    instance = viewFactories[name]();
+    instance.el.hidden = true;
+    viewRoot.append(instance.el);
+    viewCache.set(name, instance);
+  }
+  return instance;
+}
+
 function targetFor(status: DebugStatus): ViewInstance | undefined {
   if (status.view === "panel" && !status.character) return emptyView;
-  if (status.view === "identity") return views.library;
-  return views[status.view];
+  if (status.view === "identity") return viewOf("library");
+  return viewOf(status.view);
 }
 
 function show(next: PanelView | "empty"): void {
   shown = next;
   document.body.dataset.view = next;
-  for (const [name, view] of Object.entries(views)) view.el.hidden = name !== next;
+  for (const [name, view] of viewCache) view.el.hidden = name !== next;
   emptyView.el.hidden = next !== "empty";
 }
 
 function activeView(): ViewInstance | undefined {
   if (!shown || shown === "empty") return undefined;
-  return views[shown];
+  return viewCache.get(shown);
 }
 
 let closePending = false;
@@ -739,7 +763,7 @@ function render(status: DebugStatus): void {
   const key =
     target === emptyView
       ? "empty"
-      : target === views.library
+      : target === viewCache.get("library")
         ? "library"
         : status.view;
   if (shown !== key) show(key);
@@ -1019,8 +1043,12 @@ async function boot(): Promise<void> {
       event.returnValue = "";
     }
   });
-  bridge.onStatus((status) => render(status));
-  bridge.onToast((entry) => toast(entry.text, entry.kind));
+  const stopStatus = bridge.onStatus((status) => render(status));
+  const stopToast = bridge.onToast((entry) => toast(entry.text, entry.kind));
+  window.addEventListener("pagehide", () => {
+    stopStatus();
+    stopToast();
+  }, { once: true });
   render(await bridge.getStatus());
 }
 

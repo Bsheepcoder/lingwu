@@ -35,6 +35,11 @@ export interface DirectDownloadOptions {
   downloadTimeoutMs?: number;
   /** 测试注入：覆盖重试等待。 */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * 只有旧 Release 没有摘要时才显式允许跳过校验。
+   * 发布侧（签名/公证就绪）应始终要求 GitHub asset 的 sha256 digest。
+   */
+  allowMissingDigest?: boolean;
 }
 
 export function pickReleaseAsset(
@@ -191,6 +196,9 @@ export async function downloadDirectUpdate(opts: DirectDownloadOptions): Promise
     throw new Error("安装包文件名不合法");
   }
   const expected = expectedSha256(asset.digest);
+  if (!expected && opts.allowMissingDigest !== true) {
+    throw new Error("安装包缺少 sha256 摘要，已拒绝下载");
+  }
 
   const dir = path.resolve(opts.dir);
   const dest = path.resolve(dir, asset.name);

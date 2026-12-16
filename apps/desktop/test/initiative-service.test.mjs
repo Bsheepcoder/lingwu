@@ -375,3 +375,128 @@ test("模型第一次就选择不行动时不观察、不消耗授权", async ()
   assert.equal(env.observations.length, 0);
   assert.equal(env.emitted.length, 0);
 });
+
+test("定时观察：按同一链路观察并用气泡说话，与回来触发互不干扰", async () => {
+  let now = 1_000;
+  const emitted = [];
+  const presence = new PresenceCoordinator({ now: () => now, onBubble: (b) => emitted.push(b) });
+  const observations = [];
+  const service = new InitiativeService({
+    presence,
+    now: () => now,
+    getActor: () => ({
+      characterId: "role-1",
+      personaId: "persona-1",
+      persona: createPersonaProfile("ENFP"),
+    }),
+    getFacts: () => [],
+    getModelFacts: () => [],
+    proposalSource: sequenceSource([
+      { schema: 1, action: "window.observe" },
+      { schema: 1, action: "bubble.say", params: { text: "第一次" } },
+      { schema: 1, action: "window.observe" },
+      { schema: 1, action: "bubble.say", params: { text: "第二次" } },
+      { schema: 1, action: "window.observe" },
+      { schema: 1, action: "bubble.say", params: { text: "第三次" } },
+    ]),
+    getAvailableAuthorization: () => auth(),
+    getAuthorization: (id) => (id ? auth() : undefined),
+    observer: {
+      async observe() {
+        observations.push(now);
+        return {
+          ok: true,
+          observation: {
+            target: "win-42",
+            summary: "已捕获",
+            observedAt: now,
+            expiresAt: now + 60_000,
+            image: Uint8Array.from([1, 2, 3]),
+          },
+        };
+      },
+    },
+    summarizer: {
+      async summarizeImage() {
+        return { ok: true, text: "屏幕上是代码编辑器" };
+      },
+    },
+    canObserve: () => true,
+  });
+
+  const timed = await service.runTimed();
+  assert.equal(timed.ok, true);
+  assert.equal(timed.actionId, "bubble.say");
+  assert.equal(observations.length, 1);
+  assert.equal(emitted.length, 1);
+
+  // 定时与回来是两条独立机会：等上一条气泡过场后，回来仍能触发。
+  now += 5_000;
+  const ret = await service.runReturn();
+  assert.equal(ret.ok, true);
+  assert.equal(observations.length, 2);
+
+  now += 1_000;
+  const timedAgain = await service.runTimed();
+  assert.equal(timedAgain.ok, false);
+  assert.equal(timedAgain.reason, "cooldown");
+});
+
+test("持续授权：同一份授权可驱动多次观察，不因一次使用失效", async () => {
+  let now = 1_000;
+  const emitted = [];
+  const presence = new PresenceCoordinator({ now: () => now, onBubble: (b) => emitted.push(b) });
+  const observations = [];
+  let standing = auth({ usage: "standing" });
+  const service = new InitiativeService({
+    presence,
+    now: () => now,
+    getActor: () => ({
+      characterId: "role-1",
+      personaId: "persona-1",
+      persona: createPersonaProfile("ENFP"),
+    }),
+    getFacts: () => [],
+    getModelFacts: () => [],
+    proposalSource: sequenceSource([
+      { schema: 1, action: "window.observe" },
+      { schema: 1, action: "bubble.say", params: { text: "第一次" } },
+      { schema: 1, action: "window.observe" },
+      { schema: 1, action: "bubble.say", params: { text: "第二次" } },
+    ]),
+    getAvailableAuthorization: () => (standing.status === "available" ? standing : undefined),
+    getAuthorization: (id) => (id === standing.id ? standing : undefined),
+    observer: {
+      async observe() {
+        // 模拟持续授权：使用后保持 available，只刷新 revision 与 lastUsedAt。
+        standing = { ...standing, revision: standing.revision + 1, lastUsedAt: now };
+        observations.push(now);
+        return {
+          ok: true,
+          observation: {
+            target: "win-42",
+            summary: "已捕获",
+            observedAt: now,
+            expiresAt: now + 60_000,
+            image: Uint8Array.from([1, 2, 3]),
+          },
+        };
+      },
+    },
+    summarizer: {
+      async summarizeImage() {
+        return { ok: true, text: "屏幕上是代码编辑器" };
+      },
+    },
+    canObserve: () => true,
+  });
+
+  const first = await service.runTimed();
+  assert.equal(first.ok, true);
+  assert.equal(standing.status, "available", "持续授权不应变成 consumed");
+
+  now += 60_000;
+  const second = await service.runTimed();
+  assert.equal(second.ok, true);
+  assert.equal(observations.length, 2, "持续授权应允许再次观察");
+});

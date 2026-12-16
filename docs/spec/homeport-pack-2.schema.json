@@ -61,6 +61,37 @@
     "portrait": {
       "type": "string"
     },
+    "appearance": {
+      "type": "object",
+      "description": "角色自带的世界气质建议；只引用官方主题，实际是否采用由用户决定",
+      "required": [
+        "themeId"
+      ],
+      "properties": {
+        "themeId": {
+          "type": "string",
+          "enum": [
+            "native",
+            "glass",
+            "studio",
+            "organic",
+            "atelier",
+            "lab"
+          ]
+        },
+        "accentId": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "states": {
       "type": "object",
       "additionalProperties": {

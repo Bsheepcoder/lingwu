@@ -3,14 +3,15 @@
  *
  * 渲染层就是 Chromium 页面，所以最直接的方式是复用 Electron 自带的
  * DevTools：F12 / Ctrl+Shift+I 开关，右键“检查元素”直接跳到对应的 DOM。
- * 打包态默认关闭，避免普通用户误触；需要线上排查时设
- * `DESKTOP_PET_DEVTOOLS=1` 再启动。
+ * 打包态不开放（防本机任意操作者借 DevTools 读渲染层上下文）。
  */
 
 import { app, BrowserWindow, Menu } from "electron";
 
 function allowed(): boolean {
-  return !app.isPackaged || process.env.DESKTOP_PET_DEVTOOLS === "1";
+  // 打包态不开放 DevTools：它能把整页 DOM/渲染层上下文暴露给本机任意操作者。
+  // 需要在构建产物上排障时请使用隔离的开发构建，而不是给用户版本留环境变量后门。
+  return !app.isPackaged;
 }
 
 export function wireDevTools(win: BrowserWindow): void {

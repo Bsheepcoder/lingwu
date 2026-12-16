@@ -29,18 +29,42 @@ export interface FactRef {
 
 export type AuthorizationStatus = "available" | "consumed" | "revoked" | "expired";
 
+/**
+ * 授权怎么被使用。
+ *
+ * - `once`：一次性机会，观察一次就作废（旧语义，保留给历史文件与调试链路）；
+ * - `standing`：持续授权。用户开启后角色可以反复观察，直到撤销/过期。
+ */
+export type AuthorizationUsage = "once" | "standing";
+
+/** 授权能看什么。窗口只看指定窗口；整屏可截当前屏幕。 */
+export type AuthorizationScope = "window" | "screen";
+
 export interface OneTimeAuthorization {
   id: string;
   revision: number;
   characterId: string;
   /** 必须是登记表里的动作，例如 window.observe。 */
   actionId: string;
-  /** 用户配置的目标（如窗口 id）；模型看不到也不能改。 */
+  /** 用户配置的目标（如窗口 id / `screen:primary`）；模型看不到也不能改。 */
   target: string;
   issuedAt: number;
   expiresAt: number;
   status: AuthorizationStatus;
   consumedAt?: number;
+  /** 缺省按 `once` 处理：老文件没有这个字段。 */
+  usage?: AuthorizationUsage;
+  /** 缺省按 `window` 处理。 */
+  scope?: AuthorizationScope;
+  /** 持续授权最近一次被使用的时刻，只用于界面展示。 */
+  lastUsedAt?: number;
+}
+
+/** 持续授权不会因为一次使用就作废。 */
+export function isStandingGrant(
+  authorization: Pick<OneTimeAuthorization, "usage"> | undefined,
+): boolean {
+  return authorization?.usage === "standing";
 }
 
 export interface Opportunity {
@@ -383,6 +407,18 @@ export function consumeAuthorization(
   | { ok: false; reason: AuthorizationProblem } {
   const problem = authorizationProblem(authorization, expected, now);
   if (problem || !authorization) return { ok: false, reason: problem ?? "missing" };
+  // 持续授权只用一次不消耗：只记最近使用时间，状态保持 available。
+  // revision 仍递增，让"基于旧 revision 的晚到方案"失效，防重放。
+  if (isStandingGrant(authorization)) {
+    return {
+      ok: true,
+      authorization: {
+        ...authorization,
+        lastUsedAt: now,
+        revision: authorization.revision + 1,
+      },
+    };
+  }
   return {
     ok: true,
     authorization: {

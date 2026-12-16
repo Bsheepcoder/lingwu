@@ -71,3 +71,29 @@ test("捕获实现抛出平台错误时原样向上传递", async () => {
   const provider = createDesktopWindowProvider(capturer);
   await assert.rejects(() => provider.observe("window:1"), /屏幕录制未授权/);
 });
+
+test("整屏目标才请求 screen，且整屏授权能拿到画面", async () => {
+  const png = Uint8Array.from([9, 8, 7]);
+  const capturer = fakeCapturer([
+    source("screen:0:0", "Screen 1", png),
+    source("screen:1:0", "Screen 2", png),
+  ]);
+  const provider = createDesktopWindowProvider(capturer, { now: () => 7_000 });
+
+  const primary = await provider.observe("screen:primary");
+  assert.equal(primary.target, "screen:primary");
+  assert.equal(primary.summary, "已捕获整屏画面");
+  assert.deepEqual([...primary.image], [9, 8, 7]);
+  assert.deepEqual(capturer.calls[0].types, ["screen"]);
+
+  const all = await provider.observe("screen:all");
+  assert.equal(all.target, "screen:all");
+  assert.deepEqual([...all.image], [9, 8, 7]);
+  assert.deepEqual(capturer.calls[1].types, ["screen"]);
+});
+
+test("整屏没有可捕获屏幕时明确失败，不退回窗口或空白", async () => {
+  const capturer = fakeCapturer([]);
+  const provider = createDesktopWindowProvider(capturer);
+  await assert.rejects(() => provider.observe("screen:primary"), /没有可捕获的屏幕|屏幕录制权限/);
+});

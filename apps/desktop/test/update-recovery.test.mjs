@@ -57,10 +57,12 @@ async function drop(dir, version, files) {
   const inbox = path.join(dir, "updates");
   await mkdir(inbox, { recursive: true });
   const name = `update-${version}.zip`;
-  await writeFile(path.join(inbox, name), zipSync(files, { level: 6 }));
+  const zip = Buffer.from(zipSync(files, { level: 6 }));
+  await writeFile(path.join(inbox, name), zip);
+  const sha256 = createHash("sha256").update(zip).digest("hex");
   await writeFile(
     path.join(inbox, "update.json"),
-    JSON.stringify({ version, notes: [`更新到 ${version}`], files: name }),
+    JSON.stringify({ version, notes: [`更新到 ${version}`], files: name, sha256 }),
     "utf8",
   );
 }

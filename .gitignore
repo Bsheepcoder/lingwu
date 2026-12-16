@@ -42,3 +42,6 @@ apps/desktop/.verify-update/
 
 # 根部零散素材大图（来路未定，按需再单独提交）
 /物料大图.png
+
+// 长跑压测临时目录
+apps/desktop/.soak/

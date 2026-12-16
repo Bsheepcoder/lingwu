@@ -9,7 +9,7 @@
  */
 
 import type { WindowSource, WindowSourceLister } from "./window-sources";
-import { WindowCatalog } from "./window-sources";
+import { SCREEN_TARGET_ALL, SCREEN_TARGET_PRIMARY, WindowCatalog, isScreenTarget } from "./window-sources";
 import type {
   WindowObservation,
   WindowObservationProvider,
@@ -69,6 +69,12 @@ export function createDesktopWindowCatalog(
   });
 }
 
+/**
+ * 观察实现。
+ *
+ * 普通窗口只请求 `window`；只有授权 target 明确是整屏时才会请求 `screen`。
+ * 这是"用户授权了整屏"与"自己偷偷截全屏"的分界线，别让别的分支绕过它。
+ */
 export function createDesktopWindowProvider(
   capturer: DesktopCapturerLike,
   options: DesktopWindowOptions = {},
@@ -76,11 +82,15 @@ export function createDesktopWindowProvider(
   const now = options.now ?? (() => Date.now());
   return {
     async observe(target: string): Promise<WindowObservation> {
+      const screen = isScreenTarget(target);
       const sources = await capturer.getSources({
-        types: ["window"],
+        types: screen ? ["screen"] : ["window"],
         thumbnailSize: OBSERVE_THUMBNAIL,
         fetchWindowIcons: false,
       });
+      if (screen) {
+        return observeScreen(target, sources, now);
+      }
       const source = sources.find((item) => item.id === target);
       if (!source) {
         throw new Error("目标窗口已关闭或不在可观察列表");
@@ -101,5 +111,40 @@ export function createDesktopWindowProvider(
         image: png,
       };
     },
+  };
+}
+
+/**
+ * 整屏观察：主屏取第一块屏幕，全屏按顺序取全部屏幕。
+ *
+ * Electron 的 `screen` 源没有稳定的“主屏”标识，这里按枚举顺序取；
+ * 多屏整屏只回第一块，避免把多张图拼成一张谁也不认识的画。
+ */
+function observeScreen(
+  target: string,
+  sources: readonly CapturedSource[],
+  now: () => number,
+): WindowObservation {
+  if (sources.length === 0) {
+    throw new Error("没有可捕获的屏幕，请确认已授予屏幕录制权限");
+  }
+  const source =
+    target === SCREEN_TARGET_ALL
+      ? sources[0]!
+      : sources.find((item) => item.id === SCREEN_TARGET_PRIMARY) ?? sources[0]!;
+  if (source.thumbnail.isEmpty?.()) {
+    throw new Error("屏幕画面为空，请确认已授予屏幕录制权限");
+  }
+  const png = source.thumbnail.toPNG();
+  if (!png || png.length === 0) {
+    throw new Error("屏幕画面为空，请确认已授予屏幕录制权限");
+  }
+  const at = now();
+  return {
+    target,
+    summary: "已捕获整屏画面",
+    observedAt: at,
+    expiresAt: at + OBSERVATION_TTL_MS,
+    image: png,
   };
 }

@@ -207,11 +207,13 @@ const DEFAULTS: PanelSettings = {
   autostart: false,
   showPet: true,
   tray: true,
+  followRoleAppearance: false,
   previewCollapsed: false,
   updateCheck: true,
   updateBehavior: "download",
   autoPlay: true,
   proactive: false,
+  proactiveIntervalMin: 0,
   agents: { enabled: true, linkedAdapterId: null, adapters: {} },
   appAutoUpdate: true,
 };
@@ -308,6 +310,7 @@ export class SettingsStore {
       position: isPoint(raw.position) ? raw.position : undefined,
       characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
       activeRoleId: typeof raw.activeRoleId === "string" ? raw.activeRoleId : undefined,
+      followRoleAppearance: raw.followRoleAppearance === true,
       updateCheck: typeof raw.updateCheck === "boolean" ? raw.updateCheck : DEFAULTS.updateCheck,
       updateBehavior: isUpdateBehavior(raw.updateBehavior)
         ? raw.updateBehavior
@@ -315,6 +318,11 @@ export class SettingsStore {
       characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
       autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
       proactive: typeof raw.proactive === "boolean" ? raw.proactive : DEFAULTS.proactive,
+      proactiveIntervalMin:
+        typeof raw.proactiveIntervalMin === "number" &&
+        Number.isFinite(raw.proactiveIntervalMin)
+          ? Math.min(60, Math.max(0, Math.round(raw.proactiveIntervalMin)))
+          : DEFAULTS.proactiveIntervalMin,
       lifecycleObservers: normalizeLifecycleObservers(raw.lifecycleObservers),
       sync: normalizeSyncConfig(raw.sync),
       agents: normalizeAgents(raw.agents),
@@ -376,6 +384,17 @@ export class SettingsStore {
     return this.all();
   }
 
+  /**
+   * 角色定调与应用启动时的恢复共用：整份替换，不做字段拼接。
+   * 与 `setAppearance` 分开，避免把「角色建议」误当用户手动修改。
+   */
+  applyRoleAppearance(next: AppearancePreferences): PanelSettings {
+    if (JSON.stringify(this.data.appearance) === JSON.stringify(next)) return this.all();
+    this.data.appearance = next;
+    this.schedule();
+    return this.all();
+  }
+
   restoreAppearance(previous: AppearancePreferences): void {
     this.data.appearance = previous;
   }
@@ -406,6 +425,17 @@ export class SettingsStore {
 
   setTray(on: boolean): PanelSettings {
     this.data.tray = on;
+    this.schedule();
+    return this.all();
+  }
+
+  /**
+   * 「跟随角色定调」是本机行为偏好，不进多端同步。
+   * 关闭时角色包只作为建议展示，不改变当前主题。
+   */
+  setFollowRoleAppearance(on: boolean): PanelSettings {
+    if (this.data.followRoleAppearance === on) return this.all();
+    this.data.followRoleAppearance = on;
     this.schedule();
     return this.all();
   }
@@ -445,6 +475,14 @@ export class SettingsStore {
   /** 启动后自动检查应用本体更新。 */
   setProactive(on: boolean): PanelSettings {
     this.data.proactive = on;
+    this.schedule();
+    return this.all();
+  }
+
+  /** 定时主动观察间隔（分钟）；0 表示不轮询。 */
+  setProactiveIntervalMin(minutes: number): PanelSettings {
+    const value = Number.isFinite(minutes) ? Math.min(60, Math.max(0, Math.round(minutes))) : 0;
+    this.data.proactiveIntervalMin = value;
     this.schedule();
     return this.all();
   }

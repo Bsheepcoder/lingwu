@@ -44,9 +44,10 @@ test("新建标准包：四基础场景覆盖 8 态，zip 可被校验，含 REA
     assert.ok(res.dir && res.packPath);
     assert.ok(existsSync(res.packPath));
     const bytes = new Uint8Array(await readFile(res.packPath));
-    const info = inspectEntries(readZipSafely(bytes));
+    const info = inspectEntries(await readZipSafely(bytes));
     assert.equal(info.meta.packId, "demo-char");
     assert.equal(info.meta.version, "1.0.0");
+    assert.deepEqual(info.appearance, { themeId: "native", accentId: "cobalt" });
     assert.equal(info.actions, 4);
     assert.equal(info.warnings.includes("缺少场景："), false);
     for (const file of ["states.json", "README.md", "LICENSE-ZH.txt", "LICENSE-EN.txt", "SKILL.md", "idle/placeholder.webm"]) {
@@ -164,7 +165,7 @@ test("从已装角色生成 Git 仓库：重建 states/媒体/许可，打包通
     assert.ok(!existsSync(path.join(res.dir, "index.json")));
     assert.ok(!existsSync(path.join(res.dir, "pack.zip")));
     const bytes = new Uint8Array(await readFile(res.packPath));
-    const info = inspectEntries(readZipSafely(bytes));
+    const info = inspectEntries(await readZipSafely(bytes));
     assert.equal(info.meta.packId, "fish");
     assert.equal(info.actions, 2);
   });

@@ -20,6 +20,7 @@ import type {
   AppearanceMode,
   AppearanceMotion,
   AppearancePreferences,
+  CharacterAppearanceHint,
   OfficialThemeId,
 } from "./appearance";
 import type {
@@ -60,6 +61,17 @@ export type {
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export type Size = { width: number; height: number };
+/**
+ * 调整内容尺寸时的锚点。
+ *
+ * 桌宠对话框从角色上方展开时用 `bottom`——窗口长高/缩短都保住角色那一侧，
+ * 否则一开一关角色会整体上下跳一次。
+ */
+export type ContentAnchor = "center" | "topLeft" | "bottom";
+
+/** 桌宠对话框复用面板同一条会话，只带足够渲染的字段。 */
+export type PetChatView = ChatView;
+export type PetChatSendResult = ChatSendResult;
 
 /** 主 → 桌宠页：唯一的状态入口。 */
 export type PetCommand =
@@ -78,6 +90,8 @@ export type PetCommand =
   | { type: "set-playback"; playing: boolean }
   /** 悬停菜单的开关；窗口隐藏时主进程会强制收起。 */
   | { type: "set-ring"; open: boolean }
+  /** 桌面对话框开合；窗口隐藏或切换角色时主进程会强制收起。 */
+  | { type: "set-composer"; open: boolean }
   /** 主进程按真实光标位置判定的“鼠标是否在角色/菜单上”。 */
   | { type: "set-hover"; inside: boolean }
   /** 位置感知：贴边/角落/可用空间；渲染层不再自己用 screenX 推算。 */
@@ -86,11 +100,17 @@ export type PetCommand =
   | { type: "set-scale"; maxEdge: number }
   /** 外观明暗跟随面板设置；`auto` 时渲染层再按系统偏好解析。 */
   | { type: "set-theme"; theme: ThemePref }
+  /**
+   * 完整外观：主题、强调色、材质与圆角。桌宠的悬停菜单和气泡跟面板同一套
+   * token，不再只分深浅。`set-theme` 保留给旧渲染层的兼容路径。
+   */
+  | { type: "set-appearance"; appearance: AppearancePreferences }
   | { type: "set-debug-frame"; enabled: boolean };
 
 /** 桌宠页 → 主：布局与交互回执。 */
 export interface PetBridge {
-  reportContentSize(size: Size): void;
+  /** 上报内容尺寸；对话框展开时用 `bottom` 锚点，角色本身不跳位。 */
+  reportContentSize(size: Size, anchor?: ContentAnchor): void;
   reportVideoHitbox(hitbox: Rect | undefined): void;
   beginWindowMove(anchor: { x: number; y: number }): void;
   moveWindow(): void;
@@ -100,7 +120,19 @@ export interface PetBridge {
   openPanel(view: PanelView): void;
   /** 悬停菜单：隐藏桌面角色（仍可从设置重新打开）。 */
   hidePet(): void;
-  onCommand(cb: (cmd: PetCommand) => void): void;
+  /**
+   * 桌面对话框开合回执。
+   *
+   * 打开时需要主进程临时接管焦点与穿透——要能打字，窗口就不能继续
+   * `setIgnoreMouseEvents(true)`，也不能是 macOS 的非激活面板。
+   */
+  setComposerOpen(open: boolean): void;
+  /** 桌面对话框复用面板同一条会话，打开时拉一次。 */
+  getChat(): Promise<PetChatView>;
+  /** 从桌面对话框发一句；回复逐字渲染由渲染层负责。 */
+  sendChat(text: string): Promise<PetChatSendResult>;
+  /** 订阅主进程指令；返回取消订阅函数（重载/销毁前调用，避免监听器累积）。 */
+  onCommand(cb: (cmd: PetCommand) => void): () => void;
   /** 当前已导入角色的动作清单（页面初始化时拉一次）。 */
   getCharacter(): Promise<CharacterView | undefined>;
 }
@@ -180,6 +212,8 @@ export interface PackMeta {
   license?: string;
   /** 包自带的默认性格预设；仅在创建新实例时作为初值。 */
   defaultPersona?: PersonaType;
+  /** 包自带的世界气质建议；只引用官方主题，不覆盖用户偏好。 */
+  appearance?: CharacterAppearanceHint;
   legacy: boolean;
 }
 
@@ -317,6 +351,13 @@ export interface PanelSettings {
   characterId?: string;
   /** 当前角色实例 id；缺省时使用角色包的默认实例。 */
   activeRoleId?: string;
+  /**
+   * 切换数字人时是否跟随角色包的主题。
+   *
+   * 这是本机行为偏好，不参与多端同步：同一只角色在不同设备上可以一个跟随、
+   * 一个固定。默认关闭，只有用户主动开启或点击「使用这个角色的主题」才改变。
+   */
+  followRoleAppearance?: boolean;
   /** 启动/定时检查角色更新。 */
   updateCheck: boolean;
   /** 发现更新后的默认行为。 */
@@ -336,6 +377,11 @@ export interface PanelSettings {
   autoPlay?: boolean;
   /** 是否允许角色在“刚回来”等确定性机会里主动行动。默认关。 */
   proactive?: boolean;
+  /**
+   * 定时主动观察的间隔（分钟）。0 = 关闭；默认关，用户开启主动性后按它轮询。
+   * 角色有持续观察授权时才会真的去看，否则只停留在气泡说话。
+   */
+  proactiveIntervalMin?: number;
   /** 生命周期四个节点的观察器偏好；只影响事件记录与展示，不改变执行结果。 */
   lifecycleObservers?: LifecycleObserverPreferences;
   /** 启动后自动检查应用本体更新（electron-updater）。 */
@@ -717,6 +763,8 @@ export interface CharacterRef {
   /** 面板场景页用；桌宠页不用。 */
   scenes: SceneView[];
   portrait: string | undefined;
+  /** 角色包建议的世界气质；只用于外观页展示与「跟随角色」应用。 */
+  appearance?: CharacterAppearanceHint;
   /** 面板左栏要播和桌面上同一段动画，所以动作表也得带过来。 */
   actions: ActionView[];
   /** 当前在播的动作名；面板据此切视频。 */
@@ -1056,6 +1104,8 @@ export interface ProactiveStatus {
   enabled: boolean;
   /** 本次会话是否被用户暂停（不落盘）。 */
   paused: boolean;
+  /** 定时观察间隔（分钟）；0 表示只靠生命周期事件触发。 */
+  intervalMin?: number;
   last?: {
     at: number;
     ok: boolean;
@@ -1184,7 +1234,12 @@ export interface DiagnosticsExportResult {
 /** 面板 → 主。白名单，渲染层拿不到 ipcRenderer 本身。 */
 export type AuthorizationStatusView = "available" | "consumed" | "revoked" | "expired";
 
-/** 一次性窗口授权的展示状态；不包含截图或窗口内容。 */
+/** 授权怎么被使用：一次性机会，或可反复使用的持续授权。 */
+export type AuthorizationUsageView = "once" | "standing";
+/** 授权范围：只看指定窗口，或允许整屏截图。 */
+export type AuthorizationScopeView = "window" | "screen";
+
+/** 观察授权的展示状态；不包含截图或窗口内容。 */
 export interface AuthorizationView {
   id: string;
   status: AuthorizationStatusView;
@@ -1195,6 +1250,9 @@ export interface AuthorizationView {
   issuedAt: number;
   expiresAt: number;
   consumedAt?: number;
+  usage: AuthorizationUsageView;
+  scope: AuthorizationScopeView;
+  lastUsedAt?: number;
 }
 
 /** 可观察窗口的展示信息；不包含缩略图或窗口内容。 */
@@ -1240,7 +1298,7 @@ export interface DebugBridge {
   proposeInitiative(): Promise<InitiativeProposalResult>;
   /** 调试：列出当前可观察窗口；可能触发系统屏幕录制权限询问。 */
   listWindows(): Promise<WindowSourceView[]>;
-  /** 当前角色的一次性窗口授权列表。 */
+  /** 当前角色已配置的观察授权列表。 */
   listAuthorizations(): Promise<AuthorizationView[]>;
   /** 当前角色的对话记录与模型可用状态。 */
   getChat(): Promise<ChatView>;
@@ -1258,6 +1316,8 @@ export interface DebugBridge {
   bindRolePackage(roleId: string, packageId: string): Promise<DebugStatus>;
   /** 开关“允许角色主动行动”。 */
   setProactive(on: boolean): Promise<DebugStatus>;
+  /** 定时主动观察间隔（分钟）；0 = 只靠生命周期事件触发。 */
+  setProactiveInterval(minutes: number): Promise<DebugStatus>;
   /** 暂停/恢复本次会话的主动性。 */
   setProactivePaused(paused: boolean): Promise<DebugStatus>;
   /** 忽略这次机会。 */
@@ -1277,12 +1337,16 @@ export interface DebugBridge {
   /** 发送一句对话；只返回文本，不执行任何动作。 */
   sendChat(text: string): Promise<ChatSendResult>;
   clearChat(): Promise<ChatView>;
-  /** 为一个可见窗口授予一次观察机会。 */
-  grantWindowAuthorization(target: string): Promise<AuthorizationView>;
-  /** 撤销一次尚未使用的授权。 */
+  /** 授予观察授权：默认持续授权（可反复看）；`usage: "once"` 为一次性机会。 */
+  grantWindowAuthorization(
+    target: string,
+    options?: { scope?: AuthorizationScopeView; usage?: AuthorizationUsageView },
+  ): Promise<AuthorizationView>;
+  /** 撤销一份尚未失效的授权。 */
   revokeAuthorization(id: string): Promise<AuthorizationView | undefined>;
   getStatus(): Promise<DebugStatus>;
-  onStatus(cb: (s: DebugStatus) => void): void;
+  /** 订阅状态推送；返回取消订阅函数。 */
+  onStatus(cb: (s: DebugStatus) => void): () => void;
   navigate(view: PanelView): Promise<DebugStatus>;
   /** 读取任意已装角色的完整视图（场景/动作），给状态树用。 */
   loadCharacterDetail(id: string): Promise<CharacterView | undefined>;
@@ -1291,6 +1355,10 @@ export interface DebugBridge {
   setTheme(theme: ThemePref): Promise<DebugStatus>;
   /** 切换配色皮肤或背景纹理；只传需要修改的字段。 */
   setAppearance(patch: AppearancePatch): Promise<DebugStatus>;
+  /** 切换数字人时是否采用角色包附带的主题定调。 */
+  setFollowRoleAppearance(on: boolean): Promise<DebugStatus>;
+  /** 立即采用当前角色的主题定调，并打开跟随。 */
+  useRoleAppearance(): Promise<DebugStatus>;
   setScale(pos: number): Promise<DebugStatus>;
   setAutostart(on: boolean): Promise<DebugStatus>;
   setShowPet(on: boolean): Promise<DebugStatus>;
@@ -1381,8 +1449,8 @@ export interface DebugBridge {
    * 返回 `restarted` 为真时进程正在退出，调用方不要再碰 DOM。
    */
   rollbackUpdate(): Promise<ApplyResult>;
-  /** 主进程发来的一句回执（双击坏包、切换失败之类，界面上必须有解释）。 */
-  onToast(cb: (t: { text: string; kind: ToastKind }) => void): void;
+  /** 主进程发来的一句回执（双击坏包、切换失败之类，界面上必须有解释）；返回取消订阅函数。 */
+  onToast(cb: (t: { text: string; kind: ToastKind }) => void): () => void;
   /** 无 Agent 时自动轮换基础场景动作。 */
   setAutoPlay(on: boolean): Promise<DebugStatus>;
   /** 开关 Agent 接入总闸。 */

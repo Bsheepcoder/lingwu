@@ -5,10 +5,11 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 
-import type { PetCommand, PetBridge } from "../shared/ipc";
+import type { ContentAnchor, PetChatSendResult, PetChatView, PetCommand, PetBridge } from "../shared/ipc";
 
 const bridge: PetBridge = {
-  reportContentSize: (size) => ipcRenderer.send("pet:content-size", size),
+  reportContentSize: (size, anchor?: ContentAnchor) =>
+    ipcRenderer.send("pet:content-size", size, anchor),
   reportVideoHitbox: (hitbox) => ipcRenderer.send("pet:video-hitbox", hitbox),
   beginWindowMove: () => ipcRenderer.send("pet:drag-begin"),
   moveWindow: () => ipcRenderer.send("pet:drag-move"),
@@ -16,8 +17,15 @@ const bridge: PetBridge = {
   openMenu: () => ipcRenderer.send("pet:open-menu"),
   openPanel: (view) => ipcRenderer.send("pet:open-panel", view),
   hidePet: () => ipcRenderer.send("pet:hide"),
+  setComposerOpen: (open) => ipcRenderer.send("pet:composer-open", open),
+  getChat: () => ipcRenderer.invoke("pet:chat") as Promise<PetChatView>,
+  sendChat: (text) => ipcRenderer.invoke("pet:chat-send", text) as Promise<PetChatSendResult>,
   onCommand: (cb) => {
-    ipcRenderer.on("pet:command", (_e, cmd: PetCommand) => cb(cmd));
+    const listener = (_e: unknown, cmd: PetCommand): void => cb(cmd);
+    ipcRenderer.on("pet:command", listener);
+    return () => {
+      ipcRenderer.removeListener("pet:command", listener);
+    };
   },
   getCharacter: () => ipcRenderer.invoke("pet:character"),
 };

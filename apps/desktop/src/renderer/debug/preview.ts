@@ -320,6 +320,7 @@ function initialStatus(
       groups: SUMMARY.groups,
       scenes: SCENES,
       portrait: SUMMARY.portrait,
+      appearance: { themeId: "glass", accentId: "ether", mode: "dark" },
       actions: ALL_ACTIONS,
       actionFile: ACTIONS.idle![0]!.name,
       actionId: ACTIONS.idle![0]!.id,
@@ -959,6 +960,9 @@ export function createPreviewBridge(): PreviewBridge {
     targetName?: string;
     issuedAt: number;
     expiresAt: number;
+    usage: "once" | "standing";
+    scope: "window" | "screen";
+    lastUsedAt?: number;
   }[] = [];
 
   const bridge: DebugBridge = {
@@ -1003,15 +1007,20 @@ export function createPreviewBridge(): PreviewBridge {
     async listAuthorizations() {
       return [...previewAuthorizations];
     },
-    async grantWindowAuthorization(target: string) {
+    async grantWindowAuthorization(
+      target: string,
+      options?: { scope?: "window" | "screen"; usage?: "once" | "standing" },
+    ) {
       const item = {
         id: `auth-preview-${previewAuthorizations.length + 1}`,
         status: "available" as const,
         actionId: "window.observe",
         target,
-        targetName: "预览窗口",
+        targetName: target.startsWith("screen:") ? "整屏" : "预览窗口",
         issuedAt: Date.now(),
-        expiresAt: Date.now() + 10 * 60_000,
+        expiresAt: Date.now() + 24 * 60 * 60_000,
+        usage: options?.usage === "once" ? ("once" as const) : ("standing" as const),
+        scope: options?.scope === "screen" || target.startsWith("screen:") ? ("screen" as const) : ("window" as const),
       };
       previewAuthorizations = [item, ...previewAuthorizations];
       return item;
@@ -1357,7 +1366,20 @@ export function createPreviewBridge(): PreviewBridge {
       status = {
         ...status,
         settings: { ...status.settings, proactive: on },
-        proactive: { enabled: on, paused: false },
+        proactive: { enabled: on, paused: false, intervalMin: status.proactive?.intervalMin ?? 0 },
+      };
+      emit();
+      return snapshot();
+    },
+    async setProactiveInterval(minutes: number) {
+      status = {
+        ...status,
+        settings: { ...status.settings, proactiveIntervalMin: minutes },
+        proactive: {
+          enabled: status.proactive?.enabled ?? false,
+          paused: status.proactive?.paused ?? false,
+          intervalMin: minutes,
+        },
       };
       emit();
       return snapshot();
@@ -1447,8 +1469,12 @@ export function createPreviewBridge(): PreviewBridge {
     async getStatus(): Promise<DebugStatus> {
       return snapshot();
     },
-    onStatus(cb): void {
+    onStatus(cb): () => void {
       statusListeners.push(cb);
+      return () => {
+        const index = statusListeners.indexOf(cb);
+        if (index >= 0) statusListeners.splice(index, 1);
+      };
     },
     async navigate(view: PanelView): Promise<DebugStatus> {
       status = { ...status, view };
@@ -1472,7 +1498,40 @@ export function createPreviewBridge(): PreviewBridge {
         ...(patch.density ? { density: patch.density } : {}),
         ...(patch.motion ? { motion: patch.motion } : {}),
       });
-      status = { ...status, settings: { ...legacy, appearance } };
+      status = {
+        ...status,
+        settings: { ...legacy, appearance, followRoleAppearance: false },
+      };
+      emit();
+      return snapshot();
+    },
+    async setFollowRoleAppearance(on: boolean): Promise<DebugStatus> {
+      status = {
+        ...status,
+        settings: { ...status.settings, followRoleAppearance: on },
+      };
+      emit();
+      return snapshot();
+    },
+    async useRoleAppearance(): Promise<DebugStatus> {
+      const hint = status.character?.appearance;
+      if (!hint) {
+        toast("这个角色包没有附带主题");
+        return snapshot();
+      }
+      status = {
+        ...status,
+        settings: {
+          ...status.settings,
+          appearance: normalizeAppearance({
+            ...status.settings.appearance,
+            themeId: hint.themeId,
+            accentId: hint.accentId,
+            ...(hint.mode ? { mode: hint.mode } : {}),
+          }),
+          followRoleAppearance: true,
+        },
+      };
       emit();
       return snapshot();
     },
@@ -2000,8 +2059,12 @@ export function createPreviewBridge(): PreviewBridge {
         restarted: false,
       };
     },
-    onToast(cb): void {
+    onToast(cb): () => void {
       toastListeners.push(cb);
+      return () => {
+        const index = toastListeners.indexOf(cb);
+        if (index >= 0) toastListeners.splice(index, 1);
+      };
     },
     async saveModelConfig(input) {
       const previous = status.model;

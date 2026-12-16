@@ -1,18 +1,9 @@
-import {
-  appendFileSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
-import { strToU8, zipSync } from "fflate";
+import { strToU8, zip } from "fflate";
 
 export type DiagnosticLevel = "info" | "warn" | "error";
 
@@ -214,6 +205,9 @@ export class DiagnosticsLog {
   private readonly entries: DiagnosticEntry[] = [];
   private rotationSeq = 0;
   private lastWriteFailure: string | undefined;
+  /** 日志落盘串行队列：所有写入异步执行，不阻塞主进程事件循环。 */
+  private writeChain: Promise<void> = Promise.resolve();
+  private pruned = false;
 
   constructor(options: DiagnosticsOptions) {
     this.directory = options.directory;
@@ -223,7 +217,8 @@ export class DiagnosticsLog {
     this.maxTotalBytes = Math.max(this.maxFileBytes, options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES);
     this.retentionMs = Math.max(0, options.retentionMs ?? DEFAULT_RETENTION_MS);
     this.recentLimit = Math.max(1, options.recentLimit ?? DEFAULT_RECENT_LIMIT);
-    this.prune();
+    this.pruned = true;
+    this.writeChain = this.writeChain.then(() => this.pruneNow());
   }
 
   get activeFile(): string {
@@ -297,7 +292,7 @@ export class DiagnosticsLog {
    * 文件名以 `.jsonl` 结尾，导出诊断包时会连同日志一起收集并再次脱敏；
    * 内容被包装成单行 JSON，原始令牌、Cookie 和用户目录不会落盘。
    */
-  captureSnapshot(prefix: string, label: string, bytes: Uint8Array): string {
+  async captureSnapshot(prefix: string, label: string, bytes: Uint8Array): Promise<string> {
     const safePrefix = prefix.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 32) || "snapshot";
     const safeLabel =
       redactText(path.basename(label), this.homeDir)
@@ -328,24 +323,24 @@ export class DiagnosticsLog {
         content: limitText(content, this.homeDir),
       },
     };
-    mkdirSync(this.directory, { recursive: true });
+    await mkdir(this.directory, { recursive: true });
     const temp = path.join(
       this.directory,
       `.${path.basename(target)}.tmp-${process.pid}-${randomUUID()}`,
     );
     try {
-      writeFileSync(temp, `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });
-      renameSync(temp, target);
+      await writeFile(temp, `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });
+      await rename(temp, target);
     } catch (error) {
-      rmSync(temp, { force: true });
+      await rm(temp, { force: true }).catch(() => undefined);
       throw error;
     }
     return target;
   }
 
-  files(): string[] {
+  async files(): Promise<string[]> {
     try {
-      return readdirSync(this.directory, { withFileTypes: true })
+      return (await readdir(this.directory, { withFileTypes: true }))
         .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
         .map((entry) => path.join(this.directory, entry.name))
         .sort();
@@ -354,16 +349,16 @@ export class DiagnosticsLog {
     }
   }
 
-  exportTo(destination: string): { directory: string; files: string[] } {
-    mkdirSync(destination, { recursive: true });
+  async exportTo(destination: string): Promise<{ directory: string; files: string[] }> {
+    await mkdir(destination, { recursive: true });
     const copied: string[] = [];
-    for (const source of this.files()) {
+    for (const source of await this.files()) {
       const target = path.join(destination, path.basename(source));
-      const sanitized = this.sanitizeLogFile(source);
-      writeFileSync(target, sanitized.content, { encoding: "utf8", mode: 0o600 });
+      const sanitized = await this.sanitizeLogFile(source);
+      await writeFile(target, sanitized.content, { encoding: "utf8", mode: 0o600 });
       copied.push(target);
     }
-    writeFileSync(
+    await writeFile(
       path.join(destination, "manifest.json"),
       JSON.stringify(
         {
@@ -386,17 +381,18 @@ export class DiagnosticsLog {
    * 写入的记录。manifest 只放运行环境与文件清单，不包含用户名、主机名、
    * deviceId 或 userData 绝对路径。
    */
-  exportZip(
+  async exportZip(
     destination: string,
     metadata: DiagnosticBundleMetadata = {},
-  ): DiagnosticBundleResult {
+  ): Promise<DiagnosticBundleResult> {
     const exportedAt = new Date(this.now()).toISOString();
     const entries: Record<string, Uint8Array> = {};
     const files: Array<{ name: string; bytes: number; entries: number }> = [];
     let totalEntries = 0;
-    for (const source of this.files()) {
+    await this.flush();
+    for (const source of await this.files()) {
       const name = redactText(path.basename(source), this.homeDir);
-      const sanitized = this.sanitizeLogFile(source);
+      const sanitized = await this.sanitizeLogFile(source);
       const bytes = strToU8(sanitized.content);
       entries[name] = bytes;
       files.push({ name, bytes: bytes.byteLength, entries: sanitized.entries });
@@ -420,33 +416,38 @@ export class DiagnosticsLog {
       files,
     };
     entries["manifest.json"] = strToU8(JSON.stringify(manifest, null, 2));
-    const zip = Buffer.from(
-      zipSync(entries, { level: 6, mtime: new Date(this.now()) }),
+    const zipBytes = Buffer.from(
+      await new Promise<Uint8Array>((resolve, reject) => {
+        zip(entries, { level: 6, mtime: new Date(this.now()) }, (error, data) => {
+          if (error) reject(error);
+          else resolve(data);
+        });
+      }),
     );
     const directory = path.dirname(destination);
     const temp = path.join(
       directory,
       `.${path.basename(destination)}.tmp-${process.pid}-${randomUUID()}`,
     );
-    mkdirSync(directory, { recursive: true });
+    await mkdir(directory, { recursive: true });
     try {
-      writeFileSync(temp, zip, { mode: 0o600 });
-      renameSync(temp, destination);
+      await writeFile(temp, zipBytes, { mode: 0o600 });
+      await rename(temp, destination);
     } catch (error) {
-      rmSync(temp, { force: true });
+      await rm(temp, { force: true }).catch(() => undefined);
       throw error;
     }
     return {
       path: destination,
-      bytes: zip.byteLength,
+      bytes: zipBytes.byteLength,
       files: files.map((file) => file.name),
       entries: totalEntries,
       exportedAt,
     };
   }
 
-  private sanitizeLogFile(source: string): { content: string; entries: number } {
-    const raw = readFileSync(source, "utf8");
+  private async sanitizeLogFile(source: string): Promise<{ content: string; entries: number }> {
+    const raw = await readFile(source, "utf8");
     const lines: string[] = [];
     for (const line of raw.split(/\r?\n/)) {
       if (!line.trim()) continue;
@@ -467,30 +468,38 @@ export class DiagnosticsLog {
     };
   }
 
+  /** 排队落盘；失败收敛到 lastWriteFailure，不向业务抛错。 */
   private append(entry: DiagnosticEntry): void {
-    try {
-      mkdirSync(this.directory, { recursive: true });
-      const line = `${JSON.stringify(entry)}\n`;
-      const bytes = Buffer.byteLength(line, "utf8");
-      let size = 0;
+    this.writeChain = this.writeChain.then(async () => {
       try {
-        size = statSync(this.activeFile).size;
-      } catch {
-        size = 0;
+        await mkdir(this.directory, { recursive: true });
+        const line = `${JSON.stringify(entry)}\n`;
+        const bytes = Buffer.byteLength(line, "utf8");
+        let size = 0;
+        try {
+          size = (await stat(this.activeFile)).size;
+        } catch {
+          size = 0;
+        }
+        if (size > 0 && size + bytes > this.maxFileBytes) await this.rotate();
+        await appendFile(this.activeFile, line, { encoding: "utf8", mode: 0o600 });
+        this.lastWriteFailure = undefined;
+        await this.pruneNow();
+      } catch (error) {
+        this.lastWriteFailure = redactText(
+          error instanceof Error ? error.message : String(error),
+          this.homeDir,
+        );
       }
-      if (size > 0 && size + bytes > this.maxFileBytes) this.rotate();
-      appendFileSync(this.activeFile, line, { encoding: "utf8", mode: 0o600 });
-      this.lastWriteFailure = undefined;
-      this.prune();
-    } catch (error) {
-      this.lastWriteFailure = redactText(
-        error instanceof Error ? error.message : String(error),
-        this.homeDir,
-      );
-    }
+    });
   }
 
-  private rotate(): void {
+  /** 等待已排队日志写完（退出/导出前调用）。 */
+  async flush(): Promise<void> {
+    await this.writeChain;
+  }
+
+  private async rotate(): Promise<void> {
     const stamp = new Date(this.now()).toISOString().replace(/[:.]/g, "-");
     let target: string;
     do {
@@ -499,32 +508,31 @@ export class DiagnosticsLog {
         this.directory,
         `events-${stamp}-${process.pid}-${this.rotationSeq}.jsonl`,
       );
-    } while (this.safeExists(target));
-    renameSync(this.activeFile, target);
+    } while (await this.safeExists(target));
+    await rename(this.activeFile, target);
   }
 
-  private prune(): void {
+  /** 清理过期/超总量日志；失败不影响主流程。 */
+  private async pruneNow(): Promise<void> {
     try {
-      const files = readdirSync(this.directory, { withFileTypes: true })
+      const files = (await readdir(this.directory, { withFileTypes: true }))
         .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-        .map((entry) => {
-          const full = path.join(this.directory, entry.name);
-          try {
-            const info = statSync(full);
-            return { full, name: entry.name, size: info.size, mtimeMs: info.mtimeMs };
-          } catch {
-            return undefined;
-          }
-        })
-        .filter((item): item is { full: string; name: string; size: number; mtimeMs: number } =>
-          Boolean(item),
-        );
-      const cutoff = this.now() - this.retentionMs;
-      const kept: typeof files = [];
+        .map((entry) => ({ full: path.join(this.directory, entry.name), name: entry.name }));
+      const withStat: { full: string; name: string; size: number; mtimeMs: number }[] = [];
       for (const file of files) {
+        try {
+          const info = await stat(file.full);
+          withStat.push({ ...file, size: info.size, mtimeMs: info.mtimeMs });
+        } catch {
+          /* 文件在扫描间被删是正常竞态 */
+        }
+      }
+      const cutoff = this.now() - this.retentionMs;
+      const kept: typeof withStat = [];
+      for (const file of withStat) {
         if (file.mtimeMs < cutoff) {
           try {
-            rmSync(file.full, { force: true });
+            await rm(file.full, { force: true });
           } catch {
             kept.push(file);
           }
@@ -539,7 +547,7 @@ export class DiagnosticsLog {
       for (const file of rotated) {
         if (total <= this.maxTotalBytes) break;
         try {
-          rmSync(file.full, { force: true });
+          await rm(file.full, { force: true });
           total -= file.size;
         } catch {
           /* 仍被占用的旧文件下一轮再试 */
@@ -550,9 +558,9 @@ export class DiagnosticsLog {
     }
   }
 
-  private safeExists(file: string): boolean {
+  private async safeExists(file: string): Promise<boolean> {
     try {
-      statSync(file);
+      await stat(file);
       return true;
     } catch {
       return false;

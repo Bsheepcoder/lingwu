@@ -117,6 +117,7 @@ const dafiyuView = {
   scenes: dafiyuScenes,
   actions: dafiyuActions,
   portrait: PORTRAIT,
+  appearance: { themeId: "glass", accentId: "ether", mode: "dark" },
   actionFile: "放大镜",
   actionId: "dafiyu-work-1",
 };
@@ -154,6 +155,7 @@ const dafiyuSummary = {
     source: "builtin",
     updateUrl: "https://example.invalid/dafiyu.update.json",
     license: "CC-BY-NC-4.0",
+    appearance: { themeId: "glass", accentId: "ether", mode: "dark" },
     legacy: false,
   },
   updateSource: "https://example.invalid/dafiyu.update.json",
@@ -767,9 +769,17 @@ const bridge = new Proxy({
   },
   onStatus(cb) {
     statusListeners.push(cb);
+    return () => {
+      const index = statusListeners.indexOf(cb);
+      if (index >= 0) statusListeners.splice(index, 1);
+    };
   },
   onToast(cb) {
     toastListeners.push(cb);
+    return () => {
+      const index = toastListeners.indexOf(cb);
+      if (index >= 0) toastListeners.splice(index, 1);
+    };
   },
   async navigate(view) {
     record("navigate", [view]);
@@ -845,8 +855,10 @@ const bridge = new Proxy({
     record("listAuthorizations", []);
     return mockAuthorizations.map((item) => ({ ...item }));
   },
-  async grantWindowAuthorization(target) {
-    record("grantWindowAuthorization", [target]);
+  async grantWindowAuthorization(target, options) {
+    record("grantWindowAuthorization", options === undefined ? [target] : [target, options]);
+    const scope = options?.scope === "screen" || String(target).startsWith("screen:") ? "screen" : "window";
+    const usage = options?.usage === "once" ? "once" : "standing";
     const item = {
       id: "auth-mock-" + (mockAuthorizations.length + 1),
       status: "available",
@@ -856,7 +868,9 @@ const bridge = new Proxy({
         ? { targetName: mockWindows.find((entry) => entry.id === target).name }
         : {}),
       issuedAt: Date.now(),
-      expiresAt: Date.now() + 600_000,
+      expiresAt: Date.now() + (usage === "standing" ? 24 * 60 * 60_000 : 600_000),
+      usage,
+      scope,
     };
     mockAuthorizations = [item, ...mockAuthorizations];
     return { ...item };
@@ -1238,6 +1252,8 @@ const bridge = new Proxy({
       density: "comfortable",
       motion: "standard",
     };
+    // 用户手动改主题 = 不再跟随角色定调，与主进程行为一致。
+    const followRoleAppearance = false;
     const appearance = { ...current, version: 2 };
     for (const key of ["themeId", "mode", "accentId", "density", "motion"]) {
       if (patch[key] !== undefined) appearance[key] = patch[key];
@@ -1259,8 +1275,30 @@ const bridge = new Proxy({
     return update({
       settings: {
         ...status.settings,
+        followRoleAppearance,
         appearance,
         ...(patch.pattern ? { pattern: patch.pattern } : {}),
+      },
+    });
+  },
+  async setFollowRoleAppearance(on) {
+    record("setFollowRoleAppearance", [on]);
+    return update({ settings: { ...status.settings, followRoleAppearance: on } });
+  },
+  async useRoleAppearance() {
+    record("useRoleAppearance");
+    return update({
+      settings: {
+        ...status.settings,
+        appearance: {
+          version: 2,
+          themeId: "glass",
+          mode: "dark",
+          accentId: "ether",
+          density: "comfortable",
+          motion: "standard",
+        },
+        followRoleAppearance: true,
       },
     });
   },
@@ -2248,8 +2286,16 @@ try {
     await clickText("#s-theme", "深色");
     await waitFor(`window.__mock.status().settings.appearance.mode === "dark"`);
     assert.equal(await evalJs(`document.documentElement.classList.contains("light")`), false);
+    await waitFor(
+      `document.getElementById("appearance-role-name").textContent === window.__mock.status().roleInstances.find((item) => item.active).identityName`,
+    );
+    await evalJs(`document.querySelector(".appearance-role-use").click()`);
+    await waitFor(`window.__mock.status().settings.appearance.themeId === "glass"`);
+    await waitFor(`document.querySelector('[data-theme-card="glass"]').getAttribute("aria-pressed") === "true"`);
+    assert.equal(await evalJs(`window.__mock.status().settings.followRoleAppearance`), true);
     await evalJs(`document.querySelector('[data-theme-card="organic"]').click()`);
     await waitFor(`window.__mock.status().settings.appearance.themeId === "organic"`);
+    assert.equal(await evalJs(`window.__mock.status().settings.followRoleAppearance`), false);
     assert.equal(await evalJs(`document.documentElement.dataset.theme`), "organic");
     assert.equal(await evalJs(`document.documentElement.dataset.themeRecipe`), "organic");
 
@@ -2290,7 +2336,7 @@ try {
 
     await evalJs(`document.getElementById("cap-window-grant").click()`);
     await waitCall("grantWindowAuthorization");
-    assert.deepEqual((await callsOf("grantWindowAuthorization")).slice(-1)[0].args, ["window:1"]);
+    assert.deepEqual((await callsOf("grantWindowAuthorization")).slice(-1)[0].args[0], "window:1");
     await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("已配置")`);
     assert.match(await evalJs(`document.getElementById("cap-authorization-list").textContent`), /编辑器/);
 
@@ -2298,6 +2344,13 @@ try {
     await waitCall("revokeAuthorization");
     await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("已撤销")`);
     assert.match(await evalJs(`document.getElementById("cap-authorization-feedback").textContent`), /已撤销/);
+
+    // 整屏持续授权：切到整屏范围，授予后可反复观察。
+    await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .segmented-option")).find((el) => el.textContent.includes("整屏")).click()`);
+    await waitFor(`document.getElementById("cap-window-target").value === "screen:primary"`);
+    await evalJs(`document.getElementById("cap-window-grant").click()`);
+    await waitFor(`window.__mock.calls().filter((c) => c.method === "grantWindowAuthorization").at(-1).args[1]?.scope === "screen"`);
+    await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("整屏")`);
   });
 
   await step("对话与能力：发一句、收到回复、查看信息源与能力清单", async () => {
@@ -2982,6 +3035,10 @@ try {
     })()`);
     await waitCall("bindRoleIdentity", 2);
     await waitFor(`document.querySelector(".digital-human-card.active .digital-composition").textContent.includes("稳稳")`);
+    assert.match(
+      await evalJs(`document.querySelector(".digital-human-card.active .digital-composition").textContent`),
+      /定调/,
+    );
 
     await evalJs(`document.querySelector('[data-primary-nav="panel"]').click()`);
     await waitFor(`document.querySelector(".view-panel:not([hidden])")`);

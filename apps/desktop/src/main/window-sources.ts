@@ -15,6 +15,19 @@ export interface WindowSource {
   name: string;
 }
 
+/**
+ * 整屏目标标识。
+ *
+ * 只在“用户明确授予整屏”时才作为授权 target 出现；窗口目录不把它混进
+ * 普通窗口列表里，避免用户一选就误授整屏。
+ */
+export const SCREEN_TARGET_PRIMARY = "screen:primary";
+export const SCREEN_TARGET_ALL = "screen:all";
+
+export function isScreenTarget(target: string): boolean {
+  return target === SCREEN_TARGET_PRIMARY || target === SCREEN_TARGET_ALL;
+}
+
 export interface WindowSourceLister {
   list(): Promise<readonly WindowSource[]>;
 }
@@ -58,6 +71,8 @@ export class WindowCatalog {
    * 列表失败会抛错，不能折叠成 false——上层据此区分“失效”与“暂时无法确认”。
    */
   async isValid(target: string): Promise<boolean> {
+    // 整屏目标永远有效：它不依赖某个窗口是否还开着。
+    if (isScreenTarget(target)) return true;
     const sources = await this.refresh();
     return sources.some((source) => source.id === target);
   }

@@ -6,7 +6,7 @@
  * 做一次“只读元数据、不解压”的预检，确认没超限后再真正解压。
  */
 
-import { unzipSync, type UnzipFileInfo } from "fflate";
+import { unzip, type UnzipFileInfo } from "fflate";
 
 export interface ZipLimits {
   maxEntries: number;
@@ -36,46 +36,64 @@ export class ZipLimitError extends Error {
 export function readZipSafely(
   bytes: Uint8Array,
   limits: ZipLimits = DEFAULT_ZIP_LIMITS,
-): Record<string, Uint8Array> {
-  let entries = 0;
-  let total = 0;
+): Promise<Record<string, Uint8Array>> {
+  return unzipAsyncSafely(bytes, limits);
+}
 
-  try {
-    unzipSync(bytes, {
-      filter: (file: UnzipFileInfo): boolean => {
-        // 目录条目不算文件；返回 false 表示“只读元数据，不要解压”
-        if (file.name.endsWith("/")) return false;
-
-        entries += 1;
-        if (entries > limits.maxEntries) {
-          throw new ZipLimitError(`包内条目过多（${entries} > ${limits.maxEntries}）`);
-        }
-        if (file.originalSize > limits.maxFileBytes) {
-          throw new ZipLimitError(`单个文件过大：${file.name}`);
-        }
-        total += file.originalSize;
-        if (total > limits.maxTotalBytes) {
-          throw new ZipLimitError("包解压后过大（> 200MB）");
-        }
+/**
+ * 异步解压：fflate 在 Node 下走 worker 线程，主进程事件循环不会被大包解码卡住。
+ *
+ * 仍用 `filter` 先做一轮只读元数据的预检（不解压正文），超限直接终止。
+ */
+function unzipAsyncSafely(
+  bytes: Uint8Array,
+  limits: ZipLimits,
+): Promise<Record<string, Uint8Array>> {
+  return new Promise((resolve, reject) => {
+    let entries = 0;
+    let total = 0;
+    let rejected: ZipLimitError | undefined;
+    const filter = (file: UnzipFileInfo): boolean => {
+      // 目录条目不需要：让 fflate 跳过，不解压任何字节
+      if (file.name.endsWith("/")) return false;
+      entries += 1;
+      if (entries > limits.maxEntries) {
+        rejected = new ZipLimitError(`条目过多（${entries} > ${limits.maxEntries}）`);
         return false;
-      },
-    });
-  } catch (e) {
-    if (e instanceof ZipLimitError) throw e;
-    throw new ZipLimitError("不是有效的 zip 文件");
-  }
-
-  if (
-    total > 20 * 1024 * 1024 &&
-    bytes.byteLength > 0 &&
-    total / bytes.byteLength > limits.maxRatio
-  ) {
-    throw new ZipLimitError("压缩比异常，疑似 zip 炸弹");
-  }
-
-  try {
-    return unzipSync(bytes);
-  } catch {
-    throw new ZipLimitError("不是有效的 zip 文件");
-  }
+      }
+      if (file.originalSize > limits.maxFileBytes) {
+        rejected = new ZipLimitError(`单个文件过大：${file.name}`);
+        return false;
+      }
+      total += file.originalSize;
+      if (total > limits.maxTotalBytes) {
+        rejected = new ZipLimitError("解压后总大小超过上限（200MB）");
+        return false;
+      }
+      return true;
+    };
+    try {
+      unzip(bytes, { filter }, (error, files) => {
+        if (rejected) {
+          reject(rejected);
+          return;
+        }
+        if (error) {
+          reject(new ZipLimitError("不是有效的 zip 文件"));
+          return;
+        }
+        if (
+          total > 20 * 1024 * 1024 &&
+          bytes.byteLength > 0 &&
+          total / bytes.byteLength > limits.maxRatio
+        ) {
+          reject(new ZipLimitError("压缩比异常，疑似 zip 炸弹"));
+          return;
+        }
+        resolve(files as Record<string, Uint8Array>);
+      });
+    } catch {
+      reject(new ZipLimitError("不是有效的 zip 文件"));
+    }
+  });
 }

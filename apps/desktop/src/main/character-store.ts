@@ -32,6 +32,7 @@ import {
   type UnifiedState,
 } from "@desktop-pet/core";
 
+import { readCharacterAppearanceHint, type CharacterAppearanceHint } from "../shared/appearance";
 import { mediaUrl } from "./media-url";
 import { writeFileAtomic } from "./atomic-file";
 import { readZipSafely } from "./zip-safe";
@@ -169,6 +170,8 @@ interface Manifest {
   channel?: string;
   /** 可选默认性格预设（16 型之一）。 */
   persona?: string;
+  /** 可选世界气质建议；只引用官方主题。 */
+  appearance?: unknown;
 }
 
 interface StatePackAction {
@@ -194,6 +197,8 @@ interface StatePack {
   channel?: string;
   /** 可选默认性格预设（16 型之一）。 */
   persona?: string;
+  /** 可选世界气质建议；只引用官方主题。 */
+  appearance?: unknown;
 }
 
 export class PackError extends Error {
@@ -254,6 +259,7 @@ interface RawMeta {
   updateUrl?: string;
   license?: string;
   defaultPersona?: PersonaType;
+  appearance?: CharacterAppearanceHint;
 }
 
 interface RawPack {
@@ -388,13 +394,22 @@ function readMeta(json: Record<string, unknown>, warnings: string[]): RawMeta {
   if (personaRaw && !defaultPersona) {
     warnings.push("包里的 persona 不是合法的 16 型预设，已忽略");
   }
+  const appearance = readCharacterAppearanceHint(json.appearance, warnings);
 
   if (json.id !== undefined && !packId) warnings.push("包里的 id 非法，已按一次性角色处理");
   // 旧格式的 version 是格式版本号（数字），不是包版本；只对字符串版本告警
   if (typeof json.version === "string" && json.version.trim() && !version) {
     warnings.push("包里的 version 非法，已忽略");
   }
-  return { packId, version, channel, updateUrl, license, defaultPersona };
+  return {
+    packId,
+    version,
+    channel,
+    updateUrl,
+    license,
+    defaultPersona,
+    ...(appearance ? { appearance } : {}),
+  };
 }
 
 /** 必须在"补空场景"之前调用，否则永远看不出缺了哪个。 */
@@ -655,6 +670,7 @@ function metaOf(raw: RawPack, id: string, source: PackSource): PackMeta {
     updateUrl: raw.meta.updateUrl,
     license: raw.meta.license,
     ...(raw.meta.defaultPersona ? { defaultPersona: raw.meta.defaultPersona } : {}),
+    ...(raw.meta.appearance ? { appearance: raw.meta.appearance } : {}),
     legacy: !raw.meta.packId,
   };
 }
@@ -1072,6 +1088,9 @@ function patchManifest(
   if (character.meta.updateUrl && typeof json.update_url !== "string" && typeof json.update !== "object") {
     json.update = { url: character.meta.updateUrl };
   }
+  if (!json.appearance && character.meta.appearance) {
+    json.appearance = character.meta.appearance;
+  }
   files[key] = new TextEncoder().encode(JSON.stringify(json, null, 2));
   return true;
 }
@@ -1114,6 +1133,7 @@ function reconstructManifest(
     ...(character.meta.channel ? { channel: character.meta.channel } : {}),
     ...(character.meta.license ? { license: character.meta.license } : {}),
     ...(character.meta.updateUrl ? { update: { url: character.meta.updateUrl } } : {}),
+    ...(character.meta.appearance ? { appearance: character.meta.appearance } : {}),
     states,
   };
 }
@@ -1134,7 +1154,7 @@ export async function buildExportPack(character: ImportedCharacter): Promise<Exp
   if (existsSync(archive)) {
     try {
       const original = new Uint8Array(await readFile(archive));
-      const files = readZipSafely(original);
+      const files = await readZipSafely(original);
       const info = inspectEntries(files);
       if (info.meta.packId === id && info.meta.version === version) {
         return {
@@ -1421,7 +1441,7 @@ export async function importPack(
 ): Promise<ImportedCharacter> {
   let files: Record<string, Uint8Array>;
   try {
-    files = readZipSafely(zipBytes);
+    files = await readZipSafely(zipBytes);
   } catch (e) {
     throw new PackError(e instanceof Error ? e.message : "不是有效的 zip 文件", "BAD_ZIP");
   }
@@ -2157,6 +2177,7 @@ export function inspectEntries(files: Record<string, Uint8Array>): {
   meta: RawMeta;
   name: string;
   description: string;
+  appearance?: CharacterAppearanceHint;
   actions: number;
   scenes: { key: string; label: string; required: boolean; actions: number }[];
   warnings: string[];
@@ -2174,6 +2195,7 @@ export function inspectEntries(files: Record<string, Uint8Array>): {
     meta: raw.meta,
     name: raw.name,
     description: raw.description,
+    ...(raw.meta.appearance ? { appearance: raw.meta.appearance } : {}),
     actions: raw.actions.length,
     scenes: raw.scenes.map((s) => ({
       key: s.key,

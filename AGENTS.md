@@ -4,7 +4,12 @@
 
 ## 验证（没有 linter/formatter）
 
-- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 640 项）。
+- 可选长跑压测：`npm run soak -- --minutes 10`（隔离 userData，采样主进程 RSS，增长超过 64MB 或异常时失败；不进常规 CI）。
+- IPC 守卫（`src/main/ipc-guard.ts`）：`pet:*` 只认桌宠页，其余只认面板；未知来源在注册处被拒绝。新增通道无需额外处理，但不要绕过 `ipcMain` 的封装自己 `emit`。
+- 会话权限策略（`src/main/security-policy.ts`）：默认拒绝所有 Web 权限；新增白名单必须显式登记并补单测。
+
+
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 692 项）。
 - 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
 - 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
 
@@ -69,15 +74,15 @@
 - 状态权属在主进程；渲染层只画收到的指令，不持有"当前状态"。
 - 主动链路的进程内入口是 `initiative-service.ts`：只由调试通道 `debug:initiative` 显式触发，默认不自动跑；表现必须走 `StateHost.presentInitiative` → `PresenceCoordinator`，不要另开气泡通道。
 - 内置系统事实在 `system-facts.ts`（时间/空闲/刚回来）：只读、带 `expiresAt`，不采集窗口内容或截图；事实的 `revision` 变化会让晚到方案失效。
-- 一次性授权在 `authorization-store.ts`：只存不透明的窗口目标标识；`consume()` 是唯一消耗入口，成功返回前必须已落盘；撤销/目标失效只改状态，不要绕过存储直接改内存。
-- 窗口观察在 `window-observer.ts`：只接受授权里的 target，先校验目标再消耗，再调用 provider；失败不重试、不退回整屏，provider 返回别的目标要丢弃。
-- Electron 捕获适配在 `desktop-window-capture.ts`：只请求 `window`，永不请求 `screen`；空画面/权限错误直接失败，不换目标。真实捕获需在 macOS/Windows 真机确认屏幕录制权限与窗口标识。
-- 窗口授权界面已迁到能力页「授权」Tab：只做“选窗口 / 授予一次 / 撤销 / 状态显示”，渲染层不直接调用 `desktopCapturer`；授予前必须校验目标仍可见。
+- 观察授权在 `authorization-store.ts`：只存不透明的目标标识（窗口 id 或整屏 `screen:*`）；`consume()` 是唯一使用入口，成功返回前必须已落盘。默认 `usage:"standing"`（持续授权，开一次可反复观察，只记录 `lastUsedAt` 并递增 `revision`），`usage:"once"` 才是一次性消耗。撤销/目标失效只改状态，不要绕过存储直接改内存。
+- 窗口观察在 `window-observer.ts`：只接受授权里的 target，先校验目标再调用 provider；窗口授权不可以拿整屏目标（作用域只能收紧不能放宽），provider 返回别的目标要丢弃。
+- Electron 捕获适配在 `desktop-window-capture.ts`：普通窗口只请求 `window`；只有授权 target 是 `screen:primary`/`screen:all` 时才请求 `screen`。空画面/权限错误直接失败，不换目标。真实捕获需在 macOS/Windows 真机确认屏幕录制权限与窗口标识。
+- 窗口授权界面已迁到能力页「授权」Tab：只做“选目标（窗口或整屏）/ 开启持续授权 / 撤销 / 状态显示”，渲染层不直接调用 `desktopCapturer`；窗口目标授予前必须校验仍可见。
 - 窗口目录在 `window-sources.ts`：只提供 `{id,name}` 与有效性判断；消耗授权前的有效性检查必须强制刷新，不能吃缓存。列表失败与窗口失效要区分，前者不能作废授权。
 - 主动方案来源在 `proposal-source.ts`：模型/假实现只返回 `ModelProposal`，只能选已登记动作；`InitiativeService.propose()` 只裁决、不执行、不消耗授权。
 - 角色对话在 `chat-service.ts` → `ModelService.chat()`：只发性格说明与最近历史，不接工具、不读文件；历史只在内存，切换角色或重启清空。
 - 角色实例可创建/切换/删除（`character-profile-store.ts` + `activeRoleId`）：主动判断、对话、身份都按当前实例解析，不要只用默认实例。
-- 主动触发器在 `main.ts`（`unlock-screen` / `resume` / `user-did-become-active`）→ `InitiativeService.runReturn()`：先绑定角色，再检查会话阻断；观察分支按“校验 → 消耗 → 捕获 → 视觉摘要 → 第二轮只能 bubble.say”执行，失败不重试。
+- 主动触发器在 `main.ts`：`unlock-screen` / `resume` / `user-did-become-active` → `InitiativeService.runReturn()`；定时观察由 `proactiveIntervalMin`（分钟，0 关闭）驱动 `InitiativeService.runTimed()`。两条链路都先绑定角色，再检查会话阻断；观察分支按“校验 → 登记使用 → 捕获 → 视觉摘要 → 第二轮只能 bubble.say”执行，失败不重试。
 - 身份设定存在角色实例上（`character-profile-store.ts` 的 identity* 字段），只进入当前角色的对话提示词；身份页保存后 `status.identity` 与对话上下文同步。
 - 对话回复成功后通过 `onReply` 走进 `StateHost.presentInitiative`，桌宠气泡与对话页共用一条回复；不要另开气泡通道。
 - 面板「能力」页只读：信息源来自 `system-facts.ts`，动作来自 `BUILTIN_ACTIONS`，MCP 目前只展示本机窗口网关与“第三方未开放”；不要在渲染层直接调 `desktopCapturer`。

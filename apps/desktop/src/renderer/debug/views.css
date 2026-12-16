@@ -3452,6 +3452,92 @@
 	white-space: nowrap;
 }
 
+.appearance-role {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	margin-bottom: var(--space-3);
+	padding: var(--space-3);
+	border: var(--hairline-width) solid var(--line);
+	border-radius: var(--radius-md);
+	background: color-mix(in srgb, var(--panel-2) 58%, transparent);
+}
+
+.appearance-role-head {
+	display: flex;
+	align-items: center;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.appearance-role-copy {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	flex: 1;
+}
+
+.appearance-role-label {
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	letter-spacing: var(--label-tracking);
+	text-transform: var(--label-transform);
+}
+
+.appearance-role-name {
+	overflow: hidden;
+	color: var(--fg);
+	font-size: var(--text-body);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.appearance-role-hint {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-caption);
+	line-height: 1.4;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.appearance-role-swatches {
+	display: flex;
+	flex: none;
+	gap: 3px;
+}
+
+.appearance-role-swatch {
+	width: 14px;
+	height: 14px;
+	border-radius: var(--radius-full);
+	box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.appearance-role-follow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+	padding-top: var(--space-2);
+	border-top: var(--hairline-width) solid var(--line);
+}
+
+.appearance-role-follow-title {
+	margin: 0;
+	color: var(--fg);
+	font-size: var(--text-caption);
+	font-weight: 600;
+}
+
+.appearance-role-follow-note {
+	margin: 1px 0 0;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+}
+
 .official-theme-grid {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5403,9 +5489,101 @@
 	border-radius: var(--radius-md);
 	color: var(--fg);
 	font-size: var(--text-body);
-	line-height: 1.55;
+	line-height: 1.6;
+	letter-spacing: 0.006em;
+	text-rendering: optimizeLegibility;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+	animation: chat-message-in var(--dur-move) var(--ease-move);
+}
+
+/* 逐字输出中：行尾挂一个呼吸光标，读起来像正在"说"。 */
+.chat-message.typing::after {
+	content: "";
+	display: inline-block;
+	width: 2px;
+	height: 1em;
+	margin-left: 2px;
+	vertical-align: -0.12em;
+	background: currentColor;
+	opacity: 0.6;
+	animation: chat-caret 1s steps(2, end) infinite;
+}
+
+@keyframes chat-message-in {
+	from {
+		opacity: 0;
+		transform: translateY(var(--page-enter-distance));
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes chat-caret {
+	0%,
+	100% {
+		opacity: 0.15;
+	}
+	50% {
+		opacity: 0.7;
+	}
+}
+
+/* 等待回复：三点呼吸 + 一行说明，替代原来只有"发送中…"的干等。 */
+.chat-typing {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--space-1);
+	padding: 0 var(--space-4) var(--space-1);
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	opacity: 0;
+	height: 0;
+	overflow: hidden;
+	transition:
+		opacity var(--dur-fast) ease,
+		height var(--dur-fast) ease;
+}
+
+.chat-typing[data-on="1"] {
+	height: 22px;
+	opacity: 1;
+}
+
+.chat-typing-dot {
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--primary);
+	animation: chat-dot 1.1s ease-in-out infinite;
+}
+
+.chat-typing-dot:nth-child(2) {
+	animation-delay: 0.15s;
+}
+
+.chat-typing-dot:nth-child(3) {
+	animation-delay: 0.3s;
+}
+
+.chat-typing-label {
+	margin-left: var(--space-1);
+}
+
+@keyframes chat-dot {
+	0%,
+	60%,
+	100% {
+		opacity: 0.35;
+		transform: translateY(0);
+	}
+	30% {
+		opacity: 1;
+		transform: translateY(-2px);
+	}
 }
 
 .chat-message[data-role="user"] {

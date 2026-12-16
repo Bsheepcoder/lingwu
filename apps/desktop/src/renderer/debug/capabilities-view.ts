@@ -173,6 +173,47 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         });
     },
   });
+  // 定时主动观察间隔：0 = 只靠“刚回来”等生命周期机会。
+  const proactiveInterval = h("select", {
+    id: "cap-proactive-interval",
+    class: "text-input",
+    ariaLabel: "定时主动观察间隔",
+  });
+  for (const [value, label] of [
+    ["0", "不定时（只靠刚回来）"],
+    ["5", "每 5 分钟"],
+    ["15", "每 15 分钟"],
+    ["30", "每 30 分钟"],
+    ["60", "每 60 分钟"],
+  ] as const) {
+    const option = h("option", { text: label });
+    option.value = value;
+    proactiveInterval.append(option);
+  }
+  proactiveInterval.addEventListener("change", () => {
+    const minutes = Number(proactiveInterval.value) || 0;
+    proactiveInterval.disabled = true;
+    void ctx.bridge
+      .setProactiveInterval(minutes)
+      .then((status) => {
+        if (status.proactive) applyProactive(status.proactive);
+      })
+      .catch((error) => {
+        ctx.toast(
+          `设置定时观察失败：${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      })
+      .finally(() => {
+        proactiveInterval.disabled = false;
+      });
+  });
+  const proactiveIntervalRow = h(
+    "div",
+    { class: "proactive-actions" },
+    h("span", { class: "setting-sub", text: "定时主动观察" }),
+    proactiveInterval,
+  );
   const proactiveCard = card(
     "settings-group capability-proactive-card",
     h(
@@ -188,6 +229,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     ),
     proactiveNote,
     h("div", { class: "proactive-actions" }, proactivePause, proactiveIgnore),
+    proactiveIntervalRow,
     proactiveFeedback,
   );
 
@@ -222,6 +264,8 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       ? "恢复主动"
       : "暂停本次主动";
     proactiveIgnore.disabled = !proactive.enabled;
+    proactiveInterval.value = String(proactive.intervalMin ?? 0);
+    proactiveInterval.disabled = !proactive.enabled;
     if (!proactive.enabled) {
       proactiveNote.textContent = "已关闭：数字人不会主动观察或开口。";
       return;
@@ -231,7 +275,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       return;
     }
     if (!proactive.last) {
-      proactiveNote.textContent = "已开启：等待下一次“刚回来”的机会。";
+      proactiveNote.textContent = "已开启：等待下一次“刚回来”或定时观察的机会。";
       return;
     }
     const at = timeOf(proactive.last.at);
@@ -398,6 +442,20 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   let selectedWindow: string | undefined;
   let windowsLoaded = false;
   let authBusy = false;
+  /** 授权范围：指定窗口，或整屏（可截图整个屏幕）。 */
+  let grantScope: "window" | "screen" = "window";
+  const capScopeSegmented = segmented<"window" | "screen">({
+    value: "window",
+    ariaLabel: "授权范围",
+    options: [
+      { value: "window", label: "指定窗口" },
+      { value: "screen", label: "整屏" },
+    ],
+    onChange: (value) => {
+      grantScope = value;
+      renderCapWindows();
+    },
+  });
   const capWindowSelect = h("select", {
     id: "cap-window-target",
     class: "text-input binding-select",
@@ -411,7 +469,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   });
   const capWindowGrant = button({
     id: "cap-window-grant",
-    label: "授予一次",
+    label: "开启持续授权",
     variant: "primary",
     disabled: true,
     onClick: () => void grantSelectedWindow(),
@@ -442,12 +500,13 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         ),
       ),
       h("div", { class: "capability-boundary-note" },
-        h("p", { class: "capability-boundary-title", text: "授权给生命周期，而不是给能力页按钮" }),
+        h("p", { class: "capability-boundary-title", text: "开一次持续授权，角色就能反复看" }),
         help(
-          "一次授权绑定当前数字人与一个目标窗口。数字人只有在观察节点选择查看时才会原子消耗；选择不观察、能力页打开或切换角色都不会消耗。未授权时观察能力保持关闭，不会退回整屏，也不会自动重试。",
+          "授权绑定当前数字人。开启「指定窗口」只看那一个窗口；选「整屏」才允许截取整个屏幕。开启后在撤销前可反复观察，撤销立即生效；窗口关闭或授权过期会自动失效。",
         ),
       ),
       divider(),
+      h("div", { class: "window-picker" }, capScopeSegmented.el),
       h(
         "div",
         { class: "window-picker" },
@@ -484,6 +543,24 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   };
   const renderCapWindows = (): void => {
     capWindowSelect.replaceChildren();
+    if (grantScope === "screen") {
+      // 整屏不依赖窗口列表：主屏一张，另给“所有屏幕”的合并选项。
+      capWindowSelect.disabled = false;
+      capWindowRefresh.disabled = true;
+      const primary = h("option", { text: "整屏（主显示器）" });
+      primary.value = "screen:primary";
+      const all = h("option", { text: "整屏（全部显示器）" });
+      all.value = "screen:all";
+      if (!selectedWindow || !selectedWindow.startsWith("screen:")) {
+        selectedWindow = "screen:primary";
+      }
+      if (selectedWindow === "screen:all") all.selected = true;
+      else primary.selected = true;
+      capWindowSelect.append(primary, all);
+      capWindowGrant.disabled = authBusy;
+      return;
+    }
+    capWindowRefresh.disabled = authBusy;
     if (windowItems.length === 0) {
       const empty = h("option", { text: "还没有可观察窗口" });
       empty.value = "";
@@ -512,22 +589,32 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       capAuthList.append(
         h("div", { class: "capability-empty" },
           h("p", { class: "setting-title", text: "当前数字人还没有授权" }),
-          help("选中一个窗口并授予一次机会。它只等待数字人在生命周期里调用。"),
+          help("选一个窗口或整屏，开启持续授权。撤销前角色可以反复观察。"),
         ),
       );
       return;
     }
     for (const item of authorizationItems) {
+      const standing = item.usage === "standing";
+      const scopeLabel = item.scope === "screen" ? "整屏" : "窗口";
+      const targetLabel =
+        item.scope === "screen"
+          ? item.target === "screen:all"
+            ? "整屏（全部显示器）"
+            : "整屏（主显示器）"
+          : (item.targetName ?? "目标窗口（当前不可见）");
       const copy = h("div", { class: "authorization-copy" });
       copy.append(
-        h("p", { class: "setting-title", text: item.targetName ?? "目标窗口（当前不可见）" }),
+        h("p", { class: "setting-title", text: `${targetLabel} · ${scopeLabel}` }),
         h("p", {
           class: "setting-sub",
           text:
             item.status === "available"
-              ? `等待观察节点调用 · ${timeOf(item.issuedAt)} 配置 · ${timeOf(item.expiresAt)} 失效`
+              ? standing
+                ? `持续授权 · ${item.lastUsedAt ? `${timeOf(item.lastUsedAt)} 最近查看 · ` : ""}${timeOf(item.expiresAt)} 失效`
+                : `一次性机会 · ${timeOf(item.issuedAt)} 配置 · ${timeOf(item.expiresAt)} 失效`
               : item.status === "consumed"
-                ? "观察节点已调用并消耗这次机会"
+                ? "一次性机会已被使用"
                 : item.status === "revoked"
                   ? "已由你撤销"
                   : "窗口关闭或授权已过期",
@@ -592,11 +679,14 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     capWindowGrant.disabled = true;
     setAuthFeedback("");
     try {
-      const granted = await ctx.bridge.grantWindowAuthorization(selectedWindow);
+      const granted = await ctx.bridge.grantWindowAuthorization(selectedWindow, {
+        scope: grantScope,
+        usage: "standing",
+      });
       const activeRole = latestStatus?.roleInstances?.find((item) => item.active);
       const roleName = activeRole?.identityName || activeRole?.packageName;
       setAuthFeedback(
-        `已为${roleName ? `「${roleName}」` : "当前数字人"}配置查看「${granted.targetName ?? granted.target}」的一次机会；等待生命周期观察节点调用。`,
+        `已为${roleName ? `「${roleName}」` : "当前数字人"}开启${grantScope === "screen" ? "整屏" : `「${granted.targetName ?? granted.target}」`}的持续观察授权；撤销前可反复观察。`,
         "ok",
       );
       await refreshCapAuthorizations();
@@ -1287,7 +1377,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       row.append(copy, tags);
       actionsList.append(row);
     }
-    windowNote.textContent = `当前数字人窗口授权：可用 ${cap.window.available} 次，已使用 ${cap.window.consumed} 次。观察只能由生命周期的观察节点发起，能力页不直接持有截图能力。`;
+    windowNote.textContent = `当前数字人可用观察授权 ${cap.window.available} 份，已消耗 ${cap.window.consumed} 份。观察由生命周期观察节点或定时观察触发；能力页不直接持有截图。`;
   };
 
   const renderObservation = (observation: ObservationView | undefined): void => {

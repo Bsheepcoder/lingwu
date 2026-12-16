@@ -31,6 +31,7 @@ test("诊断 ZIP 会再次清洗历史日志，manifest 不含用户目录与设
       new Error("Authorization: Bearer abc.def-123 at C:\\Users\\alice\\repo"),
       { token: "ghp_1234567890abcdef", nested: { cookie: "sid=topsecret" } },
     );
+    await log.flush();
     await writeFile(
       path.join(directory, "events-legacy.jsonl"),
       `${JSON.stringify({
@@ -46,7 +47,7 @@ test("诊断 ZIP 会再次清洗历史日志，manifest 不含用户目录与设
     );
 
     const target = path.join(dir, "bundle", "lingwu-diagnostics.zip");
-    const result = log.exportZip(target, {
+    const result = await log.exportZip(target, {
       appVersion: "0.3.7",
       effectiveVersion: "0.3.7",
       packaged: false,
@@ -123,7 +124,7 @@ test("诊断 ZIP 导出失败时不留下临时文件", async () => {
     const target = path.join(dir, "occupied");
     await mkdir(target);
     await assert.rejects(async () => {
-      log.exportZip(target);
+      await log.exportZip(target);
     });
     const leftovers = (await readdir(dir)).filter((name) => name.includes(".tmp-"));
     assert.deepEqual(leftovers, []);
@@ -146,10 +147,10 @@ test("远端故障快照脱敏后随诊断 ZIP 导出", async () => {
         note: "Authorization: Bearer abc.def-123 at C:\\Users\\alice\\repo",
       }),
     );
-    const evidence = log.captureSnapshot("github-sync", "settings.json", snapshot);
+    const evidence = await log.captureSnapshot("github-sync", "settings.json", snapshot);
     assert.equal(path.basename(evidence).endsWith("settings.json.jsonl"), true);
     const target = path.join(dir, "bundle", "lingwu-diagnostics.zip");
-    const result = log.exportZip(target);
+    const result = await log.exportZip(target);
     assert.ok(result.files.includes(path.basename(evidence)));
     const archive = unzipSync(new Uint8Array(await readFile(target)));
     const text = strFromU8(archive[path.basename(evidence)]);

@@ -123,15 +123,23 @@ export class DevPanel {
     this.win.webContents.on("will-prevent-unload", (event) => {
       const owner = this.win;
       if (!owner || owner.isDestroyed()) return;
-      const choice = dialog.showMessageBoxSync(owner, {
-        type: "warning",
-        buttons: ["继续退出", "留在此页"],
-        defaultId: 1,
-        cancelId: 1,
-        message: "有尚未保存的修改",
-        detail: "继续退出会丢失未保存的身份或性格名称修改。",
-      });
-      if (choice === 0) event.preventDefault();
+      // 同步对话框会卡死整个主进程（状态推送/桌宠都停转）；改成异步确认。
+      event.preventDefault();
+      void dialog
+        .showMessageBox(owner, {
+          type: "warning",
+          buttons: ["继续退出", "留在此页"],
+          defaultId: 1,
+          cancelId: 1,
+          message: "有尚未保存的修改",
+          detail: "继续退出会丢失未保存的身份或性格名称修改。",
+        })
+        .then(({ response }) => {
+          if (response !== 0) return;
+          if (!this.win || this.win.isDestroyed()) return;
+          this.discardDraftsAndClose();
+        })
+        .catch(() => undefined);
     });
     // 和桌宠窗同一个坑：`ready-to-show` 不保证会来。两条路都铺。
     this.win.once("ready-to-show", () => this.show());
@@ -165,6 +173,17 @@ export class DevPanel {
 
   getView(): PanelView {
     return this.view;
+  }
+
+  /** 当前面板窗口的 webContents id；窗口未创建时为 undefined（用于 IPC 来源校验）。 */
+  webContentsId(): number | undefined {
+    if (!this.win || this.win.isDestroyed()) return undefined;
+    return this.win.webContents.id;
+  }
+
+  /** 面板窗口是否还开着（macOS 点 Dock 图标时据此重新打开）。 */
+  isOpen(): boolean {
+    return Boolean(this.win && !this.win.isDestroyed());
   }
 
   setView(view: PanelView): Promise<void> {
@@ -282,6 +301,13 @@ export class DevPanel {
 
   close(): void {
     if (this.win && !this.win.isDestroyed()) this.win.close();
+  }
+
+  /** 用户在“未保存修改”确认里选择继续退出时使用：绕过 beforeunload 守卫直接关闭。 */
+  private discardDraftsAndClose(): void {
+    if (!this.win || this.win.isDestroyed()) return;
+    this.win.webContents.removeAllListeners("will-prevent-unload");
+    this.win.close();
   }
 
   minimize(): void {
@@ -430,7 +456,30 @@ export class DevPanel {
     this.cache = undefined;
   }
 
+  /** 正在进行的推送；并发调用合并为一次后续补推，避免重复 build。 */
+  private pushInflight: Promise<void> | undefined;
+  private pushPending = false;
+
   async pushStatus(): Promise<void> {
+    if (!this.win || this.win.isDestroyed()) return;
+    if (this.pushInflight) {
+      // 已有推送在构建：只记一笔“结束了再推一次最新状态”，不并发重复扫盘。
+      this.pushPending = true;
+      return this.pushInflight;
+    }
+    this.pushInflight = this.pushStatusOnce();
+    try {
+      await this.pushInflight;
+    } finally {
+      this.pushInflight = undefined;
+      if (this.pushPending && this.win && !this.win.isDestroyed()) {
+        this.pushPending = false;
+        void this.pushStatus();
+      }
+    }
+  }
+
+  private async pushStatusOnce(): Promise<void> {
     if (!this.win || this.win.isDestroyed()) return;
     const seq = ++this.pushSeq;
     const status = await this.build();

@@ -20,7 +20,7 @@ npm install          # 中国大陆网络慢的话：cp npmrc.example .npmrc
 |---|---|
 | `npm run dev` | 构建并启动（改渲染层会自动重建） |
 | `npm run typecheck` | 三份 tsconfig：core / 主进程 / 渲染层 |
-| `npm test` | 640 项单测（core 68 + 桌面 572） |
+| `npm test` | 692 项单测（core 68 + 桌面 624） |
 | `npm run smoke` | 真窗口 + 逐态截图，需要角色包参数 |
 | `npm run smoke:update` | 热更新端到端：好包热更 + 坏包回滚 |
 | `npm run verify:mock` | 离线 mock 自动化：面板 18 组 + 桌宠 10 组 + 应用更新交互回归 |

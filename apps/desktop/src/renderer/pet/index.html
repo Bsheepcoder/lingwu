@@ -11,41 +11,93 @@
   </head>
   <body>
     <div id="stage" data-empty="1">
-      <video id="a" playsinline muted disablepictureinpicture></video>
-      <video id="b" playsinline muted disablepictureinpicture></video>
-      <div id="pet-ring" class="pet-ring" data-open="0" aria-hidden="true">
-        <button class="ring-btn" data-action="panel" data-label="打开面板" type="button" aria-label="打开面板">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="2" />
-            <path d="M3 9h18M9 9v12" />
-          </svg>
-        </button>
-        <button class="ring-btn" data-action="library" data-label="角色" type="button" aria-label="角色">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m16 6 4 14M12 6v14M8 8v12M4 4v16" />
-          </svg>
-        </button>
-        <button class="ring-btn" data-action="scenes" data-label="场景动作" type="button" aria-label="场景动作">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="2" />
-            <circle cx="9" cy="10" r="2" />
-            <path d="m3 17 5-4 4 3 4-5 5 6" />
-          </svg>
-        </button>
-        <button class="ring-btn" data-action="hide" data-label="隐藏桌宠" type="button" aria-label="隐藏桌宠">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
-            <circle cx="12" cy="12" r="3" />
-            <path d="m3 3 18 18" />
-          </svg>
-        </button>
-        <div id="ring-tip" class="ring-tip" role="tooltip" data-show="0"></div>
+      <!-- 角色本体单独一层：对话框展开时它保持尺寸与位置，只让窗口向上长高 -->
+      <div id="pet-body">
+        <video id="a" playsinline muted disablepictureinpicture></video>
+        <video id="b" playsinline muted disablepictureinpicture></video>
+        <div id="pet-ring" class="pet-ring" data-open="0" aria-hidden="true">
+          <button
+            class="ring-btn"
+            data-action="chat"
+            data-label="和我说句话"
+            type="button"
+            aria-label="和我说句话"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 8.8 8.8 0 0 1-3.6-.8L3 21l1.9-5.4a8.4 8.4 0 1 1 16.1-4.1Z" />
+            </svg>
+          </button>
+          <button class="ring-btn" data-action="panel" data-label="打开面板" type="button" aria-label="打开面板">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path d="M3 9h18M9 9v12" />
+            </svg>
+          </button>
+          <button class="ring-btn" data-action="library" data-label="角色" type="button" aria-label="角色">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m16 6 4 14M12 6v14M8 8v12M4 4v16" />
+            </svg>
+          </button>
+          <button class="ring-btn" data-action="scenes" data-label="场景动作" type="button" aria-label="场景动作">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <circle cx="9" cy="10" r="2" />
+              <path d="m3 17 5-4 4 3 4-5 5 6" />
+            </svg>
+          </button>
+          <button class="ring-btn" data-action="hide" data-label="隐藏桌宠" type="button" aria-label="隐藏桌宠">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+              <path d="m3 3 18 18" />
+            </svg>
+          </button>
+          <div id="ring-tip" class="ring-tip" role="tooltip" data-show="0"></div>
+        </div>
+        <div id="hint">右键导入角色包</div>
+        <div id="pet-bubble" class="pet-bubble" data-show="0" data-tone="default" role="status" aria-live="polite">
+          <div id="pet-bubble-title" class="pet-bubble-title"></div>
+          <div id="pet-bubble-detail" class="pet-bubble-detail" hidden></div>
+        </div>
       </div>
-      <div id="hint">右键导入角色包</div>
-      <div id="pet-bubble" class="pet-bubble" data-show="0" data-tone="default" role="status" aria-live="polite">
-        <div id="pet-bubble-title" class="pet-bubble-title"></div>
-        <div id="pet-bubble-detail" class="pet-bubble-detail" hidden></div>
-      </div>
+
+      <!-- 产品级桌面对话框：默认收起，点角色或悬停菜单里的气泡按钮打开 -->
+      <section id="pet-composer" class="pet-composer" data-open="0" aria-hidden="true">
+        <header class="composer-head">
+          <span class="composer-avatar" aria-hidden="true">
+            <span class="composer-avatar-core"></span>
+          </span>
+          <div class="composer-id">
+            <span id="composer-name" class="composer-name">对话</span>
+            <span id="composer-note" class="composer-note">正在读取…</span>
+          </div>
+          <button id="composer-close" class="composer-close" type="button" aria-label="收起对话">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </header>
+        <div id="composer-log" class="composer-log" role="log" aria-live="polite"></div>
+        <div id="composer-status" class="composer-status" data-state="idle" aria-hidden="true">
+          <span class="typing-dot"></span>
+          <span class="typing-dot"></span>
+          <span class="typing-dot"></span>
+        </div>
+        <form id="composer-form" class="composer-form">
+          <textarea
+            id="composer-input"
+            class="composer-input"
+            rows="1"
+            maxlength="2000"
+            placeholder="和它说句话…（Enter 发送，Esc 收起）"
+          ></textarea>
+          <button id="composer-send" class="composer-send" type="submit" aria-label="发送">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4.5 12 20 4l-5.5 16-3.2-6.4L4.5 12Z" />
+            </svg>
+          </button>
+        </form>
+      </section>
     </div>
     <script src="./pet.js"></script>
   </body>

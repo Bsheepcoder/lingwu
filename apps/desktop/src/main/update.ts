@@ -39,10 +39,11 @@ import {
 } from "./character-store";
 import type { DiagnosticLevel } from "./diagnostics";
 import { readZipSafely } from "./zip-safe";
+import { verifySignature } from "./remote-update";
 import type { ApplyResult, UpdateChanges, UpdateState } from "../shared/ipc";
 
 /** 编译进主进程的版本。热更新后实际生效的版本可能比它新。 */
-export const APP_VERSION = "0.7.0";
+export const APP_VERSION = "0.8.0";
 
 /** 包内必须齐全的文件。缺一个就整包拒绝——不做"部分应用"。 */
 const REQUIRED = [
@@ -84,6 +85,8 @@ interface Manifest {
   requiresRestart?: boolean;
   allowDowngrade?: boolean;
   sha256?: string;
+  /** Ed25519 签名（base64 或 `ed25519:` 前缀）；配置了 trustedKeys 时必填。 */
+  signature?: string;
 }
 
 interface PersistedState {
@@ -251,6 +254,8 @@ export class UpdateService {
       ) => void;
       /** 旧热更新角色被隔离后通知宿主修正当前角色偏好。 */
       onStaleHotCharacters?: (ids: string[]) => void | Promise<void>;
+      /** 本地热更新清单的可选 Ed25519 公钥（PEM）；配置后清单签名必须通过。 */
+      trustedKeys?: readonly string[];
     },
   ) {
     this.state = {
@@ -1319,11 +1324,23 @@ export class UpdateService {
       if (!existsSync(zipPath)) throw new Error(`找不到更新包 ${zipName}`);
 
       const bytes = new Uint8Array(await readFile(zipPath));
-      if (manifest.sha256 && sha256(bytes) !== String(manifest.sha256).toLowerCase()) {
+      // sha256 必填：没有校验和的清单直接拒绝，不能默认信任投递箱里的 zip。
+      if (!manifest.sha256 || !/^[0-9a-f]{64}$/i.test(String(manifest.sha256))) {
+        throw new Error("更新清单缺少合法的 sha256，已拒绝应用");
+      }
+      if (sha256(bytes) !== String(manifest.sha256).toLowerCase()) {
         throw new Error("更新包校验失败（sha256 不符）");
       }
+      // 签名校验为可选：配置了可信公钥就必须验签通过；未配置时只强制 sha256。
+      const trustedKeys = this.opts.trustedKeys ?? [];
+      if (trustedKeys.length > 0) {
+        if (!manifest.signature) throw new Error("更新清单缺少签名，已拒绝应用");
+        if (!verifySignature(bytes, manifest.signature, trustedKeys)) {
+          throw new Error("更新包签名验证失败，已拒绝应用");
+        }
+      }
 
-      const files = this.readZip(bytes);
+      const files = await this.readZip(bytes);
       const plan = planPack(files);
 
       if (!plan.hasRequired) {
@@ -2299,7 +2316,7 @@ export class UpdateService {
   }
 
   /** 解压 + 上限检查。超限一律整包拒绝，不做"截断"。 */
-  private readZip(bytes: Uint8Array): Record<string, Uint8Array> {
+  private readZip(bytes: Uint8Array): Promise<Record<string, Uint8Array>> {
     return readZipSafely(bytes);
   }
 }

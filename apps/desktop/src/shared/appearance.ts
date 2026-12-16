@@ -28,6 +28,19 @@ export interface AppearancePreferences {
   motion: AppearanceMotion;
 }
 
+/**
+ * 角色包自带的「世界气质」建议。
+ *
+ * 只允许引用官方主题与它审核过的强调色，不开放任意色板——主题控制材质、
+ * 空间与对比度，角色只决定「住在哪个世界」。密度和动效属于用户偏好，不在
+ * 这里覆盖。
+ */
+export interface CharacterAppearanceHint {
+  themeId: OfficialThemeId;
+  accentId: string;
+  mode?: "light" | "dark";
+}
+
 interface AccentColors {
   primary: string;
   strong: string;
@@ -373,6 +386,73 @@ export function getOfficialTheme(id: string): OfficialTheme | undefined {
 
 export function isOfficialThemeId(value: unknown): value is OfficialThemeId {
   return typeof value === "string" && THEME_BY_ID.has(value as OfficialThemeId);
+}
+
+/**
+ * 解析角色包里的 appearance 建议。
+ *
+ * 非法主题整段忽略；强调色不属于该主题时回退到主题默认色；明暗不被主题
+ * 支持时保留用户当前模式。所有降级都写进 warnings，导入回执与
+ * `pack:validate --strict` 才能看见。
+ */
+export function readCharacterAppearanceHint(
+  value: unknown,
+  warnings: string[],
+): CharacterAppearanceHint | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    warnings.push("包里的 appearance 不是对象，已忽略");
+    return undefined;
+  }
+  const raw = value as Record<string, unknown>;
+  const theme = getOfficialTheme(String(raw.themeId ?? ""));
+  if (!theme) {
+    warnings.push("包里的 appearance.themeId 不是官方主题，已忽略");
+    return undefined;
+  }
+  let accentId = theme.defaultAccent;
+  if (raw.accentId !== undefined) {
+    const accent = theme.accents.find((item) => item.id === String(raw.accentId));
+    if (accent) accentId = accent.id;
+    else {
+      warnings.push(
+        `包里的 appearance.accentId 不属于「${theme.name}」，已改用 ${theme.defaultAccent}`,
+      );
+    }
+  }
+  let mode: "light" | "dark" | undefined;
+  if (raw.mode !== undefined) {
+    if (raw.mode === "light" || raw.mode === "dark") {
+      if (theme.supportedModes.includes(raw.mode)) mode = raw.mode;
+      else warnings.push(`包里的 appearance.mode 不被「${theme.name}」支持，已保留当前明暗`);
+    } else {
+      warnings.push("包里的 appearance.mode 不合法，已保留当前明暗");
+    }
+  }
+  return { themeId: theme.id, accentId, ...(mode ? { mode } : {}) };
+}
+
+/**
+ * 把角色定调合到当前外观上；已经是同一套时返回 undefined，避免无意义落盘。
+ * 保留用户选择的密度与动效。
+ */
+export function applyCharacterAppearanceHint(
+  current: AppearancePreferences,
+  hint: CharacterAppearanceHint | undefined,
+): AppearancePreferences | undefined {
+  if (!hint) return undefined;
+  const theme = getOfficialTheme(hint.themeId);
+  if (!theme) return undefined;
+  const accentId =
+    theme.accents.find((item) => item.id === hint.accentId)?.id ?? theme.defaultAccent;
+  const mode =
+    hint.mode && theme.supportedModes.includes(hint.mode) ? hint.mode : current.mode;
+  const next = normalizeAppearance({ ...current, themeId: theme.id, accentId, mode });
+  const same =
+    next.themeId === current.themeId &&
+    next.mode === current.mode &&
+    next.accentId === current.accentId;
+  return same ? undefined : next;
 }
 
 export function normalizeAppearance(

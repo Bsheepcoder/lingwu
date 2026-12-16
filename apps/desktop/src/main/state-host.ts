@@ -198,6 +198,7 @@ export class StateHost {
       groups: c.view.groups,
       scenes: c.view.scenes,
       portrait: c.portrait,
+      ...(c.meta.appearance ? { appearance: c.meta.appearance } : {}),
       // 面板左栏要播和桌面同一段，所以动作表和当前动作都带上
       actions: c.view.actions,
       actionFile: this.actionFile,

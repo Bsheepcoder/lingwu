@@ -12,11 +12,11 @@ import {
   desktopCapturer,
   dialog,
   ipcMain,
-  Menu,
   net,
   Notification,
   powerMonitor,
   screen,
+  session,
   shell,
   type MenuItemConstructorOptions,
 } from "electron";
@@ -29,6 +29,8 @@ import {
   BUILTIN_ACTIONS,
   UNIFIED_STATES,
   isPersonaType,
+  type AuthorizationScope,
+  type AuthorizationUsage,
   type Decision,
   type OneTimeAuthorization,
   parsePersonaTraitsPatch,
@@ -56,7 +58,6 @@ import { verifyMcpServer } from "./mcp-verify";
 import { AppTray } from "./tray";
 import { PetWindow } from "./pet-window";
 import { PerceptionService } from "./perception";
-import { capturePngWithTimeout } from "./boot-wait";
 import {
   describeDiagnosticError,
   DiagnosticsLog,
@@ -84,6 +85,7 @@ import { SystemFacts } from "./system-facts";
 import { modelProposalSource } from "./model-proposal-source";
 import { ChatService, type ChatActor } from "./chat-service";
 import { createDesktopWindowCatalog, createDesktopWindowProvider } from "./desktop-window-capture";
+import { isScreenTarget } from "./window-sources";
 import { AuthorizationStore } from "./authorization-store";
 import { AuthorizedWindowObserver } from "./window-observer";
 import { APP_VERSION, UpdateService } from "./update";
@@ -105,6 +107,7 @@ import { PluginVettaService, removeLegacyPluginDownloads } from "./agents/plugin
 import { loadSkillResource, skillWithCharacterContext } from "./character-skill";
 import { buildAgentBubble } from "../shared/bubble";
 import { createCharacterScaffold, createRepoFromCharacter, validateScaffoldInput } from "./character-scaffold";
+import { runSmoke, runUiAudit, runUpdateSmoke } from "./automation";
 import { autoUpdater } from "electron-updater";
 import { AppUpdateService, type UpdaterLike } from "./app-update";
 import { downloadDirectUpdate } from "./app-update-direct";
@@ -122,6 +125,7 @@ import type {
   CaptureObservationResult,
   ChatSendResult,
   ChatView,
+  ContentAnchor,
   IdentityPatch,
   IdentityProfileView,
   IdentityView,
@@ -147,8 +151,19 @@ import type {
   PersonaStudioStatus,
 } from "../shared/ipc";
 import { parseRepoAddress } from "../shared/repo-address";
-import type { PerceptionSnapshot, PlacementCommand } from "../shared/perception";
+import {
+  applyCharacterAppearanceHint,
+  type CharacterAppearanceHint,
+} from "../shared/appearance";
 import { migrateLegacyUserData } from "./user-data-migration";
+import {
+  installIpcGuard,
+  parseContentAnchor,
+  parseContentSize,
+  parseHitbox,
+} from "./ipc-guard";
+import { installPermissionPolicy } from "./security-policy";
+import { installAppMenu, isPanelView, placementOf } from "./app-shell";
 
 /**
  * 测试/冒烟用的数据目录覆盖。必须在任何 `app.getPath("userData")` 之前设置——
@@ -232,6 +247,15 @@ function boot(): void {
 
   const userData = app.getPath("userData");
   const diagnostics = new DiagnosticsLog({ directory: path.join(userData, "diagnostics") });
+
+  // 所有 IPC 统一走来源校验：pet:* 只认桌宠页，其余只认面板。
+  // 身份在调用时读取（窗口可能重建），因此用 thunk 而不是快照。
+  installIpcGuard(ipcMain, () => ({
+    ...(panel?.webContentsId() !== undefined ? { panelWebContentsId: panel.webContentsId() } : {}),
+    ...(pet?.webContentsId() !== undefined ? { petWebContentsId: pet.webContentsId() } : {}),
+  }), (channel, senderId) => {
+    diagnostics.warn("ipc-sender-rejected", { channel, senderId });
+  });
   const windowCatalog = createDesktopWindowCatalog(desktopCapturer);
   const authorizations = new AuthorizationStore(
     path.join(userData, "authorizations.json"),
@@ -365,6 +389,19 @@ function boot(): void {
   }, () => {
     void panel?.pushStatus();
   });
+  /**
+   * 退出前统一冲刷：设置是 400ms debounce 落盘，托盘退出/关窗退出都必须等它写完。
+   * app.exit() 不会触发 before-quit；正常 app.quit() 会走这里。
+   */
+  let quitFlushing = false;
+  app.on("before-quit", (event) => {
+    if (quitFlushing) return;
+    quitFlushing = true;
+    event.preventDefault();
+    void Promise.all([settings.flush(), diagnostics.flush()])
+      .catch(() => undefined)
+      .finally(() => app.quit());
+  });
   const characterProfiles = new CharacterProfileStore(
     path.join(userData, "character-profiles.json"),
     (issue) => {
@@ -389,8 +426,27 @@ function boot(): void {
     }
   };
 
+  /**
+   * 角色包签名公钥来自环境变量；预留接口：正式发布流水线应把公钥编译进产物。
+   * 接受单个 PEM、多个 PEM 组成 JSON 数组，换行可写成 \\n。
+   */
+  function updateTrustedKeys(): readonly string[] {
+    const raw = process.env.PET_UPDATE_KEYS?.trim();
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === "string" && item.includes("BEGIN"));
+      }
+    } catch {
+      /* 非 JSON 就按单个 PEM 处理 */
+    }
+    return raw.includes("BEGIN") ? [raw.replace(/\\n/g, "\n")] : [];
+  }
+
   // 本地热更新：update.json + zip 放在 userData/updates/ 里
   const updates = new UpdateService({
+    trustedKeys: updateTrustedKeys(),
     inboxDir: path.join(userData, "updates"),
     appliedDir: path.join(userData, "update"),
     packaged: app.isPackaged,
@@ -455,6 +511,23 @@ function boot(): void {
   );
 
   host.setAutoEnv({ visible: settings.all().showPet });
+
+  /**
+   * 角色定调只在「跟随角色」开启时改变主题；用户手动选主题会关掉跟随。
+   * 面板与桌宠共用同一条外观下行通道，避免只换一半。
+   */
+  const sendPetAppearance = (): void => {
+    pet?.send({ type: "set-appearance", appearance: settings.all().appearance });
+  };
+  const applyRoleAppearance = (hint: CharacterAppearanceHint | undefined): boolean => {
+    if (!settings.all().followRoleAppearance) return false;
+    const next = applyCharacterAppearanceHint(settings.all().appearance, hint);
+    if (!next) return false;
+    settings.applyRoleAppearance(next);
+    sendPetAppearance();
+    return true;
+  };
+
   const ensureCurrentRole = async (): Promise<void> => {
     const view = host.getView();
     const packageId = view?.id;
@@ -530,6 +603,9 @@ function boot(): void {
       issuedAt: authorization.issuedAt,
       expiresAt: authorization.expiresAt,
       ...(authorization.consumedAt !== undefined ? { consumedAt: authorization.consumedAt } : {}),
+      usage: authorization.usage ?? "once",
+      scope: authorization.scope ?? "window",
+      ...(authorization.lastUsedAt !== undefined ? { lastUsedAt: authorization.lastUsedAt } : {}),
     };
   };
 
@@ -798,7 +874,7 @@ function boot(): void {
             stage: "observe",
             status: "running",
             title: "开始观察已授权窗口",
-            detail: "校验窗口与一次性授权后，只截取目标窗口",
+            detail: "校验窗口与观察授权后，只截取授权目标",
             ...(event.authorizationId ? { actionId: "window.observe" } : {}),
           },
           actor,
@@ -885,8 +961,52 @@ function boot(): void {
   const proactiveStatus = (): ProactiveStatus => ({
     enabled: settings.all().proactive === true,
     paused: initiatives.isPaused(),
+    intervalMin: settings.all().proactiveIntervalMin ?? 0,
     ...(lastProactive ? { last: { ...lastProactive } } : {}),
   });
+
+  /**
+   * 定时主动观察调度器。
+   *
+   * 只做“按间隔敲一次 runTimed”，不做时间窗/潜行判断——那些都在裁决层；
+   * 开关与间隔都读设置，改设置后立即重排，避免等下一次 tick。
+   */
+  let proactiveTimer: NodeJS.Timeout | undefined;
+  const syncProactiveSchedule = (): void => {
+    if (proactiveTimer) clearInterval(proactiveTimer);
+    proactiveTimer = undefined;
+    const { proactive: on, proactiveIntervalMin: minutes } = settings.all();
+    const interval = Math.round((minutes ?? 0) * 60_000);
+    if (!on || interval <= 0) return;
+    proactiveTimer = setInterval(() => {
+      void maybeProactiveTimed();
+    }, interval);
+    proactiveTimer.unref?.();
+  };
+  const maybeProactiveTimed = async (): Promise<void> => {
+    if (!settings.all().proactive || proactiveBusy) return;
+    proactiveBusy = true;
+    try {
+      await ensureCurrentRole();
+      const result = await initiatives.runTimed();
+      lastProactive = {
+        at: Date.now(),
+        ok: result.ok,
+        ...(result.actionId ? { actionId: result.actionId } : {}),
+        ...(result.summary ? { summary: result.summary } : {}),
+        reason: result.reason ?? "accepted",
+      };
+    } catch (error) {
+      lastProactive = {
+        at: Date.now(),
+        ok: false,
+        reason: redactText(error instanceof Error ? error.message : String(error)),
+      };
+    } finally {
+      proactiveBusy = false;
+      void panel?.pushStatus();
+    }
+  };
 
   const chat = new ChatService({
     model,
@@ -1161,15 +1281,15 @@ function boot(): void {
           id: "executor",
           name: "动作执行器",
           role: "能力执行",
-          description: "执行已登记动作；需要授权的动作必须在调用前通过一次性授权守卫。",
+          description: "执行已登记动作；需要授权的动作必须在调用前通过观察授权守卫。",
           source: "Lumi 内置组件",
           state: "ready",
         },
         {
           id: "authorization",
-          name: "一次性授权守卫",
+          name: "观察授权守卫",
           role: "权限门",
-          description: "授权绑定当前数字人与目标窗口，原子消耗；过期、撤销或窗口失效即拒绝。",
+          description: "授权绑定当前数字人与目标窗口或整屏；持续授权可反复使用，过期、撤销或窗口失效即拒绝。",
           source: "Lumi 内置组件",
           state: "ready",
         },
@@ -1293,6 +1413,7 @@ function boot(): void {
     if (!wasCurrent) return;
     host.setCharacter(installed);
     settings.setCharacterId(installed.view.id);
+    applyRoleAppearance(installed.meta.appearance);
     pet?.send({ type: "set-playback", playing: true });
     panel?.invalidateCharacters();
     void panel?.pushStatus();
@@ -1306,8 +1427,9 @@ function boot(): void {
     install: (bytes, expectedPackId, targetId) =>
       importPack(bytes, charactersRoot, { expectedPackId, targetId, source: "remote" }),
     fetchImpl: netFetch,
-    // 内置公钥留空：当前只强制 sha256；将来加签名时在这里放 PEM
-    trustedKeys: [],
+    // 签名公钥：设置为 PET_UPDATE_KEYS（PEM，换行用 \\n 或 JSON 数组）后强制验签；
+    // 未配置时仍只强制 sha256——发布侧签名流水线就绪后在这里注入。
+    trustedKeys: updateTrustedKeys(),
     notify: (title, body) => {
       if (Notification.isSupported()) new Notification({ title, body }).show();
       panel?.toast(`${title}：${body}`);
@@ -1350,6 +1472,7 @@ function boot(): void {
   const applyAgentSettings = async (): Promise<void> => {
     await agents.applySettings();
     syncDshBridge();
+    invalidateAgentPlugins();
   };
   const agentPluginLifecycle = new AgentPluginLifecycle({
     definitions: () => agents.pluginDefinitions(),
@@ -1366,9 +1489,23 @@ function boot(): void {
    * 面板只消费 `plugins`；每个插件的元数据、状态与动作都由各自适配器持有。
    * 统一在一个异步入口组装，避免初始读取与推流拿到不同字段。
    */
+  /**
+   * Agent 状态与插件目录。
+   *
+   * 插件 inspect 会读磁盘（DSH profile / 插件事务恢复），状态推送又可能在一次交互里
+   * 连续触发多次，所以短 TTL（500ms）复用最近一次结果；切换链接/插件动作会显式作废。
+   */
+  let agentPluginsCache: { at: number; value: AgentStatus } | undefined;
+  const invalidateAgentPlugins = (): void => {
+    agentPluginsCache = undefined;
+  };
   const agentStateWithPlugins = async (): Promise<AgentStatus> => {
+    const now = Date.now();
+    if (agentPluginsCache && now - agentPluginsCache.at < 500) {
+      return agentPluginsCache.value;
+    }
     const base = agents.status();
-    return {
+    const value: AgentStatus = {
       ...base,
       plugins: await buildAgentPlugins({
         agents: base,
@@ -1376,6 +1513,8 @@ function boot(): void {
         isPluginInstalled: (id) => agentPluginLifecycle.isInstalled(id),
       }),
     };
+    agentPluginsCache = { at: now, value };
+    return value;
   };
 
   // 应用本体自动更新：GitHub Releases（Bsheepcoder/lingwu）。
@@ -1435,6 +1574,7 @@ function boot(): void {
       if (typeof patch.autostart === "boolean") applyAutostart(patch.autostart);
       if (typeof patch.showPet === "boolean") settings.setShowPet(patch.showPet);
       pet?.send({ type: "set-theme", theme: settings.all().theme });
+      pet?.send({ type: "set-appearance", appearance: settings.all().appearance });
       pet?.send({ type: "set-scale", maxEdge: settings.edge() });
       pet?.setVisible(settings.all().showPet);
       host.setAutoEnv({ visible: settings.all().showPet });
@@ -1445,6 +1585,7 @@ function boot(): void {
       if (!next) return false;
       host.setCharacter(next);
       settings.setCharacterId(next.view.id);
+      applyRoleAppearance(next.meta.appearance);
       await characterUpdates.invalidatePending(next.view.id);
       await panel?.pushStatus();
       return true;
@@ -1473,18 +1614,20 @@ function boot(): void {
       });
     },
     onFailure: (error, failure, snapshot) => {
-      let snapshotFile: string | undefined;
-      if (snapshot) {
-        try {
-          snapshotFile = diagnostics.captureSnapshot("github-sync", failure.file, snapshot);
-        } catch {
-          snapshotFile = undefined;
+      void (async () => {
+        let snapshotFile: string | undefined;
+        if (snapshot) {
+          try {
+            snapshotFile = await diagnostics.captureSnapshot("github-sync", failure.file, snapshot);
+          } catch {
+            snapshotFile = undefined;
+          }
         }
-      }
-      diagnostics.error("github-sync-failed", error, {
-        ...failure,
-        ...(snapshotFile ? { snapshotFile: path.basename(snapshotFile) } : {}),
-      });
+        diagnostics.error("github-sync-failed", error, {
+          ...failure,
+          ...(snapshotFile ? { snapshotFile: path.basename(snapshotFile) } : {}),
+        });
+      })();
     },
   });
 
@@ -1495,6 +1638,7 @@ function boot(): void {
       const character = await importPack(bytes, charactersRoot);
       host.setCharacter(character);
       settings.setCharacterId(character.view.id);
+      applyRoleAppearance(character.meta.appearance);
       await characterUpdates.invalidatePending(character.meta.packId ?? character.view.id);
       pet?.send({ type: "set-playback", playing: true });
       panel?.invalidateCharacters();
@@ -1541,6 +1685,7 @@ function boot(): void {
 
     host.setCharacter(next);
     settings.setCharacterId(next.view.id);
+    applyRoleAppearance(next.meta.appearance);
     return true;
   };
 
@@ -1557,6 +1702,7 @@ function boot(): void {
     if (!next) return false;
     host.setCharacter(next);
     settings.setCharacterId(next.view.id);
+    applyRoleAppearance(next.meta.appearance);
     panel?.invalidateCharacters();
     void panel?.pushStatus();
     return true;
@@ -1606,6 +1752,7 @@ function boot(): void {
   const reapplyPetState = (p: PetWindow): void => {
     p.send({ type: "set-scale", maxEdge: settings.edge() });
     p.send({ type: "set-theme", theme: settings.all().theme });
+    p.send({ type: "set-appearance", appearance: settings.all().appearance });
     const saved = settings.all().position;
     restorePos = saved;
     if (saved) p.moveTo(saved);
@@ -1705,6 +1852,8 @@ function boot(): void {
     diagnostics.info("app-ready");
     handleMediaProtocol();
     installAppMenu();
+    // 渲染层不需要任何 Web 权限：默认全拒绝，新增能力必须走白名单。
+    installPermissionPolicy(session.defaultSession);
 
     await settings.load();
     await characterProfiles.load();
@@ -1784,7 +1933,9 @@ function boot(): void {
        *  2. 让桌宠页恢复播放（导入前可能处于暂停）。
        */
       onCharacterImported: () => {
-        const id = host.getView()?.id;
+        const view = host.getView();
+        const id = view?.id;
+        applyRoleAppearance(host.getCharacter()?.appearance);
         if (id) {
           settings.setCharacterId(id);
           void ensureCurrentRole().then(() => panel?.pushStatus());
@@ -1830,6 +1981,7 @@ function boot(): void {
       current = (await loadInstalled(charactersRoot)) ?? (await loadBuiltinCharacter(builtinRoot));
     }
     if (current) host.setCharacter(current);
+    applyRoleAppearance(current?.meta.appearance);
     await ensureCurrentRole();
     console.log(`[pack] 当前角色：${current ? `${current.view.name}（${current.view.id}）` : "无"}`);
 
@@ -1886,8 +2038,19 @@ function boot(): void {
     app.on("will-quit", () => void agents.stop());
     app.on("will-quit", () => perception?.stop());
     app.on("will-quit", () => appUpdate.stop());
+    app.on("will-quit", () => characterUpdates.stop());
+    app.on("will-quit", () => {
+      if (proactiveTimer) clearInterval(proactiveTimer);
+      proactiveTimer = undefined;
+    });
+    app.on("will-quit", () => {
+      // 退出前再冲一次：任何残留的 debounce 设置与诊断队列都要落盘。
+      void settings.flush();
+      void diagnostics.flush();
+    });
 
     host.start();
+    syncProactiveSchedule();
     // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。
     void agents.start().then(syncDshBridge);
     // 只在打包态且开启自动检查时才会真正排期（dev 态空转无害）。
@@ -1909,7 +2072,10 @@ function boot(): void {
           const currentId = host.getView()?.id;
           if (!currentId) return;
           const next = await loadById(currentId);
-          if (next) host.setCharacter(next);
+          if (next) {
+            host.setCharacter(next);
+            applyRoleAppearance(next.meta.appearance);
+          }
           panel?.invalidateCharacters();
           await panel?.pushStatus();
         })
@@ -1943,17 +2109,18 @@ function boot(): void {
     }
 
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) panel?.open("panel");
+      // 桌宠窗口常驻意味着 getAllWindows() 非空；macOS 点 Dock 仍应重新打开面板。
+      if (!panel?.isOpen()) panel?.open("panel");
     });
 
     // ── 冒烟模式：只用于 CI/本地验证，正常启动不会进这里 ──
     if (process.env.PET_SMOKE_OUT) {
-      await runSmoke(host, pet, panel);
+      await runSmoke({ appRoot, host, pet, panel });
     }
 
     // ── UI 审计：逐视图测量尺寸/溢出/对比度，产出 report.json + 截图 ──
     if (process.env.PET_UI_AUDIT) {
-      await runUiAudit({ outDir: process.env.PET_UI_AUDIT, panel }).catch((e) => {
+      await runUiAudit({ appRoot, outDir: process.env.PET_UI_AUDIT, panel }).catch((e) => {
         console.error(`[ui-audit] 失败：${String(e)}`);
         app.exit(3);
       });
@@ -2100,34 +2267,54 @@ function boot(): void {
     return authorizations.list(roleId).map((item) => authorizationView(item, names));
   });
 
-  ipcMain.handle("authorization:grant", async (_e, raw: unknown): Promise<AuthorizationView> => {
-    const target = typeof raw === "string" ? raw.trim() : "";
-    if (!target) throw new Error("请选择要授权的窗口");
-    const roleId = await currentRoleId();
-    // 授权前必须确认窗口还在；列表失败会抛错，不能把“无法确认”当成可用。
-    const valid = await windowCatalog.isValid(target);
-    if (!valid) throw new Error("目标窗口不可见，请刷新窗口列表");
-    const authorization = await authorizations.issue({
-      characterId: roleId,
-      actionId: "window.observe",
-      target,
-    });
-    const names = await windowNames();
-    const view = authorizationView(authorization, names);
-    lifecycle.record(
-      {
-        stage: "observe",
-        status: "success",
-        title: "配置一次性窗口授权",
-        detail: `已允许观察「${view.targetName ?? target}」一次；角色选择不观察时不会消耗`,
-        target,
-        ...(view.targetName ? { targetName: view.targetName } : {}),
+  ipcMain.handle(
+    "authorization:grant",
+    async (
+      _e,
+      raw: unknown,
+      options?: { scope?: unknown; usage?: unknown },
+    ): Promise<AuthorizationView> => {
+      const target = typeof raw === "string" ? raw.trim() : "";
+      if (!target) throw new Error("请选择要授权的窗口或屏幕");
+      const roleId = await currentRoleId();
+      const scope: AuthorizationScope = options?.scope === "screen" ? "screen" : "window";
+      // 整屏目标不依赖窗口列表；窗口目标必须先确认窗口还在。
+      if (scope === "screen") {
+        if (!isScreenTarget(target)) {
+          throw new Error("整屏授权只能指向 screen:primary 或 screen:all");
+        }
+      } else {
+        const valid = await windowCatalog.isValid(target);
+        if (!valid) throw new Error("目标窗口不可见，请刷新窗口列表");
+      }
+      const usage: AuthorizationUsage = options?.usage === "once" ? "once" : "standing";
+      const authorization = await authorizations.issue({
+        characterId: roleId,
         actionId: "window.observe",
-      },
-      lifecycleActor(),
-    );
-    return view;
-  });
+        target,
+        usage,
+        scope,
+      });
+      const names = await windowNames();
+      const view = authorizationView(authorization, names);
+      lifecycle.record(
+        {
+          stage: "observe",
+          status: "success",
+          title: usage === "standing" ? "开启持续观察授权" : "签发一次性观察机会",
+          detail:
+            usage === "standing"
+              ? `允许角色${scope === "screen" ? "截取整屏" : "查看窗口"}，撤销前可持续观察`
+              : `允许观察${scope === "screen" ? "整屏" : `「${view.targetName ?? target}」`}一次`,
+          target,
+          ...(view.targetName ? { targetName: view.targetName } : {}),
+          actionId: "window.observe",
+        },
+        lifecycleActor(),
+      );
+      return view;
+    },
+  );
 
   ipcMain.handle("authorization:revoke", async (_e, raw: unknown): Promise<AuthorizationView | undefined> => {
     const id = typeof raw === "string" ? raw.trim() : "";
@@ -2231,8 +2418,45 @@ function boot(): void {
         if (changed && !(await settings.flush())) {
           settings.restoreAppearance(appearanceBefore);
           panel?.toast("外观未保存，已保留原来的设置", "error");
+        } else if (changed) {
+          // 用户手动选主题/强调色/明暗 = 不再跟随角色包的建议。
+          settings.setFollowRoleAppearance(false);
+          sendPetAppearance();
         }
       }
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:follow-role-appearance", async (_e, on: unknown) => {
+    if (typeof on === "boolean") settings.setFollowRoleAppearance(on);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:use-role-appearance", async () => {
+    const hint = host.getCharacter()?.appearance;
+    const next = applyCharacterAppearanceHint(settings.all().appearance, hint);
+    if (!next) {
+      if (hint) {
+        // 已经是同一套主题：这次点击表达的是「以后也跟随它」。
+        settings.setFollowRoleAppearance(true);
+        panel?.toast("已跟随当前角色的主题");
+      } else {
+        panel?.toast("这个角色包没有附带主题");
+      }
+      await panel?.pushStatus();
+      return status();
+    }
+    const before = settings.all().appearance;
+    settings.setAppearance(next);
+    if (!(await settings.flush())) {
+      settings.restoreAppearance(before);
+      panel?.toast("外观未保存，已保留原来的设置", "error");
+    } else {
+      settings.setFollowRoleAppearance(true);
+      sendPetAppearance();
     }
     await panel?.pushStatus();
     return status();
@@ -2297,6 +2521,14 @@ function boot(): void {
 
   ipcMain.handle("settings:proactive", async (_e, on: unknown): Promise<DebugStatus> => {
     if (typeof on === "boolean") settings.setProactive(on);
+    syncProactiveSchedule();
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:proactive-interval", async (_e, minutes: unknown): Promise<DebugStatus> => {
+    if (typeof minutes === "number") settings.setProactiveIntervalMin(minutes);
+    syncProactiveSchedule();
     await panel?.pushStatus();
     return status();
   });
@@ -2509,6 +2741,7 @@ function boot(): void {
       if (host.getView()?.id === id) {
         host.setCharacter(restored);
         settings.setCharacterId(restored.view.id);
+        applyRoleAppearance(restored.meta.appearance);
       }
       await characterUpdates.invalidatePending(id);
       panel?.invalidateCharacters();
@@ -2707,7 +2940,10 @@ function boot(): void {
     const current = host.getView();
     if (current) {
       const next = await loadById(current.id);
-      if (next) host.setCharacter(next);
+      if (next) {
+        host.setCharacter(next);
+        applyRoleAppearance(next.meta.appearance);
+      }
     }
     panel?.invalidateCharacters();
     await panel?.pushStatus();
@@ -2731,6 +2967,7 @@ function boot(): void {
       if (loaded) {
         host.setCharacter(loaded);
         settings.setCharacterId(loaded.view.id);
+        applyRoleAppearance(loaded.meta.appearance);
         await ensureCurrentRole();
         pet?.send({ type: "set-playback", playing: true });
       } else {
@@ -2767,6 +3004,7 @@ function boot(): void {
     host.setCharacter(loaded);
     settings.setCharacterId(loaded.view.id);
     settings.setActiveRoleId(role.id);
+    applyRoleAppearance(loaded.meta.appearance);
     await ensureCurrentRole();
     pet?.send({ type: "set-playback", playing: true });
     const identity = characterProfiles.identityForRole(role.id);
@@ -2810,6 +3048,7 @@ function boot(): void {
     if (wasActive) {
       host.setCharacter(loaded);
       settings.setCharacterId(loaded.view.id);
+      applyRoleAppearance(loaded.meta.appearance);
       await ensureCurrentRole();
       pet?.send({ type: "set-playback", playing: true });
     }
@@ -2970,6 +3209,7 @@ function boot(): void {
 
   // ── IPC：Agent 接入（单 Agent 链接） ─────────────────────
   ipcMain.handle("agents:set-enabled", async (_e, on: unknown) => {
+    invalidateAgentPlugins();
     if (typeof on === "boolean") {
       settings.setAgentsEnabled(on);
       await applyAgentSettings();
@@ -2979,6 +3219,7 @@ function boot(): void {
   });
 
   ipcMain.handle("agents:set-link", async (_e, adapterId: unknown) => {
+    invalidateAgentPlugins();
     if (adapterId === null) {
       settings.setAgentLink(null);
       await applyAgentSettings();
@@ -2991,6 +3232,7 @@ function boot(): void {
   });
 
   ipcMain.handle("agents:adapter-enabled", async (_e, id: unknown, on: unknown) => {
+    invalidateAgentPlugins();
     if (typeof id === "string" && typeof on === "boolean") {
       if (on) {
         const result = await agentPluginLifecycle.connect(id);
@@ -3170,7 +3412,8 @@ function boot(): void {
         return { ok: false, cancelled: true, message: "已取消导出" };
       }
       const target = /\.zip$/i.test(picked.filePath) ? picked.filePath : `${picked.filePath}.zip`;
-      const bundle = diagnostics.exportZip(target, {
+      await diagnostics.flush();
+      const bundle = await diagnostics.exportZip(target, {
         appVersion: APP_VERSION,
         effectiveVersion: updates.get().current,
         packaged: app.isPackaged,
@@ -3238,13 +3481,24 @@ function boot(): void {
   });
 
   // ── IPC：桌宠页回执 ──────────────────────────────────
-  ipcMain.on("pet:content-size", (_e, size: { width: number; height: number }) => {
-    pet?.setContentSize(size, restorePos ? "topLeft" : "center");
+  ipcMain.on("pet:content-size", (_e, rawSize: unknown, rawAnchor: unknown) => {
+    // 尺寸来自渲染层：非法值直接丢弃，合法值夹进 64–4096，避免把窗口拉爆。
+    const size = parseContentSize(rawSize);
+    if (!size) return;
+    const anchor = parseContentAnchor(rawAnchor);
+    // 对话框展开用 bottom 锚点：它是运行期交互，不能被启动恢复位置拉回去。
+    if (anchor === "bottom") {
+      pet?.setContentSize(size, "bottom");
+      perception?.notifyPetChanged();
+      return;
+    }
+    pet?.setContentSize(size, anchor ?? (restorePos ? "topLeft" : "center"));
     if (restorePos) pet?.moveTo(restorePos);
     perception?.notifyPetChanged();
   });
 
-  ipcMain.on("pet:video-hitbox", (_e, hitbox: { x: number; y: number; width: number; height: number } | undefined) => {
+  ipcMain.on("pet:video-hitbox", (_e, rawHitbox: unknown) => {
+    const hitbox = parseHitbox(rawHitbox);
     pet?.setVideoHitbox(hitbox);
     perception?.notifyPetChanged();
   });
@@ -3335,6 +3589,22 @@ function boot(): void {
 
   ipcMain.on("pet:hide", () => hidePet(false));
 
+  // 桌面对话框：与面板复用同一条会话，回复仍会走 StateHost 上气泡。
+  ipcMain.on("pet:composer-open", (_e, open: unknown) => {
+    // 渲染层是开合的发起点；主进程只负责切可聚焦/穿透，不回推指令以免自激。
+    pet?.setComposerOpen(open === true);
+    perception?.notifyPetChanged();
+  });
+
+  ipcMain.handle("pet:chat", async (): Promise<ChatView> => chatView());
+
+  ipcMain.handle("pet:chat-send", async (_e, raw: unknown): Promise<ChatSendResult> => {
+    const actor = currentActor();
+    if (!actor) return { ok: false, code: "no_character", message: "还没有角色，先挑一个角色" };
+    const outcome = await chat.send(typeof raw === "string" ? raw : "", actor);
+    return { ...outcome, chat: await chatView() };
+  });
+
   function hidePet(openSettings: boolean): void {
     settings.setShowPet(false);
     pet?.setVisible(false);
@@ -3386,333 +3656,4 @@ function boot(): void {
     void settings.flush();
     if (process.platform !== "darwin") app.quit();
   });
-}
-
-/** 把快照收敛成桌宠页真正会用的那几项。 */
-function placementOf(snapshot: PerceptionSnapshot): PlacementCommand {
-  const display = snapshot.displays.find((d) => d.id === snapshot.pet.displayId);
-  return {
-    edges: snapshot.pet.edges,
-    corner: snapshot.pet.corner,
-    visibleRatio: snapshot.pet.visibleRatio,
-    space: snapshot.pet.space,
-    displayWidth: display?.workArea.width ?? 0,
-    displayHeight: display?.workArea.height ?? 0,
-  };
-}
-
-/** 面板视图的白名单。`unknown` 从 IPC 过来，不能直接信。 */
-function isPanelView(v: unknown): v is PanelView {
-  return (
-    v === "panel" ||
-    v === "chat" ||
-    v === "library" ||
-    v === "tree" ||
-    v === "plugins" ||
-    v === "scenes" ||
-    v === "identity" ||
-    v === "capabilities" ||
-    v === "settings"
-  );
-}
-
-/**
- * macOS 必须有应用菜单：Cmd+Q / Cmd+C / Cmd+V 由菜单 role 提供，
- * 没有菜单这些快捷键全部失效。Windows 上 frameless 窗口看不见菜单，置空无妨。
- */
-function installAppMenu(): void {
-  if (process.platform !== "darwin") {
-    Menu.setApplicationMenu(null);
-    return;
-  }
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      { role: "appMenu" },
-      { role: "editMenu" },
-      { role: "windowMenu" },
-    ]),
-  );
-}
-
-/**
- * UI 审计：把六个视图逐个打开，注入 scripts/ui-probe.js 测量，并存一张截图。
- *
- * 为什么不是"看一眼"：尺寸、溢出、字号、点击目标、对比度都能算出来。
- * 算出来的东西可以复测，肉眼不能。
- */
-async function runUiAudit(opts: { outDir: string; panel: DevPanel | undefined }): Promise<void> {
-  const { mkdir, readFile, writeFile } = await import("node:fs/promises");
-  await mkdir(opts.outDir, { recursive: true });
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-  const panel = opts.panel;
-  if (!panel) {
-    await writeFile(path.join(opts.outDir, "report.json"), JSON.stringify({ error: "面板未就绪" }, null, 2), "utf8");
-    app.exit(1);
-    return;
-  }
-
-  // 审计探针不在安装包里（scripts/ 不进 asar）：打包态跑到这里说明是误用，
-  // 直接说清楚并退出，不要留下一个"进程活着但什么都不做"的悬挂窗口。
-  if (app.isPackaged || !existsSync(path.join(appRoot, "scripts", "ui-probe.js"))) {
-    await writeFile(
-      path.join(opts.outDir, "report.json"),
-      JSON.stringify({ error: "UI 审计只能在开发态运行（需要 scripts/ui-probe.js）" }, null, 2),
-      "utf8",
-    );
-    console.error("[ui-audit] 打包态不支持 UI 审计，请用 npm run audit:ui");
-    app.exit(2);
-    return;
-  }
-
-  const probe = await readFile(path.join(appRoot, "scripts", "ui-probe.js"), "utf8");
-  const views: PanelView[] = ["panel", "chat", "library", "tree", "plugins", "scenes", "capabilities", "settings"];
-  const report: Record<string, unknown>[] = [];
-  const waitForActiveView = async (expected: PanelView, timeoutMs = 2000): Promise<boolean> => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const active = await panel.evaluate(`document.body.dataset.view === ${JSON.stringify(expected)}`);
-      if (active) return true;
-      await wait(50);
-    }
-    return false;
-  };
-  const switchAuditView = async (view: PanelView): Promise<void> => {
-    await panel.setView(view);
-    if (await waitForActiveView(view)) return;
-    await panel.setView(view);
-    if (await waitForActiveView(view)) return;
-    const actual = await panel.evaluate(`document.body.dataset.view || ""`);
-    throw new Error(`切页失败：期望 ${view}，当前 ${String(actual)}`);
-  };
-
-  panel.isolatePointerForAudit();
-  panel.open("panel");
-  await wait(1000);
-
-  // 开机导入留下的回执（双击坏包要靠它解释），在视图切换之前取样
-  const toastAtStart = await panel.evaluate(`(() => {
-    const el = document.getElementById("toast");
-    if (!el) return null;
-    return { hidden: el.hidden, kind: el.dataset.kind || "", text: el.textContent || "" };
-  })()`);
-
-  for (const view of views) {
-    await switchAuditView(view);
-    await wait(650);
-    // 状态树默认是收起的：展开第一条分支，让详情区也进入测量。
-    if (view === "tree") {
-      await panel.evaluate(
-        `document.querySelector(".tree-branch-row")?.click(), true`,
-      );
-      await wait(200);
-    }
-    const data = await panel.evaluate(`(() => {
-${probe}
-})()`);
-    const png = await panel.capturePng();
-    if (png) await writeFile(path.join(opts.outDir, `${view}.png`), png);
-    report.push({ view, data });
-  }
-
-  // 角色页的四个侧边栏 Tab 各自量一遍：身份、性格、角色包、数字人有不同布局。
-  await switchAuditView("library");
-  await wait(250);
-  for (const tab of ["packs", "personas", "identity", "digital-humans"]) {
-    await panel.evaluate(
-      `document.querySelector('[data-role-tab="${tab}"]')?.click(), true`,
-    );
-    await wait(250);
-    const data = await panel.evaluate(`(() => {
-${probe}
-})()`);
-    const png = await panel.capturePng();
-    if (png) await writeFile(path.join(opts.outDir, `library-${tab}.png`), png);
-    report.push({ view: `library/${tab}`, activeView: "library", data });
-  }
-
-  // 新增的设置分类也要量：默认只落在首屏，模型页有独立输入、状态卡与能力按钮。
-  await switchAuditView("settings");
-  await wait(250);
-  await panel.evaluate(
-    `document.querySelector('[data-settings-tab="model"]')?.click(), true`,
-  );
-  await wait(250);
-  const modelSettings = await panel.evaluate(`(() => {
-${probe}
-})()`);
-  const modelPng = await panel.capturePng();
-  if (modelPng) await writeFile(path.join(opts.outDir, "settings-model.png"), modelPng);
-  report.push({
-    view: "settings/model",
-    activeView: "settings",
-    data: modelSettings,
-  });
-
-  // 操作回执：出现要可见、要在窗口内、几秒后要自己消失
-  const toastCheck = await panel.evaluate(`(async () => {
-    const el = document.getElementById("toast");
-    if (!el) return { error: "页面里没有 #toast" };
-    if (typeof window.__toast !== "function") return { error: "没有 __toast 钩子" };
-    window.__toast("这是一条测试回执：导入角色包会在这里回话", "ok");
-    await new Promise((r) => setTimeout(r, 320));
-    const b = el.getBoundingClientRect();
-    const shown = {
-      hidden: el.hidden,
-      on: el.dataset.on,
-      w: Math.round(b.width),
-      h: Math.round(b.height),
-      right: Math.round(b.right),
-      bottom: Math.round(b.bottom),
-      text: el.textContent || "",
-      font: getComputedStyle(el).fontSize,
-    };
-    const shiftsLayout = document.documentElement.scrollHeight > innerHeight + 1;
-    await new Promise((r) => setTimeout(r, 4200));
-    return { shown, shiftsLayout, after: { hidden: el.hidden, on: el.dataset.on } };
-  })()`);
-
-  const payload = { views: report, toastAtStart, toast: toastCheck };
-  await writeFile(path.join(opts.outDir, "report.json"), JSON.stringify(payload, null, 2), "utf8");
-  console.log(`[ui-audit] ${report.length} 个视图 → ${opts.outDir}`);
-  await wait(150);
-  app.exit(0);
-}
-
-/**
- * 更新冒烟：检查 → 应用 → 健康检查 / 回滚，然后把结果写成报告。
- *
- * 为什么必须跑真窗口：回滚能不能兜住坏渲染层，只有"真的把页面加载进去
- * 并等哨兵"才能回答。单测只能证明文件换对了。
- */
-async function runUpdateSmoke(opts: {
-  outDir: string;
-  updates: UpdateService;
-  panel: DevPanel | undefined;
-  apply: () => Promise<ApplyResult>;
-}): Promise<void> {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  await mkdir(opts.outDir, { recursive: true });
-
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-  // 面板要真开着，截图上才能看到横幅
-  opts.panel?.open("panel");
-  await wait(900);
-
-  const checked = await opts.updates.check();
-  // 应用前先量一次提示点：有更新必须看得见，否则"有更新就提示"无从验证
-  const beforeApply = await opts.panel?.evaluate(
-    `(() => {
-      const a = document.getElementById("s-update-action");
-      return {
-        action: a ? (a.textContent || "").trim() : "",
-        dot: !document.getElementById("s-update-dot")?.hidden,
-      };
-    })()`,
-  );
-  const result = await opts.apply();
-  await wait(600);
-
-  const png = await opts.panel?.capturePng();
-  if (png) await writeFile(`${opts.outDir}/panel.png`, png);
-
-  // 设置页的"软件更新"行：必须确认它没有把卡片顶出去、页脚还在
-  opts.panel?.setView("settings");
-  await wait(500);
-  // 设置页现在是分类 Tab，更新行在「更新」页里；先切过去再量。
-  await opts.panel?.evaluate(
-    `document.querySelector('[data-settings-tab="update"]')?.click(), true`,
-  );
-  await wait(250);
-  const settingsPng = await opts.panel?.capturePng();
-  if (settingsPng) await writeFile(`${opts.outDir}/settings.png`, settingsPng);
-
-  // OCR 认不出小字，所以直接问 DOM：那一行到底有没有被排版进来、有没有被裁掉
-  const probe = await opts.panel?.evaluate(
-    `(() => {
-      const d = document.getElementById("s-update-dir");
-      const b = d.getBoundingClientRect();
-      const a = document.getElementById("s-update-action");
-      const scroller = d.closest(".view-scroll");
-      const sr = scroller ? scroller.getBoundingClientRect() : null;
-      const doc = document.documentElement;
-      const scrollTop = scroller ? scroller.scrollTop : 0;
-      return {
-        width: Math.round(b.width),
-        bottom: Math.round(b.bottom),
-        text: d.textContent || "",
-        title: d.title || "",
-        action: a ? (a.textContent || "").trim() : "",
-        dot: !document.getElementById("s-update-dot")?.hidden,
-        // 设置页是内滚的（.view-scroll），"在首屏"不等于"没被裁"：
-        // 换成内容坐标：视口位置 - 容器顶 + 已滚动量 = 它在内容里的绝对底部
-        contentBottom: Math.round(b.bottom - (sr ? sr.top : 0) + scrollTop),
-        contentHeight: scroller ? scroller.scrollHeight : Math.round(doc.scrollHeight),
-        scrollable: scroller ? scroller.scrollHeight > scroller.clientHeight + 1 : false,
-        overflowX: doc.scrollWidth > window.innerWidth + 1,
-        overflowY: doc.scrollHeight > window.innerHeight + 1,
-      };
-    })()`,
-  );
-
-  const report = {
-    checked: {
-      phase: checked.phase,
-      version: checked.version,
-      current: checked.current,
-      changes: checked.changes,
-      error: checked.error,
-    },
-    apply: result,
-    beforeApply,
-    final: opts.updates.get(),
-    settingsRow: probe,
-  };
-  await writeFile(`${opts.outDir}/report.json`, JSON.stringify(report, null, 2), "utf8");
-  console.log("[smoke:update] " + JSON.stringify(report));
-
-  await wait(200);
-  app.exit(0);
-}
-
-/**
- * 冒烟：把 8 个状态逐个灌进去，每个状态截一张 PNG。
- *
- * 这是唯一能证明"真的解出了 alpha 画面"的手段——单测只能证明串到了哪一步。
- */
-async function runSmoke(
-  host: StateHost,
-  pet: PetWindow,
-  panel: DevPanel | undefined,
-): Promise<void> {
-  const outDir = process.env.PET_SMOKE_OUT as string;
-  const { mkdir, writeFile } = await import("node:fs/promises");
-
-  await mkdir(outDir, { recursive: true });
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-  const results: { state: string; group?: string; action?: string; bytes: number }[] = [];
-
-  for (const state of UNIFIED_STATES) {
-    host.apply(state, "smoke");
-    await wait(900); // 让状态机驻留 + 首帧解码完成
-
-    const status = host.status();
-    const png = await capturePngWithTimeout(pet.win);
-    if (png) await writeFile(`${outDir}/${state}.png`, png);
-    results.push({
-      state,
-      group: status.group,
-      action: status.actionFile ?? undefined,
-      bytes: png?.byteLength ?? 0,
-    });
-  }
-
-  await writeFile(`${outDir}/report.json`, JSON.stringify(results, null, 2), "utf8");
-  console.log("[smoke] " + JSON.stringify(results));
-  panel?.pushStatus();
-
-  await wait(300);
-  app.exit(0);
 }

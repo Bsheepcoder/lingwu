@@ -43,6 +43,7 @@ function v2(version, actions) {
     character: "鱼",
     description: "测试角色",
     update: { url: "https://example.test/fish.json" },
+    appearance: { themeId: "glass", accentId: "ether", mode: "dark" },
     states: {
       idle: { label_zh: "待机", actions },
     },
@@ -62,6 +63,7 @@ test("v2 包：带 id/version，装到 characters/<id>，元数据完整", async
     assert.equal(c.meta.packId, "fish");
     assert.equal(c.meta.version, "1.0.0");
     assert.equal(c.meta.updateUrl, "https://example.test/fish.json");
+    assert.deepEqual(c.meta.appearance, { themeId: "glass", accentId: "ether", mode: "dark" });
     assert.equal(c.meta.legacy, false);
     assert.equal(c.updated, false);
 
@@ -188,7 +190,42 @@ test("导出：已安装的 v2 包原样导出，能再次通过校验", async (
     const info = inspectEntries(unzipSync(out.bytes));
     assert.equal(info.meta.packId, "fish");
     assert.equal(info.meta.version, "1.0.0");
+    assert.equal(info.appearance.themeId, "glass");
+    assert.equal(info.appearance.accentId, "ether");
     assert.equal(info.actions, 1);
+  });
+});
+
+test("角色定调：非法主题整段忽略，跨主题强调色回退且保留警告", async () => {
+  await withTmp(async (dir) => {
+    const badTheme = {
+      ...v2("1.0.0", [{ scene: "游", animation: "idle/a.webm", pack_key: "a" }]),
+      appearance: { themeId: "neon-dream", accentId: "whatever" },
+    };
+    const ignored = await importPack(
+      zip({
+        "states.json": JSON.stringify(badTheme),
+        "idle/a.webm": VIDEO,
+      }),
+      dir,
+    );
+    assert.equal(ignored.meta.appearance, undefined);
+    assert.ok(ignored.warnings.some((w) => w.includes("appearance.themeId")));
+
+    const crossAccent = {
+      ...v2("1.0.1", [{ scene: "游", animation: "idle/a.webm", pack_key: "a" }]),
+      appearance: { themeId: "atelier", accentId: "ember", mode: "light" },
+    };
+    const fallback = await importPack(
+      zip({
+        "states.json": JSON.stringify(crossAccent),
+        "idle/a.webm": VIDEO,
+      }),
+      dir,
+    );
+    assert.deepEqual(fallback.meta.appearance, { themeId: "atelier", accentId: "amber" });
+    assert.ok(fallback.warnings.some((w) => w.includes("appearance.accentId")));
+    assert.ok(fallback.warnings.some((w) => w.includes("appearance.mode")));
   });
 });
 

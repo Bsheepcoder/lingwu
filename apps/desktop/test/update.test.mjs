@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync } from "node:fs";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -68,7 +69,9 @@ async function drop(dir, version, files, manifestExtra = {}) {
   const inbox = path.join(dir, "updates");
   await mkdir(inbox, { recursive: true });
   const name = `update-${version}.zip`;
-  await writeFile(path.join(inbox, name), zipSync(files, { level: 6 }));
+  const zip = Buffer.from(zipSync(files, { level: 6 }));
+  await writeFile(path.join(inbox, name), zip);
+  const sha256 = createHash("sha256").update(zip).digest("hex");
   await writeFile(
     path.join(inbox, "update.json"),
     JSON.stringify({
@@ -76,6 +79,7 @@ async function drop(dir, version, files, manifestExtra = {}) {
       releasedAt: "2026-12-03",
       notes: [`更新到 ${version}`],
       files: name,
+      sha256,
       ...manifestExtra,
     }),
     "utf8",
@@ -167,6 +171,76 @@ test("包名带路径：拒绝（不允许把包指向投递箱外）", async ()
     const st = await s.check();
     assert.equal(st.phase, "error");
     assert.match(st.error, /包名非法/);
+  });
+});
+
+test("清单缺少合法 sha256：拒绝应用", async () => {
+  await withTmp(async (dir) => {
+    const inbox = path.join(dir, "updates");
+    await mkdir(inbox, { recursive: true });
+    const name = "update-nosha.zip";
+    await writeFile(path.join(inbox, name), zipSync(required(), { level: 6 }));
+    await writeFile(
+      path.join(inbox, "update.json"),
+      JSON.stringify({ version: NEXT, files: name }),
+      "utf8",
+    );
+
+    const s = service(dir);
+    await s.init();
+    const st = await s.check();
+    assert.equal(st.phase, "error");
+    assert.match(st.error, /sha256/);
+  });
+});
+
+test("配置可信公钥时：缺失签名或签名错误都拒绝应用，正确签名放行", async () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pem = publicKey.export({ type: "spki", format: "pem" }).toString();
+  const signOf = (bytes) => sign(null, bytes, privateKey).toString("base64");
+
+  await withTmp(async (dir) => {
+    // 缺失签名
+    const s = service(dir, { trustedKeys: [pem] });
+    await s.init();
+    await drop(dir, NEXT, required());
+    const noSig = await s.check();
+    assert.equal(noSig.phase, "error");
+    assert.match(noSig.error, /缺少签名/);
+  });
+
+  await withTmp(async (dir) => {
+    // 错误签名
+    const s = service(dir, { trustedKeys: [pem] });
+    await s.init();
+    await drop(dir, NEXT, required(), { signature: Buffer.alloc(64).toString("base64") });
+    const badSig = await s.check();
+    assert.equal(badSig.phase, "error");
+    assert.match(badSig.error, /签名验证失败/);
+  });
+
+  await withTmp(async (dir) => {
+    // 正确签名
+    const inbox = path.join(dir, "updates");
+    await mkdir(inbox, { recursive: true });
+    const name = "update-signed.zip";
+    const zip = Buffer.from(zipSync(required(), { level: 6 }));
+    await writeFile(path.join(inbox, name), zip);
+    await writeFile(
+      path.join(inbox, "update.json"),
+      JSON.stringify({
+        version: NEXT,
+        notes: ["signed"],
+        files: name,
+        sha256: createHash("sha256").update(zip).digest("hex"),
+        signature: signOf(zip),
+      }),
+      "utf8",
+    );
+    const s = service(dir, { trustedKeys: [pem] });
+    await s.init();
+    const ok = await s.check();
+    assert.equal(ok.phase, "available");
   });
 });
 

@@ -7,8 +7,10 @@ import { test } from "node:test";
 import {
   DEFAULT_APPEARANCE,
   OFFICIAL_THEMES,
+  applyCharacterAppearanceHint,
   migrateLegacyAppearance,
   normalizeAppearance,
+  readCharacterAppearanceHint,
   resolveAppearance,
 } from "../dist/shared/appearance.js";
 import { SettingsStore } from "../dist/main/settings.js";
@@ -89,6 +91,50 @@ test("旧皮肤迁移保留明暗意图并落到对应主题", () => {
   assert.equal(migrateLegacyAppearance("light", "tide", true).themeId, "glass");
   assert.equal(migrateLegacyAppearance("auto", "jade", true).mode, "system");
   assert.equal(migrateLegacyAppearance("auto", "violet", true).themeId, "glass");
+});
+
+test("角色定调只引用官方主题，非法值降级并保留用户偏好", () => {
+  const warnings = [];
+  assert.deepEqual(
+    readCharacterAppearanceHint({ themeId: "glass", accentId: "ether", mode: "dark" }, warnings),
+    { themeId: "glass", accentId: "ether", mode: "dark" },
+  );
+  assert.deepEqual(warnings, []);
+
+  assert.equal(readCharacterAppearanceHint({ themeId: "unknown" }, warnings), undefined);
+  assert.deepEqual(
+    readCharacterAppearanceHint({ themeId: "organic", accentId: "ember" }, warnings),
+    { themeId: "organic", accentId: "leaf" },
+  );
+  assert.deepEqual(
+    readCharacterAppearanceHint({ themeId: "atelier", mode: "light" }, warnings),
+    { themeId: "atelier", accentId: "amber" },
+  );
+  assert.ok(warnings.some((w) => w.includes("appearance.themeId")));
+  assert.ok(warnings.some((w) => w.includes("appearance.accentId")));
+  assert.ok(warnings.some((w) => w.includes("appearance.mode")));
+});
+
+test("应用角色定调保留密度与动效，已经是同一套时不重复写", () => {
+  const current = normalizeAppearance({
+    themeId: "native",
+    mode: "light",
+    accentId: "sage",
+    density: "compact",
+    motion: "reduce",
+  });
+  const next = applyCharacterAppearanceHint(current, {
+    themeId: "glass",
+    accentId: "ether",
+    mode: "dark",
+  });
+  assert.equal(next.themeId, "glass");
+  assert.equal(next.mode, "dark");
+  assert.equal(next.accentId, "ether");
+  assert.equal(next.density, "compact");
+  assert.equal(next.motion, "reduce");
+  assert.equal(applyCharacterAppearanceHint(next, { themeId: "glass", accentId: "ether" }), undefined);
+  assert.equal(applyCharacterAppearanceHint(current, undefined), undefined);
 });
 
 test("官方外观修改经设置存储落盘，并在重启后恢复", async () => {

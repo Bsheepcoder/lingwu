@@ -53,8 +53,10 @@ async function setup(dir, over = {}) {
   const auth = await authorizations.issue({
     characterId: "role-1",
     actionId: "window.observe",
-    target: "win-42",
+    target: over.target ?? "win-42",
     ttlMs: 60_000,
+    ...(over.usage ? { usage: over.usage } : {}),
+    ...(over.scope ? { scope: over.scope } : {}),
   });
   const calls = [];
   const provider = {
@@ -78,14 +80,51 @@ async function setup(dir, over = {}) {
   return { authorizations, auth, observer, calls };
 }
 
-test("有效授权：先消耗、再观察，只把授权目标交给能力层", async () => {
+test("有效授权：先登记使用、再观察，只把授权目标交给能力层", async () => {
   await withTmp(async (dir) => {
-    const env = await setup(dir);
+    const env = await setup(dir, { usage: "once" });
     const result = await env.observer.observe(decision(env.auth));
     assert.equal(result.ok, true);
     assert.equal(result.observation.target, "win-42");
     assert.deepEqual(env.calls, ["win-42"]);
     assert.equal(env.authorizations.get(env.auth.id).status, "consumed");
+  });
+});
+
+test("持续授权：可重复观察，不因一次使用作废", async () => {
+  await withTmp(async (dir) => {
+    const env = await setup(dir, { usage: "standing" });
+    const first = await env.observer.observe(decision(env.auth));
+    assert.equal(first.ok, true);
+    assert.equal(env.authorizations.get(env.auth.id).status, "available");
+    assert.ok(env.authorizations.get(env.auth.id).lastUsedAt > 0, "应记录最近使用时间");
+
+    const refreshed = env.authorizations.get(env.auth.id);
+    const second = await env.observer.observe(decision(refreshed));
+    assert.equal(second.ok, true);
+    assert.equal(env.authorizations.get(env.auth.id).status, "available");
+    assert.deepEqual(env.calls, ["win-42", "win-42"]);
+  });
+});
+
+test("整屏授权：可截取整屏；窗口授权不能拿整屏目标", async () => {
+  await withTmp(async (dir) => {
+    const screen = await setup(dir, { usage: "standing", scope: "screen", target: "screen:primary" });
+    const ok = await screen.observer.observe(decision(screen.auth));
+    assert.equal(ok.ok, true);
+    assert.equal(ok.observation.target, "screen:primary");
+
+    const screenTargetWithWindowScope = await setup(dir, {
+      usage: "standing",
+      scope: "window",
+      target: "screen:primary",
+    });
+    const blocked = await screenTargetWithWindowScope.observer.observe(
+      decision(screenTargetWithWindowScope.auth),
+    );
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.reason, "mismatch");
+    assert.deepEqual(screenTargetWithWindowScope.calls, []);
   });
 });
 
@@ -116,9 +155,9 @@ test("暂时无法确认目标窗口时不消耗、不作废授权", async () =>
   });
 });
 
-test("观察实现失败：授权保持已消耗，不自动重试、不退回整屏", async () => {
+test("观察实现失败：一次性授权保持已消耗，不自动重试、不退回整屏", async () => {
   await withTmp(async (dir) => {
-    const env = await setup(dir, { providerError: "截图失败" });
+    const env = await setup(dir, { providerError: "截图失败", usage: "once" });
     const first = await env.observer.observe(decision(env.auth));
     assert.equal(first.ok, false);
     assert.equal(first.reason, "provider_failed");

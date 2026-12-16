@@ -1,11 +1,11 @@
 /**
- * 受限窗口观察能力：只观察用户已经授权的那一个窗口。
+ * 受限观察能力：只观察用户已经授权的那一个目标。
  *
  * 这一层是“能力执行器”，不是表现层：
- *  - 模型只能提交 `window.observe` 这个动作，不能带 target/windowId；
+ *  - 模型只能提交 `window.observe` 这个动作，不能带 target/screen；
  *  - target 只能来自授权存储；
- *  - 先校验窗口仍有效，再原子消耗授权，最后才调用观察实现；
- *  - 失败不重试、不退回整屏；一次授权对应一次尝试。
+ *  - 先校验目标仍有效，再原子消耗/登记使用，最后才调用观察实现；
+ *  - 一次性授权失败不重试；持续授权可以反复使用，直到撤销/过期。
  *
  * 真正的截图/窗口识别由 `WindowObservationProvider` 实现（后续走单一 MCP 网关），
  * 本文件不 import electron，也不接触原始截图，因此可以用假实现完整单测。
@@ -14,6 +14,7 @@
 import { authorizationProblem, type Decision } from "@desktop-pet/core";
 
 import type { AuthorizationStore } from "./authorization-store";
+import { isScreenTarget } from "./window-sources";
 
 export interface WindowObservation {
   /** 必须与授权里的 target 一致；调用方会核对，防止实现方换目标。 */
@@ -94,6 +95,10 @@ export class AuthorizedWindowObserver {
     if (problem) return { ok: false, reason: problem };
 
     if (signal?.aborted) return { ok: false, reason: "cancelled" };
+    // 作用域只能收紧不能放宽：窗口授权不能被用来截整屏。
+    if (authorization.scope === "window" && isScreenTarget(authorization.target)) {
+      return { ok: false, reason: "mismatch" };
+    }
     if (this.options.targetResolver) {
       let valid: boolean;
       try {
@@ -115,7 +120,8 @@ export class AuthorizedWindowObserver {
       }
     }
 
-    // 先消耗、后观察：成功后授权已经落盘，崩溃/重启不会复活。
+    // 先登记使用、后观察：一次性授权的消耗已落盘，崩溃/重启不会复活；
+    // 持续授权只记录最近使用时间，可以继续反复观察。
     const consumed = await this.options.authorizations.consume({
       id: ref.id,
       characterId: decision.identity.characterId,

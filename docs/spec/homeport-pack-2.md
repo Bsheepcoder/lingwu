@@ -51,9 +51,14 @@ v2 只是在旧结构上增加了**身份与版本**，动作/场景结构与 `p
 | `author` / `license` / `homepage` | 否 | 展示与合规用 |
 | `minApp` | 否 | 低于此版本的应用不装（远程更新时校验） |
 | `persona` | 否 | 默认性格预设，16 型之一（如 `ENFP` / `ISTJ`）。只在创建角色实例时作为初值；包升级不覆盖已有性格 |
+| `appearance` | 否 | 角色自带的世界气质建议：`{ themeId, accentId?, mode? }`。只引用官方主题与它审核过的强调色；不写就保持用户当前主题 |
 | `update.url` | 否 | 远程更新清单地址（HTTPS） |
 | `states` | 是 | 场景 → 动作列表，见下 |
 | `portrait` | 否 | 面板头像；也认根目录的 `portrait.png` / `master.png` |
+
+`appearance.themeId` 必填且必须是官方主题（`native` / `glass` / `studio` / `organic` / `atelier` / `lab`）；
+`accentId` 必须属于该主题，非法时回退主题默认色；`mode` 仅接受该主题支持的 `light` / `dark`。
+角色包只提供建议，实际是否采用由用户在「外观」里决定；密度与动效属于用户偏好，角色包不能覆盖。
 
 ## 场景与动作
 

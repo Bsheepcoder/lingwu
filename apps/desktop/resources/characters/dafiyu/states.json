@@ -13,6 +13,11 @@
   },
   "three_view": "three-view.png",
   "portrait": "portrait.png",
+  "appearance": {
+    "themeId": "glass",
+    "accentId": "ether",
+    "mode": "dark"
+  },
   "states": {
     "idle": {
       "label_zh": "待机",

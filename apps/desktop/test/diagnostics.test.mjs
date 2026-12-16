@@ -47,6 +47,7 @@ test("诊断文本与结构化字段都会脱敏令牌、Cookie 和用户目录"
         },
       },
     );
+    await log.flush();
     const text = await readFile(log.activeFile, "utf8");
     assert.ok(!text.includes("alice"));
     assert.ok(!text.includes("abc.def-123"));
@@ -71,6 +72,7 @@ test("日志按 JSONL 落盘，内存保留最近事件且可导出诊断包", a
     log.info("app-boot", { version: "0.3.7" });
     log.warn("slow-request", { ms: 1200 }, "请求耗时较长");
     log.error("sync-failed", new Error("boom"));
+    await log.flush();
 
     const lines = (await readFile(log.activeFile, "utf8")).trim().split("\n");
     assert.equal(lines.length, 3);
@@ -85,7 +87,7 @@ test("日志按 JSONL 落盘，内存保留最近事件且可导出诊断包", a
       ["slow-request", "sync-failed"],
     );
 
-    const exported = log.exportTo(path.join(dir, "bundle"));
+    const exported = await log.exportTo(path.join(dir, "bundle"));
     assert.equal(exported.files.length, 1);
     const manifest = JSON.parse(
       await readFile(path.join(exported.directory, "manifest.json"), "utf8"),
@@ -111,7 +113,8 @@ test("日志按大小轮转并限制总占用", async () => {
       now += 1000;
       log.info(`event-${index}`, { pad: "x".repeat(220) });
     }
-    const files = log.files();
+    await log.flush();
+    const files = await log.files();
     assert.ok(files.length >= 2);
     const sizes = await Promise.all(files.map(async (file) => (await stat(file)).size));
     assert.ok(sizes.reduce((sum, size) => sum + size, 0) <= 700);
@@ -128,11 +131,12 @@ test("超过保留期的旧日志会被清理", async () => {
     await writeFile(old, "{\"event\":\"old\"}\n", "utf8");
     const oldDate = new Date("2026-01-01T00:00:00.000Z");
     await utimes(old, oldDate, oldDate);
-    new DiagnosticsLog({
+    const log = new DiagnosticsLog({
       directory,
       now: () => Date.UTC(2026, 0, 10, 0, 0, 0),
       retentionMs: 24 * 60 * 60 * 1000,
     });
+    await log.flush();
     assert.deepEqual(await readdir(directory), []);
   });
 });
@@ -144,6 +148,7 @@ test("日志目录不可写时记录不会反向抛错", async () => {
     const log = new DiagnosticsLog({ directory: blocked });
     const entry = log.error("write-test", new Error("original"));
     assert.equal(entry.event, "write-test");
+    await log.flush();
     assert.ok(log.lastWriteError);
     assert.equal(log.recent().length, 1);
   });
@@ -165,6 +170,7 @@ test("进程异常处理器记录事件，并支持注销", async () => {
     });
     emitter.emit("uncaughtException", new Error("fatal"), "uncaughtException");
     emitter.emit("unhandledRejection", "reason", Promise.resolve());
+    await log.flush();
     assert.equal(fatal, 1);
     assert.deepEqual(
       log.recent().map((entry) => entry.event),
@@ -173,6 +179,7 @@ test("进程异常处理器记录事件，并支持注销", async () => {
     const before = log.recent().length;
     stop();
     emitter.emit("unhandledRejection", "ignored", Promise.resolve());
+    await log.flush();
     assert.equal(log.recent().length, before);
   });
 });

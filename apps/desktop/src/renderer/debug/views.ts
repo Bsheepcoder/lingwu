@@ -77,6 +77,7 @@ import {
 import { parseRepoAddress, repoAddressOf } from "../../shared/repo-address";
 import { desktopBounds, type PetPresence } from "../../shared/perception";
 import { createLibraryView as createLibraryViewImpl } from "./library-view";
+import { createTypewriter } from "./typewriter";
 
 export interface ViewContext {
   bridge: DebugBridge;
@@ -2851,6 +2852,106 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     restoreTheme,
   );
 
+  const roleAppearance = h("div", { class: "appearance-role" });
+  const roleAppearanceCopy = h("div", { class: "appearance-role-copy" });
+  const roleAppearanceLabel = h("span", {
+    class: "appearance-role-label",
+    text: "角色定调",
+  });
+  const roleAppearanceName = h("span", {
+    class: "appearance-role-name",
+    text: "当前还没有数字人",
+  });
+  roleAppearanceName.id = "appearance-role-name";
+  const roleAppearanceHint = h("span", {
+    class: "appearance-role-hint",
+    text: "角色包可以建议一套世界气质；它只引用官方主题，不会写入任意颜色。",
+  });
+  roleAppearanceCopy.append(roleAppearanceLabel, roleAppearanceName, roleAppearanceHint);
+  const roleAppearanceSwatches = h("span", {
+    class: "appearance-role-swatches",
+    ariaHidden: "true",
+  });
+  const roleAppearanceUse = button({
+    label: "使用它的主题",
+    variant: "field",
+    onClick: () => {
+      void ctx.bridge.useRoleAppearance();
+    },
+  });
+  roleAppearanceUse.classList.add("appearance-role-use");
+  const followRole = toggle({
+    id: "s-follow-role",
+    label: "切换数字人时跟随角色定调",
+    onChange: (on) => void ctx.bridge.setFollowRoleAppearance(on),
+  });
+  const followRoleRow = h("div", { class: "appearance-role-follow" });
+  const followRoleCopy = h("div");
+  followRoleCopy.append(
+    h("p", { class: "appearance-role-follow-title", text: "切换数字人时跟随" }),
+    h("p", {
+      class: "appearance-role-follow-note",
+      text: "只在本机生效；手动改主题会自动关闭跟随。",
+    }),
+  );
+  followRoleRow.append(followRoleCopy, followRole.el);
+  roleAppearance.append(
+    h(
+      "div",
+      { class: "appearance-role-head" },
+      roleAppearanceCopy,
+      roleAppearanceSwatches,
+      roleAppearanceUse,
+    ),
+    followRoleRow,
+  );
+  const renderRoleAppearance = (status: DebugStatus): void => {
+    const activeRole = status.roleInstances?.find((item) => item.active);
+    const name =
+      activeRole?.identityName ||
+      activeRole?.packageName ||
+      status.character?.name ||
+      "当前还没有数字人";
+    roleAppearanceName.textContent = name;
+    const hint = status.character?.appearance;
+    const theme = hint
+      ? OFFICIAL_THEMES.find((item) => item.id === hint.themeId)
+      : undefined;
+    if (!hint || !theme) {
+      roleAppearanceHint.textContent =
+        "这个角色包没有附带世界气质，仍可使用下面的六套官方主题。";
+      roleAppearanceSwatches.replaceChildren();
+      roleAppearanceUse.disabled = true;
+      followRole.set(false);
+      followRole.el.disabled = true;
+      return;
+    }
+    const accent = theme.accents.find((item) => item.id === hint.accentId);
+    const resolved = resolveAppearance(
+      {
+        ...DEFAULT_APPEARANCE,
+        themeId: theme.id,
+        mode: theme.primaryMode,
+        accentId: accent?.id ?? theme.defaultAccent,
+      },
+      theme.primaryMode === "dark",
+    );
+    roleAppearanceHint.textContent = `建议 ${theme.name} · ${
+      accent?.label ?? theme.defaultAccent
+    }${hint.mode ? ` · ${hint.mode === "dark" ? "深色" : "浅色"}` : ""}`;
+    roleAppearanceSwatches.replaceChildren(
+      ...["--panel", "--primary", "--fg"].map((token) => {
+        const swatch = h("span", { class: "appearance-role-swatch" });
+        swatch.style.background = resolved.variables[token] ?? "";
+        return swatch;
+      }),
+    );
+    // 同一套主题时按钮仍有意义：它表示「以后也跟随这个角色」。
+    roleAppearanceUse.disabled = false;
+    followRole.set(status.settings.followRoleAppearance === true);
+    followRole.el.disabled = false;
+  };
+
   const modeControl = segmented<AppearanceMode>({
     value: "system",
     ariaLabel: "明暗模式",
@@ -3013,6 +3114,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       text: "主题改变表面的层次、边界与气质；布局和功能始终一致。点击即可切换。",
     }),
     currentTheme,
+    roleAppearance,
     officialThemeGrid,
     h("h3", { class: "appearance-section-title appearance-custom-title", text: "个性化" }),
     h("p", { class: "appearance-section-note", text: "首屏只需选主题；以下选项按需调整。" }),
@@ -4591,6 +4693,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       const appearancePrefs = normalizeAppearance(status.settings.appearance);
       const activeTheme =
         OFFICIAL_THEMES.find((item) => item.id === appearancePrefs.themeId) ?? OFFICIAL_THEMES[0]!;
+      renderRoleAppearance(status);
       for (const [value, control] of themeCards) {
         control.set(value === appearancePrefs.themeId);
       }
@@ -5584,6 +5687,18 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     hidden: true,
   });
   const log = h("div", { class: "view-scroll chat-log", id: "chat-log" });
+  const typingStatus = h("div", {
+    id: "chat-typing",
+    class: "chat-typing",
+    role: "status",
+    ariaHidden: "true",
+  });
+  typingStatus.append(
+    h("span", { class: "chat-typing-dot" }),
+    h("span", { class: "chat-typing-dot" }),
+    h("span", { class: "chat-typing-dot" }),
+    h("span", { class: "chat-typing-label", id: "chat-typing-label", text: "正在想…" }),
+  );
   const feedback = h("p", {
     id: "chat-feedback",
     class: "diagnostics-feedback",
@@ -5612,6 +5727,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     contextBar,
     clearConfirm,
     log,
+    typingStatus,
     feedback,
     composer,
   );
@@ -5625,7 +5741,17 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   let lastChatKey = "";
   let lastIdentityAt: number | undefined;
   let sendLabel: HTMLSpanElement | undefined = send.querySelector("span") ?? undefined;
+  /** 逐字输出：同一时间只有一条在铺，发新消息会打断上一条。 */
+  const typewriter = createTypewriter();
   clear.disabled = true;
+
+  /** "打字中"一行分两段：等模型回是"正在想"，铺字是"正在说"。 */
+  const typingLabel = typingStatus.querySelector<HTMLSpanElement>("#chat-typing-label");
+  const setTyping = (on: boolean, phase: "thinking" | "speaking" = "speaking"): void => {
+    typingStatus.dataset.on = on ? "1" : "0";
+    typingStatus.setAttribute("aria-hidden", on ? "false" : "true");
+    if (typingLabel) typingLabel.textContent = phase === "thinking" ? "正在想…" : "正在说…";
+  };
 
   const syncCast = (status: DebugStatus): void => {
     const instances = status.roleInstances ?? [];
@@ -5763,8 +5889,19 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     syncClearControl();
   };
 
+  const renderMessage = (message: ChatView["messages"][number]): HTMLElement => {
+    const bubble = h("div", {
+      class: "chat-message",
+      dataset: { role: message.role },
+      text: message.text,
+    });
+    return bubble;
+  };
+
   const render = (view: ChatView): void => {
     current = view;
+    typewriter.cancel();
+    setTyping(false);
     if (view.messages.length === 0 && clearPending) closeClearConfirm(false);
     log.replaceChildren();
     if (view.messages.length === 0) {
@@ -5775,14 +5912,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         ),
       );
     } else {
-      for (const message of view.messages) {
-        const bubble = h("div", {
-          class: "chat-message",
-          dataset: { role: message.role },
-          text: message.text,
-        });
-        log.append(bubble);
-      }
+      for (const message of view.messages) log.append(renderMessage(message));
     }
     hint.textContent = view.modelReady
       ? (view.personaName ? `正在和「${view.personaName}」对话` : "正在和当前角色对话")
@@ -5813,6 +5943,38 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     log.scrollTop = log.scrollHeight;
   };
 
+  /**
+   * 只把新回复逐字铺出来，其余消息沿用现有 DOM。
+   *
+   * 这样"发出去 → 等 → 逐字出现"是一条连续动作，历史不会被整体重建闪一下。
+   * 逐字期间不锁输入：用户可以直接发下一句，新消息会打断上一条的节奏。
+   */
+  const renderReplyProgressive = async (view: ChatView, replyId: string): Promise<void> => {
+    current = view;
+    if (view.messages.length === 0) {
+      render(view);
+      return;
+    }
+    // 把用户那条及之前的消息补齐；最后一条（当前回复）稍后逐字铺。
+    const last = view.messages[view.messages.length - 1]!;
+    log.replaceChildren();
+    for (const message of view.messages.slice(0, -1)) log.append(renderMessage(message));
+    const bubble = h("div", {
+      class: "chat-message typing",
+      dataset: { role: last.role },
+    });
+    log.append(bubble);
+    log.scrollTop = log.scrollHeight;
+    syncClearControl();
+    setTyping(true, "speaking");
+    await typewriter.type(bubble, last.text);
+    bubble.classList.remove("typing");
+    setTyping(false);
+    // 逐字结束前若会话已变化（切换角色/清空），不要再覆盖状态。
+    if (current.messages[current.messages.length - 1]?.id !== replyId) return;
+    log.scrollTop = log.scrollHeight;
+  };
+
   async function loadChat(): Promise<void> {
     try {
       render(await ctx.bridge.getChat());
@@ -5826,19 +5988,29 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     const text = input.value.trim();
     if (!text) return;
     if (clearPending) closeClearConfirm(false);
+    // 打断上一条逐字输出；新回复会接着铺。
+    typewriter.finish();
     setBusy(true);
+    // 请求在飞的这段时间显式给出"正在想"，而不是只把按钮改成发送中。
+    setTyping(true, "thinking");
     showFeedback("");
     try {
       const result = await ctx.bridge.sendChat(text);
-      if (result.chat) render(result.chat);
-      if (!result.ok) {
-        showFeedback(result.message || "这次没有回复", "error");
-      } else {
+      if (result.ok && result.chat && result.reply) {
         input.value = "";
+        // 请求已回，输入框立刻放开；逐字输出期间仍可继续说下一句。
+        setBusy(false);
+        await renderReplyProgressive(result.chat, result.reply.id);
+      } else {
+        setTyping(false);
+        if (result.chat) render(result.chat);
+        showFeedback(result.message || "这次没有回复", "error");
       }
     } catch (error) {
+      setTyping(false);
       showFeedback(`发送失败：${error instanceof Error ? error.message : String(error)}`, "error");
     } finally {
+      setTyping(false);
       setBusy(false);
     }
   }
@@ -5860,6 +6032,12 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     void sendMessage();
+  });
+
+  // 输入框随内容长高，最多到 CSS 上限后内滚。
+  input.addEventListener("input", () => {
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 132)}px`;
   });
   void loadChat();
 

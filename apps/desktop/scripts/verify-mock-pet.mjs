@@ -113,7 +113,7 @@ window.addEventListener("unhandledrejection", (event) => {
 });
 
 const bridge = {
-  reportContentSize(size) { record("reportContentSize", size); },
+  reportContentSize(size, anchor) { record("reportContentSize", size, anchor); },
   reportVideoHitbox(hitbox) { record("reportVideoHitbox", hitbox); },
   beginWindowMove(anchor) { record("beginWindowMove", anchor); },
   moveWindow() { record("moveWindow"); },
@@ -121,6 +121,9 @@ const bridge = {
   openMenu() { record("openMenu"); },
   openPanel(view) { record("openPanel", view); },
   hidePet() { record("hidePet"); },
+  setComposerOpen(open) { record("setComposerOpen", open); },
+  getChat: async () => clone(await ipcRenderer.invoke("mock-get-chat")),
+  sendChat: async (text) => clone(await ipcRenderer.invoke("mock-send-chat", text)),
   onCommand(cb) {
     if (closed) throw new Error("onCommand cannot be called after close");
     commandListener = cb;
@@ -154,6 +157,27 @@ ipcMain.handle("mock-get-character", () => mockCharacter);
 ipcMain.on("mock-set-initial-character", (event, character) => {
   mockCharacter = character === null ? undefined : structuredClone(character);
   event.returnValue = true;
+});
+
+let mockChatMessages = [];
+const mockChatView = () => ({
+  messages: mockChatMessages.map((item) => ({ ...item })),
+  modelReady: true,
+  personaName: "模拟性格",
+});
+ipcMain.handle("mock-get-chat", () => mockChatView());
+ipcMain.handle("mock-send-chat", (_event, text) => {
+  const at = Date.now();
+  mockChatMessages = [
+    ...mockChatMessages,
+    { id: "user-" + at, role: "user", text, at },
+    { id: "reply-" + at, role: "assistant", text: "我在呢。", at: at + 1 },
+  ];
+  return {
+    ok: true,
+    chat: mockChatView(),
+    reply: mockChatMessages[mockChatMessages.length - 1],
+  };
 });
 
 app.commandLine.appendSwitch("disable-gpu");
@@ -449,6 +473,22 @@ try {
     await emit({ type: "set-theme", theme: "auto" });
     await waitFor(`document.documentElement.classList.contains("light") === matchMedia("(prefers-color-scheme: light)").matches`);
 
+    // 完整外观：桌宠菜单与气泡跟面板同一套 token，不再只分深浅。
+    await emit({
+      type: "set-appearance",
+      appearance: {
+        version: 2,
+        themeId: "glass",
+        mode: "dark",
+        accentId: "ether",
+        density: "comfortable",
+        motion: "standard",
+      },
+    });
+    await waitFor(`document.documentElement.dataset.theme === "glass"`);
+    await waitFor(`document.documentElement.dataset.themeRecipe === "spatial"`);
+    assert.equal(await evalJs(`getComputedStyle(document.documentElement).getPropertyValue("--primary").trim()`), "#7bdcf1");
+
     await emit({ type: "set-debug-frame", enabled: true });
     await waitFor(`document.body.style.outline.includes("1px")`);
     await emit({ type: "set-debug-frame", enabled: false });
@@ -538,7 +578,7 @@ try {
     })`);
     assert.equal(opened.bodyOpen, true);
     assert.equal(opened.hidden, "false");
-    assert.equal(opened.count, 4);
+    assert.equal(opened.count, 5);
     assert.ok(opened.after > beforeOpen, "展开菜单后应重报包含按钮的命中框");
     assert.ok(opened.positions.every((pos) => pos.x < metrics.innerWidth / 2), "右侧空间不足时菜单应翻到左边");
 
@@ -762,6 +802,67 @@ try {
     await waitFor(`document.getElementById("b").classList.contains("visible")`, 2200);
     assert.match(await evalJs(`document.getElementById("b").src`), /slot=alt-alert/);
     await waitFor(`!document.getElementById("a").classList.contains("visible")`);
+  });
+
+  await step("桌面对话框：点击展开、复用会话、逐字回复与收起", async () => {
+    const videoRect = await evalJs(`(() => {
+      const rect = document.getElementById("a").getBoundingClientRect();
+      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    })()`);
+    const cx = Math.round(videoRect.left + videoRect.width / 2);
+    const cy = Math.round(videoRect.top + videoRect.height / 2);
+
+    const openCallsBefore = (await callsOf("setComposerOpen")).length;
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: cx, y: cy, button: "left", clickCount: 1 });
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: cx, y: cy, button: "left", clickCount: 1 });
+    await waitFor(`document.getElementById("pet-composer").dataset.open === "1"`);
+    await waitCall("setComposerOpen", openCallsBefore + 1);
+    assert.equal((await callsOf("setComposerOpen")).slice(-1)[0].args[0], true);
+
+    const opened = await evalJs(`({
+      bodyOpen: document.body.classList.contains("composer-open"),
+      hidden: document.getElementById("pet-composer").getAttribute("aria-hidden"),
+      inputDisabled: document.getElementById("composer-input").disabled,
+      name: document.getElementById("composer-name").textContent,
+      note: document.getElementById("composer-note").textContent,
+      empty: Boolean(document.querySelector(".composer-empty")),
+    })`);
+    assert.equal(opened.bodyOpen, true);
+    assert.equal(opened.hidden, "false");
+    assert.equal(opened.inputDisabled, false);
+    assert.equal(opened.name, "模拟性格");
+    assert.match(opened.note, /逐字回复/);
+    assert.equal(opened.empty, true);
+
+    // 输入并发送：用户那条立刻上屏，回复逐字出现，最终落定全文。
+    await evalJs(`(() => {
+      const input = document.getElementById("composer-input");
+      input.value = "在吗";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("composer-form").requestSubmit();
+    })()`);
+    await waitFor(`document.querySelector(".composer-msg[data-role='user'] .composer-msg-bubble")?.textContent === "在吗"`);
+    await waitFor(`document.getElementById("composer-log").textContent.includes("我在呢")`, 4000);
+    await waitFor(`document.getElementById("composer-status").dataset.state === "idle"`, 4000);
+    const messages = await evalJs(`[...document.querySelectorAll(".composer-msg")].map((row) => ({
+      role: row.dataset.role,
+      text: row.querySelector(".composer-msg-bubble").textContent,
+    }))`);
+    assert.deepEqual(messages, [
+      { role: "user", text: "在吗" },
+      { role: "assistant", text: "我在呢。" },
+    ]);
+
+    // 收起：回执为 false，窗口回到角色本体尺寸。
+    const closeBefore = (await callsOf("setComposerOpen")).length;
+    await evalJs(`document.getElementById("composer-close").click()`);
+    await waitFor(`document.getElementById("pet-composer").dataset.open === "0"`);
+    await waitCall("setComposerOpen", closeBefore + 1);
+    assert.equal((await callsOf("setComposerOpen")).slice(-1)[0].args[0], false);
+    assert.equal(await evalJs(`document.body.classList.contains("composer-open")`), false);
+    const sizeAfter = (await callsOf("reportContentSize")).slice(-1)[0];
+    assert.deepEqual(sizeAfter.args[0], expectedContentSize(320));
+    assert.equal(sizeAfter.args[1], "bottom");
   });
 
   await step("空角色首屏：提示导入角色包而不是留下空白舞台", async () => {

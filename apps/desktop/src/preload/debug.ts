@@ -66,8 +66,11 @@ const bridge: DebugBridge = {
   listWindows: () => ipcRenderer.invoke("debug:windows") as Promise<WindowSourceView[]>,
   listAuthorizations: () =>
     ipcRenderer.invoke("authorization:list") as Promise<AuthorizationView[]>,
-  grantWindowAuthorization: (target: string) =>
-    ipcRenderer.invoke("authorization:grant", target) as Promise<AuthorizationView>,
+  grantWindowAuthorization: (
+    target: string,
+    options?: { scope?: "window" | "screen"; usage?: "once" | "standing" },
+  ) =>
+    ipcRenderer.invoke("authorization:grant", target, options) as Promise<AuthorizationView>,
   revokeAuthorization: (id: string) =>
     ipcRenderer.invoke("authorization:revoke", id) as Promise<AuthorizationView | undefined>,
   getChat: () => ipcRenderer.invoke("chat:get") as Promise<ChatView>,
@@ -86,6 +89,8 @@ const bridge: DebugBridge = {
   bindRolePackage: (roleId: string, packageId: string) =>
     ipcRenderer.invoke("roles:bind-package", roleId, packageId) as Promise<DebugStatus>,
   setProactive: (on: boolean) => ipcRenderer.invoke("settings:proactive", on) as Promise<DebugStatus>,
+  setProactiveInterval: (minutes: number) =>
+    ipcRenderer.invoke("settings:proactive-interval", minutes) as Promise<DebugStatus>,
   setProactivePaused: (paused: boolean) =>
     ipcRenderer.invoke("proactive:pause", paused) as Promise<DebugStatus>,
   ignoreProactive: () => ipcRenderer.invoke("proactive:ignore") as Promise<DebugStatus>,
@@ -103,7 +108,11 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("observation:capture") as Promise<CaptureObservationResult>,
   getStatus: () => ipcRenderer.invoke("debug:status") as Promise<DebugStatus>,
   onStatus: (cb) => {
-    ipcRenderer.on("debug:status", (_e, s: DebugStatus) => cb(s));
+    const listener = (_e: unknown, s: DebugStatus): void => cb(s);
+    ipcRenderer.on("debug:status", listener);
+    return () => {
+      ipcRenderer.removeListener("debug:status", listener);
+    };
   },
   navigate: (view: PanelView) => ipcRenderer.invoke("panel:view", view) as Promise<DebugStatus>,
   loadCharacterDetail: (id: string) =>
@@ -113,6 +122,10 @@ const bridge: DebugBridge = {
   setTheme: (theme: ThemePref) => ipcRenderer.invoke("settings:theme", theme) as Promise<DebugStatus>,
   setAppearance: (patch: AppearancePatch) =>
     ipcRenderer.invoke("settings:appearance", patch) as Promise<DebugStatus>,
+  setFollowRoleAppearance: (on: boolean) =>
+    ipcRenderer.invoke("settings:follow-role-appearance", on) as Promise<DebugStatus>,
+  useRoleAppearance: () =>
+    ipcRenderer.invoke("settings:use-role-appearance") as Promise<DebugStatus>,
   setScale: (pos: number) => ipcRenderer.invoke("settings:scale", pos) as Promise<DebugStatus>,
   setAutostart: (on: boolean) =>
     ipcRenderer.invoke("settings:autostart", on) as Promise<DebugStatus>,
@@ -187,7 +200,11 @@ const bridge: DebugBridge = {
   syncNow: () => ipcRenderer.invoke("sync:now") as Promise<GitHubSyncStatus>,
   syncDisconnect: () => ipcRenderer.invoke("sync:disconnect") as Promise<DebugStatus>,
   onToast: (cb) => {
-    ipcRenderer.on("panel:toast", (_e, t: { text: string; kind: "ok" | "error" }) => cb(t));
+    const listener = (_e: unknown, t: { text: string; kind: "ok" | "error" }): void => cb(t);
+    ipcRenderer.on("panel:toast", listener);
+    return () => {
+      ipcRenderer.removeListener("panel:toast", listener);
+    };
   },
   setAgentsEnabled: (on: boolean) =>
     ipcRenderer.invoke("agents:set-enabled", on) as Promise<DebugStatus>,

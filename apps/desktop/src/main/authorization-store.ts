@@ -1,14 +1,19 @@
 /**
- * 一次性观察授权：`userData/authorizations.json`。
+ * 观察授权：`userData/authorizations.json`。
  *
- * 这一层只管理“用户允许看一次”的凭据，不做截图、不判断窗口是否还活着
+ * 这一层只管理“用户允许角色看什么”的凭据，不做截图、不判断窗口是否还活着
  * （窗口能力接进来后再通过 `invalidateTarget` 作废）。
+ *
+ * 两种用法：
+ *  - `once`：一次性机会，观察一次就作废（旧语义，保留兼容）；
+ *  - `standing`：持续授权。用户开启后角色可以反复观察，直到撤销/过期。
  *
  * 三条纪律：
  *  - **消耗必须是原子的**：并发两次 `consume` 只能成功一次，且成功返回前
  *    已经落盘，重启后不会复活；
  *  - **状态只由这里改**：available → consumed / revoked / expired，revision 每次递增；
- *  - **只存目标标识**：target 是不透明字符串（窗口 id/handle），不存标题、截图或网页内容。
+ *  - **只存目标标识**：target 是不透明字符串（窗口 id / `screen:primary`），
+ *    不存标题、截图或网页内容。
  */
 
 import { randomUUID } from "node:crypto";
@@ -18,8 +23,11 @@ import path from "node:path";
 
 import {
   consumeAuthorization,
+  isStandingGrant,
   revokeAuthorization,
   type AuthorizationProblem,
+  type AuthorizationScope,
+  type AuthorizationUsage,
   type OneTimeAuthorization,
 } from "@desktop-pet/core";
 
@@ -29,6 +37,8 @@ const FORMAT = "lingwu-authorizations";
 const VERSION = 1;
 const DEFAULT_TTL_MS = 10 * 60_000;
 const MAX_TTL_MS = 24 * 60 * 60_000;
+/** 持续授权的默认有效期：一天。用户可续，撤销即时生效。 */
+const DEFAULT_STANDING_TTL_MS = 24 * 60 * 60_000;
 
 export interface AuthorizationStoreIssue {
   event: "authorization-read-failed" | "authorization-corrupt" | "authorization-write-failed";
@@ -42,6 +52,10 @@ export interface IssueAuthorizationInput {
   actionId: string;
   target: string;
   ttlMs?: number;
+  /** 缺省按 `standing` 处理：现在的主路径是“开了就能一直看”。 */
+  usage?: AuthorizationUsage;
+  /** 缺省按 `window` 处理。 */
+  scope?: AuthorizationScope;
 }
 
 export interface ConsumeAuthorizationInput {
@@ -118,7 +132,7 @@ export class AuthorizationStore {
     );
   }
 
-  /** 签发一次观察机会；target 由窗口能力提供，这里不解释内容。 */
+  /** 签发一次观察机会；target 由窗口/屏幕能力提供，这里不解释内容。 */
   async issue(input: IssueAuthorizationInput): Promise<OneTimeAuthorization> {
     const characterId = input.characterId.trim();
     const actionId = input.actionId.trim();
@@ -130,7 +144,7 @@ export class AuthorizationStore {
     return this.mutate(async () => {
       const now = this.now();
       // 同一角色、同一动作、同一目标只保留一份可用机会：
-      // 重复点“授予一次”是替换，不是叠加，避免和一次性文案产生歧义。
+      // 重复授予是替换，不是叠加，避免界面上出现两条“可用”。
       for (const [id, item] of this.items) {
         if (
           item.status === "available" &&
@@ -142,7 +156,10 @@ export class AuthorizationStore {
           this.items.set(id, { ...item, status: "expired", revision: item.revision + 1 });
         }
       }
-      const ttl = Math.max(1, Math.min(MAX_TTL_MS, input.ttlMs ?? DEFAULT_TTL_MS));
+      const usage: AuthorizationUsage = input.usage === "once" ? "once" : "standing";
+      const scope: AuthorizationScope = input.scope === "screen" ? "screen" : "window";
+      const fallbackTtl = usage === "standing" ? DEFAULT_STANDING_TTL_MS : DEFAULT_TTL_MS;
+      const ttl = Math.max(1, Math.min(MAX_TTL_MS, input.ttlMs ?? fallbackTtl));
       const authorization: OneTimeAuthorization = {
         id: `auth-${randomUUID()}`,
         revision: 1,
@@ -152,6 +169,8 @@ export class AuthorizationStore {
         issuedAt: now,
         expiresAt: now + ttl,
         status: "available",
+        usage,
+        scope,
       };
       this.items.set(authorization.id, authorization);
       return { result: { ...authorization }, changed: true };
@@ -171,6 +190,38 @@ export class AuthorizationStore {
       this.items.set(id, revoked);
       return { result: { ...revoked }, changed: true };
     });
+  }
+
+  /**
+   * 延长一份持续授权的有效期。
+   *
+   * 只对 `available` 的授权有效；一次性授权过期后不能复活（那是“重新授予”）。
+   */
+  async extend(id: string, ttlMs: number): Promise<OneTimeAuthorization | undefined> {
+    return this.mutate(async () => {
+      const current = this.items.get(id);
+      if (!current) return { result: undefined, changed: false };
+      const refreshed = this.refresh(current);
+      if (refreshed.status !== "available") return { result: { ...refreshed }, changed: false };
+      const ttl = Math.max(1, Math.min(MAX_TTL_MS, ttlMs));
+      const next: OneTimeAuthorization = {
+        ...refreshed,
+        expiresAt: this.now() + ttl,
+        revision: refreshed.revision + 1,
+      };
+      this.items.set(id, next);
+      return { result: { ...next }, changed: true };
+    });
+  }
+
+  /** 当前角色是否有一份可用的持续观察授权（气泡/定时观察的前置条件）。 */
+  standing(characterId: string, actionId = "window.observe"): OneTimeAuthorization | undefined {
+    return this.list(characterId).find(
+      (item) =>
+        item.actionId === actionId &&
+        item.status === "available" &&
+        isStandingGrant(item),
+    );
   }
 
   /**
@@ -312,6 +363,8 @@ function parseAuthorization(value: unknown): OneTimeAuthorization | undefined {
     raw.status === "consumed" || raw.status === "revoked" || raw.status === "expired"
       ? raw.status
       : "available";
+  const usage: AuthorizationUsage = raw.usage === "standing" ? "standing" : "once";
+  const scope: AuthorizationScope = raw.scope === "screen" ? "screen" : "window";
   return {
     id: raw.id.trim(),
     revision: Math.max(1, Math.floor(raw.revision)),
@@ -321,8 +374,13 @@ function parseAuthorization(value: unknown): OneTimeAuthorization | undefined {
     issuedAt: raw.issuedAt,
     expiresAt: raw.expiresAt,
     status,
+    usage,
+    scope,
     ...(typeof raw.consumedAt === "number" && Number.isFinite(raw.consumedAt)
       ? { consumedAt: raw.consumedAt }
+      : {}),
+    ...(typeof raw.lastUsedAt === "number" && Number.isFinite(raw.lastUsedAt)
+      ? { lastUsedAt: raw.lastUsedAt }
       : {}),
   };
 }

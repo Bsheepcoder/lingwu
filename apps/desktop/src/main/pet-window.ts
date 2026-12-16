@@ -9,7 +9,7 @@ import { BrowserWindow, Menu, screen } from "electron";
 import path from "node:path";
 
 import { waitForFlag } from "./boot-wait";
-import type { PetCommand, Rect, Size } from "../shared/ipc";
+import type { ContentAnchor, PetCommand, Rect, Size } from "../shared/ipc";
 
 const isMac = process.platform === "darwin";
 
@@ -27,6 +27,8 @@ export class PetWindow {
   private inside = false;
   private pollTimer: NodeJS.Timeout | undefined;
   private pollInterval = POLL_FAR_MS;
+  /** 桌面对话框打开期间接管焦点与穿透，关闭后恢复"点宠物不抢焦点"。 */
+  private composerOpen = false;
 
   private dragOffset: { x: number; y: number } | undefined;
 
@@ -132,6 +134,7 @@ export class PetWindow {
     // 每次真正显示时补一条播放指令，桌宠才会继续动。
     this.send({ type: "set-playback", playing: true });
     this.send({ type: "set-ring", open: false });
+    this.send({ type: "set-composer", open: false });
     this.startPolling();
     this.syncPassthrough();
   }
@@ -143,10 +146,12 @@ export class PetWindow {
     if (!visible) {
       this.shown = false;
       this.dragOffset = undefined;
+      this.composerOpen = false;
       this.stopPolling();
       // 隐藏期间不空转解码，也避免下次出现时菜单还停在上次的状态。
       this.send({ type: "set-playback", playing: false });
       this.send({ type: "set-ring", open: false });
+      this.send({ type: "set-composer", open: false });
       this.win.hide();
       return;
     }
@@ -158,6 +163,12 @@ export class PetWindow {
     this.win.webContents.send("pet:command", cmd);
   }
 
+  /** 桌宠页 webContents id；窗口销毁后为 undefined（用于 IPC 来源校验）。 */
+  webContentsId(): number | undefined {
+    if (this.win.isDestroyed()) return undefined;
+    return this.win.webContents.id;
+  }
+
   // ── 尺寸 ────────────────────────────────────────────────
 
   /**
@@ -165,8 +176,9 @@ export class PetWindow {
    * - `center`：以中心为锚点缩放，面板调比例时角色不会整体跳位（默认）。
    * - `topLeft`：保持左上角不动。启动恢复期用——渲染层会分两次上报尺寸，
    *   中心缩放会在两次之间把窗口挪一下，按下瞬间的位移会误触拖拽。
+   * - `bottom`：底边不动。桌宠对话框从角色上方长出来时用，角色本身视觉上不动。
    */
-  setContentSize(size: Size, anchor: "center" | "topLeft" = "center"): void {
+  setContentSize(size: Size, anchor: ContentAnchor = "center"): void {
     if (this.win.isDestroyed()) return;
     const w = Math.max(64, Math.round(size.width));
     const h = Math.max(64, Math.round(size.height));
@@ -175,10 +187,12 @@ export class PetWindow {
     const want =
       anchor === "topLeft"
         ? { x: b.x, y: b.y }
-        : {
-            x: b.x - Math.round((w - b.width) / 2),
-            y: b.y - Math.round((h - b.height) / 2),
-          };
+        : anchor === "bottom"
+          ? { x: b.x - Math.round((w - b.width) / 2), y: b.y + b.height - h }
+          : {
+              x: b.x - Math.round((w - b.width) / 2),
+              y: b.y - Math.round((h - b.height) / 2),
+            };
     const next = this.clampToWorkArea(want, w, h);
     this.win.setBounds({ ...next, width: w, height: h });
   }
@@ -210,6 +224,28 @@ export class PetWindow {
 
   isDragging(): boolean {
     return this.dragOffset !== undefined;
+  }
+
+  // ── 桌面对话框 ──────────────────────────────────────────
+
+  /**
+   * 对话框开合。
+   *
+   * 打开时要把窗口从"穿透 + 非激活面板"切回可交互：先恢复可聚焦、再强制
+   * 不吃穿透并聚焦，否则输入框拿不到键盘。关闭时整段回退，桌面上的
+   * 宠物仍是"点一下不抢编辑器焦点"的老行为。
+   */
+  setComposerOpen(open: boolean): void {
+    if (this.win.isDestroyed() || this.composerOpen === open) return;
+    this.composerOpen = open;
+    if (open) {
+      if (isMac) this.win.setFocusable(true);
+      this.win.setIgnoreMouseEvents(false);
+      this.win.focus();
+      return;
+    }
+    this.syncPassthrough();
+    if (isMac) this.win.setFocusable(false);
   }
 
   // ── 穿透 ────────────────────────────────────────────────
@@ -250,6 +286,15 @@ export class PetWindow {
 
   private syncPassthrough(): void {
     if (this.win.isDestroyed()) return;
+    if (this.composerOpen) {
+      // 对话框在打字：窗口必须整体可交互，否则输入框收不到键盘与点击。
+      if (!this.inside) {
+        this.inside = true;
+        this.win.setIgnoreMouseEvents(false);
+        this.win.webContents.send("pet:command", { type: "set-hover", inside: true });
+      }
+      return;
+    }
     const cursor = screen.getCursorScreenPoint();
     const b = this.win.getBounds();
     const h = this.hitbox;
