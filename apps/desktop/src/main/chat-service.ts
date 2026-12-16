@@ -46,6 +46,13 @@ export interface ChatServiceOptions {
   maxInputChars?: number;
   /** 回复成功后回调；用于桌宠气泡，不参与对话逻辑。 */
   onReply?: (reply: ChatMessageView, actor: ChatActor) => void;
+  /** 给生命周期视图用的短摘要；不持久化。 */
+  onLifecycle?: (
+    event:
+      | { kind: "user"; text: string }
+      | { kind: "reply"; text: string }
+      | { kind: "error"; reason: string },
+  ) => void;
 }
 
 export interface ChatSendOutcome {
@@ -109,8 +116,10 @@ export class ChatService {
       { role: "user", content },
     ];
 
+    this.emitLifecycle({ kind: "user", text: content });
     const result = await this.options.model.chat(messages, signal);
     if (!result.ok) {
+      this.emitLifecycle({ kind: "error", reason: result.message });
       return { ok: false, code: result.code, message: result.message };
     }
 
@@ -123,6 +132,7 @@ export class ChatService {
       at: this.now(),
     };
     this.history = [...this.history, user, reply].slice(-this.maxMessages);
+    this.emitLifecycle({ kind: "reply", text: reply.text });
     this.options.onReply?.(clone(reply), actor);
     return { ok: true, reply: clone(reply) };
   }
@@ -131,6 +141,19 @@ export class ChatService {
     if (!actor || this.actorKey === actorKeyOf(actor)) {
       this.history = [];
       this.actorKey = actor ? actorKeyOf(actor) : undefined;
+    }
+  }
+
+  private emitLifecycle(
+    event:
+      | { kind: "user"; text: string }
+      | { kind: "reply"; text: string }
+      | { kind: "error"; reason: string },
+  ): void {
+    try {
+      this.options.onLifecycle?.(event);
+    } catch {
+      /* 观察回调不能影响对话 */
     }
   }
 }

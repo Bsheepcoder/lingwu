@@ -40,6 +40,7 @@ import {
   type SyncSettingsDoc,
 } from "./sync-merge";
 import { parseRepoAddress } from "../shared/repo-address";
+import { getOfficialTheme, normalizeAppearance } from "../shared/appearance";
 import type {
   CharacterSummary,
   GitHubSyncConfig,
@@ -1530,6 +1531,12 @@ function settingsFieldProblem(name: string, field: unknown): string | undefined 
         return "theme 值不合法";
       }
       break;
+    case "appearance": {
+      if (!isPlainRecord(value) || value.version !== 2) return "appearance 版本不合法";
+      if (!getOfficialTheme(String(value.themeId))) return "appearance 主题不合法";
+      normalizeAppearance(value as never);
+      break;
+    }
     case "skin":
       if (!isSkinPref(value)) return "skin 值不合法";
       break;

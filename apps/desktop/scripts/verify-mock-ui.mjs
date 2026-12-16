@@ -26,6 +26,12 @@ import {
   DEEPSEEK_HARNESS_ICON,
   OPEN_VETTA_ICON,
 } from "../dist/shared/agent-icons.js";
+import {
+  PERSONA_DIMENSIONS,
+  PERSONA_PRESETS,
+  createPersonaProfile,
+  personaType,
+} from "@desktop-pet/core";
 import { removeTestDir, stopTestProcess } from "./test-cleanup.mjs";
 
 const require = createRequire(import.meta.url);
@@ -173,6 +179,9 @@ const catSummary = {
   canRollback: true,
 };
 
+const personaEnfp = createPersonaProfile("ENFP");
+const personaIstj = createPersonaProfile("ISTJ");
+
 const initialStatus = {
   view: "panel",
   state: "working",
@@ -183,6 +192,14 @@ const initialStatus = {
   tried: ["work", "idle"],
   character: dafiyuView,
   settings: {
+    appearance: {
+      version: 2,
+      themeId: "native",
+      mode: "system",
+      accentId: "cobalt",
+      density: "comfortable",
+      motion: "standard",
+    },
     theme: "auto",
     scale: 50,
     autostart: false,
@@ -464,6 +481,7 @@ const initialStatus = {
       personaId: "persona-1",
       personaName: "好奇联结",
       personaType: "ENFP",
+      identityId: "identity-1",
       identityName: "小助手",
       active: true,
       createdAt: NOW - 10_000,
@@ -471,6 +489,7 @@ const initialStatus = {
   ],
   identity: {
     roleId: "role-dafiyu",
+    identityId: "identity-1",
     packageId: "dafiyu",
     characterName: "大肥鱼",
     personaName: "ENFP",
@@ -481,18 +500,145 @@ const initialStatus = {
     style: "简短、放松。",
     updatedAt: NOW - 1000,
   },
+  identityProfiles: [
+    {
+      id: "identity-1",
+      name: "小助手",
+      title: "桌面搭子",
+      description: "住在桌面右下角的鱼。",
+      style: "简短、放松。",
+      createdAt: NOW - 20_000,
+      updatedAt: NOW - 1000,
+    },
+    {
+      id: "identity-2",
+      name: "稳稳",
+      title: "把小事收好的搭档",
+      description: "先确认眼前的事情有没有被收住。",
+      style: "简洁、可靠。",
+      createdAt: NOW - 10_000,
+      updatedAt: NOW - 500,
+    },
+  ],
+  personaStudio: {
+    personas: [
+      { id: "persona-1", name: "好奇联结", type: personaType(personaEnfp), profile: personaEnfp },
+      { id: "persona-2", name: "稳当执行", type: personaType(personaIstj), profile: personaIstj },
+    ],
+    bindings: [
+      { packageId: "dafiyu", roleId: "role-dafiyu", personaId: "persona-1" },
+    ],
+    presets: PERSONA_PRESETS.map((preset) => ({ ...preset, traits: { ...preset.traits } })),
+    axes: PERSONA_DIMENSIONS.map((axis) => ({
+      id: axis.id,
+      lowLabel: axis.lowLabel,
+      highLabel: axis.highLabel,
+    })),
+  },
+  model: {
+    configured: true,
+    hasCredential: true,
+    credentialState: "stored",
+    config: {
+      adapterId: "openai-compatible",
+      baseUrl: "https://api.example.com/v1",
+      model: "example-model",
+    },
+    capabilities: {
+      text: { status: "verified", checkedAt: NOW - 60_000 },
+      structured: { status: "verified", checkedAt: NOW - 50_000 },
+      vision: { status: "unverified" },
+    },
+  },
+  proactive: {
+    enabled: true,
+    paused: false,
+    last: {
+      at: NOW - 30_000,
+      ok: true,
+      actionId: "window.observe",
+      reason: "刚回到桌面",
+      summary: "刚刚想看看你在做什么",
+    },
+  },
+  lifecycle: {
+    events: [
+      {
+        id: "life-4",
+        at: NOW - 2_000,
+        stage: "act",
+        status: "success",
+        title: "轻轻说了一句",
+        detail: "“需要我帮你看看吗？”",
+        actionId: "bubble.say",
+        model: "example-model",
+      },
+      {
+        id: "life-3",
+        at: NOW - 4_000,
+        stage: "decide",
+        status: "success",
+        title: "性格裁决通过",
+        detail: "体察度 0.8 · 决定靠近",
+        actorName: "小助手",
+      },
+      {
+        id: "life-2",
+        at: NOW - 6_000,
+        stage: "model",
+        status: "success",
+        title: "理解当前情境",
+        detail: "建议轻量互动",
+        model: "example-model",
+        usage: { promptTokens: 320, completionTokens: 42, totalTokens: 362 },
+      },
+      {
+        id: "life-1",
+        at: NOW - 8_000,
+        stage: "observe",
+        status: "success",
+        title: "观察已授权窗口",
+        detail: "代码编辑器",
+        targetName: "编辑器",
+      },
+    ],
+    observers: [
+      { stage: "observe", label: "观察", enabled: true, detail: "full", source: "系统事实 + 已授权窗口", input: "事实与授权", output: "短期观察", description: "看见机会", eventCount: 1, lastAt: NOW - 8000, lastStatus: "success", configTarget: "capabilities" },
+      { stage: "model", label: "理解", enabled: true, detail: "full", source: "用户配置的模型", input: "性格与事实", output: "受限方案", description: "提出方案", eventCount: 1, lastAt: NOW - 6000, lastStatus: "success", configTarget: "model" },
+      { stage: "decide", label: "裁决", enabled: true, detail: "full", source: "性格规则", input: "方案与授权", output: "执行或不行动", description: "性格裁决", eventCount: 1, lastAt: NOW - 4000, lastStatus: "success", configTarget: "personas" },
+      { stage: "act", label: "行动", enabled: true, detail: "full", source: "表现协调器", input: "裁决结果", output: "气泡或静默", description: "唯一出口", eventCount: 1, lastAt: NOW - 2000, lastStatus: "success", configTarget: "capabilities" },
+    ],
+    totals: { calls: 2, promptTokens: 640, completionTokens: 84, totalTokens: 724 },
+    observing: {
+      target: "window:1",
+      targetName: "编辑器",
+      summary: "正在查看一份文档",
+      observedAt: NOW - 8_000,
+      expiresAt: NOW + 52_000,
+      bytes: 48_000,
+    },
+    updatedAt: NOW,
+  },
   capabilities: {
+    sources: [
+      { id: "system.time", name: "系统时间", kind: "system", category: "default", layer: "lumi", provider: "Lumi 系统观察", description: "当前时间", status: "active", detail: "默认提供", requiresAuthorization: false },
+      { id: "window.authorized", name: "已授权窗口", kind: "window", category: "extension", layer: "mcp", provider: "lingwu-window", description: "已授权窗口", status: "ready", detail: "需要一次性授权", requiresAuthorization: true, interfaceName: "lumi.source.window@1" },
+    ],
+    components: [
+      { id: "orchestrator", name: "表现协调器", role: "唯一表现出口", description: "统一展示", source: "Lumi 内置组件", state: "ready" },
+      { id: "decision", name: "主动裁决器", role: "硬条件与性格裁决", description: "决定行动或静默", source: "Lumi 内置组件", state: "ready" },
+    ],
     facts: [
-      { id: "system.time", kind: "time", summary: "现在是上午", observedAt: NOW - 60_000, expiresAt: NOW + 240_000 },
-      { id: "system.returned", kind: "returned", summary: "你刚回到桌面", observedAt: NOW - 5_000, expiresAt: NOW + 115_000 },
+      { id: "system.time", kind: "time", summary: "现在是上午", observedAt: NOW - 60_000, expiresAt: NOW + 240_000, sourceId: "system.time", sourceName: "系统时间" },
+      { id: "system.returned", kind: "returned", summary: "你刚回到桌面", observedAt: NOW - 5_000, expiresAt: NOW + 115_000, sourceId: "system.returned", sourceName: "回到桌面" },
     ],
     actions: [
-      { id: "bubble.say", label: "说一句话", kind: "connect", requiresAuthorization: false, available: true },
-      { id: "pet.approach", label: "靠近一点", kind: "connect", requiresAuthorization: false, available: true },
-      { id: "window.observe", label: "看看已授权的窗口", kind: "observe", requiresAuthorization: true, available: true },
+      { id: "bubble.say", label: "说一句话", kind: "connect", description: "说一句话", origin: "lumi", component: "表现协调器", requiresAuthorization: false, available: true },
+      { id: "pet.approach", label: "靠近一点", kind: "connect", description: "靠近一点", origin: "lumi", component: "动作执行器", requiresAuthorization: false, available: true },
+      { id: "window.observe", label: "看看已授权的窗口", kind: "observe", description: "观察已授权窗口", origin: "mcp", component: "一次性授权守卫", requiresAuthorization: true, available: true },
     ],
     window: { available: 1, consumed: 0, captureReady: true },
-    mcp: { official: { name: "本机窗口观察网关", status: "ready" }, thirdParty: false },
+    mcp: { official: { name: "本机窗口观察网关", status: "ready" }, thirdParty: false, customConfig: true, servers: [] },
   },
   appUpdate: {
     enabled: true,
@@ -525,6 +671,11 @@ const statusListeners = [];
 const toastListeners = [];
 const runtimeErrors = [];
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let bootReleased = false;
+let releaseBootWait;
+const bootWait = new Promise((resolve) => {
+  releaseBootWait = resolve;
+});
 const snapshot = () => clone(status);
 const emit = () => {
   const next = snapshot();
@@ -554,6 +705,38 @@ let mockAuthorizations = [];
 let mockChatMessages = [];
 let mockObservation;
 const MOCK_PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const activeRole = () => (status.roleInstances ?? []).find((item) => item.active);
+const mockPersonaProfile = (type) => {
+  const preset =
+    status.personaStudio?.presets?.find((item) => item.id === type) ||
+    status.personaStudio?.presets?.[0];
+  return {
+    presetId: preset?.id || type,
+    presetVersion: preset?.version || 1,
+    traits: { ...(preset?.traits || {}) },
+  };
+};
+const mockPersonaType = (profile) => {
+  const traits = profile.traits;
+  return (
+    (traits.approach >= 0.5 ? "E" : "I") +
+    (traits.curiosity >= 0.5 ? "N" : "S") +
+    (traits.consideration >= 0.5 ? "F" : "T") +
+    (traits.spontaneity >= 0.5 ? "P" : "J")
+  );
+};
+const chatContext = () => {
+  const role = activeRole();
+  return {
+    characterName: role?.identityName || role?.packageName || "角色",
+    packageName: role?.packageName || "角色包",
+    personaName: role?.personaName || "未关联性格",
+    personaType: role?.personaType || "—",
+    identityName: status.identity?.name,
+    identityTitle: status.identity?.title,
+    info: ["现在是上午", "你刚回到桌面"],
+  };
+};
 
 const bridge = new Proxy({
   setState(state) {
@@ -579,6 +762,7 @@ const bridge = new Proxy({
     record("flood", [count]);
   },
   async getStatus() {
+    if (!bootReleased) await bootWait;
     return snapshot();
   },
   onStatus(cb) {
@@ -598,12 +782,15 @@ const bridge = new Proxy({
   async createRoleInstance(packageId) {
     record("createRoleInstance", [packageId]);
     const id = "role-mock-" + (status.roleInstances?.length ?? 0) + 1;
+    const persona = status.personaStudio?.personas?.[0];
     const item = {
       roleId: id,
       packageId,
-      packageName: status.character?.name ?? packageId,
-      personaName: "好奇联结",
-      personaType: "ENFP",
+      packageName: status.characters.find((entry) => entry.id === packageId)?.name ?? packageId,
+      personaId: persona?.id,
+      personaName: persona?.name,
+      personaType: persona?.type,
+      identityName: "新数字人",
       active: false,
       createdAt: Date.now(),
     };
@@ -613,12 +800,30 @@ const bridge = new Proxy({
   },
   async useRoleInstance(roleId) {
     record("useRoleInstance", [roleId]);
+    const target = (status.roleInstances ?? []).find((item) => item.roleId === roleId);
+    if (!target) return snapshot();
+    mockChatMessages = [];
     status = {
       ...status,
+      character: clone(characterViews[target.packageId] ?? status.character),
       roleInstances: (status.roleInstances ?? []).map((item) => ({
         ...item,
         active: item.roleId === roleId,
       })),
+      characters: status.characters.map((item) => ({
+        ...item,
+        active: item.id === target.packageId,
+      })),
+      identity: {
+        ...status.identity,
+        roleId: target.roleId,
+        packageId: target.packageId,
+        characterName: target.packageName,
+        personaName: target.personaName,
+        personaType: target.personaType,
+        name: target.identityName ?? target.packageName,
+      },
+      settings: { ...status.settings, characterId: target.packageId },
     };
     emit();
     return snapshot();
@@ -667,16 +872,8 @@ const bridge = new Proxy({
     return {
       messages: mockChatMessages.map((item) => ({ ...item })),
       modelReady: true,
-      personaName: "大肥鱼",
-      context: {
-        characterName: "大肥鱼",
-        packageName: "dafiyu",
-        personaName: "ENFP",
-        personaType: "ENFP",
-        identityName: status.identity?.name,
-        identityTitle: status.identity?.title,
-        info: ["现在是上午", "你刚回到桌面"],
-      },
+      personaName: activeRole()?.personaName || "未关联性格",
+      context: chatContext(),
     };
   },
   async sendChat(text) {
@@ -692,16 +889,8 @@ const bridge = new Proxy({
       chat: {
         messages: mockChatMessages.map((item) => ({ ...item })),
         modelReady: true,
-        personaName: "大肥鱼",
-        context: {
-          characterName: "大肥鱼",
-          packageName: "dafiyu",
-          personaName: "ENFP",
-          personaType: "ENFP",
-          identityName: status.identity?.name,
-          identityTitle: status.identity?.title,
-          info: ["现在是上午", "你刚回到桌面"],
-        },
+        personaName: activeRole()?.personaName || "未关联性格",
+        context: chatContext(),
       },
       reply: mockChatMessages[mockChatMessages.length - 1],
     };
@@ -709,16 +898,302 @@ const bridge = new Proxy({
   async clearChat() {
     record("clearChat", []);
     mockChatMessages = [];
-    return { messages: [], modelReady: true, personaName: "大肥鱼" };
+    return { messages: [], modelReady: true, personaName: activeRole()?.personaName || "未关联性格" };
   },
   async saveIdentity(patch) {
     record("saveIdentity", [patch]);
+    const role = activeRole();
     status = {
       ...status,
       identity: { ...status.identity, ...patch, updatedAt: Date.now() },
+      roleInstances: (status.roleInstances ?? []).map((item) =>
+        role && item.roleId === role.roleId
+          ? { ...item, identityName: patch.name?.trim() || item.identityName }
+          : item,
+      ),
     };
     emit();
     return snapshot();
+  },
+  async createIdentity(input) {
+    record("createIdentity", [input]);
+    const id = "identity-mock-" + ((status.identityProfiles ?? []).length + 1);
+    status = {
+      ...status,
+      identityProfiles: [
+        ...(status.identityProfiles ?? []),
+        { id, name: input?.name || "新身份", title: input?.title, description: input?.description, style: input?.style, createdAt: Date.now(), updatedAt: Date.now() },
+      ],
+    };
+    emit();
+    return id;
+  },
+  async updateIdentityProfile(identityId, patch) {
+    record("updateIdentityProfile", [identityId, patch]);
+    if (behavior.identityUpdateError) throw new Error(behavior.identityUpdateError);
+    status = {
+      ...status,
+      identityProfiles: (status.identityProfiles ?? []).map((item) =>
+        item.id === identityId ? { ...item, ...patch, updatedAt: Date.now() } : item,
+      ),
+      roleInstances: (status.roleInstances ?? []).map((item) =>
+        item.identityId === identityId ? { ...item, identityName: patch.name || item.identityName } : item,
+      ),
+      identity: status.identity?.identityId === identityId ? { ...status.identity, ...patch, updatedAt: Date.now() } : status.identity,
+    };
+    emit();
+    return snapshot();
+  },
+  async deleteIdentityProfile(identityId) {
+    record("deleteIdentityProfile", [identityId]);
+    status = {
+      ...status,
+      identityProfiles: (status.identityProfiles ?? []).filter((item) => item.id !== identityId),
+      roleInstances: (status.roleInstances ?? []).map((item) =>
+        item.identityId === identityId ? { ...item, identityId: undefined, identityName: undefined } : item,
+      ),
+    };
+    emit();
+    return snapshot();
+  },
+  async bindRoleIdentity(roleId, identityId) {
+    record("bindRoleIdentity", [roleId, identityId]);
+    const profile = (status.identityProfiles ?? []).find((item) => item.id === identityId);
+    const roles = (status.roleInstances ?? []).map((item) =>
+      item.roleId === roleId ? { ...item, identityId: identityId ?? undefined, identityName: profile?.name } : item,
+    );
+    const active = roles.find((item) => item.active);
+    status = {
+      ...status,
+      roleInstances: roles,
+      identity: active ? { ...status.identity, identityId: active.identityId, name: profile?.name, title: profile?.title } : status.identity,
+    };
+    emit();
+    return snapshot();
+  },
+  async bindRolePackage(roleId, packageId) {
+    record("bindRolePackage", [roleId, packageId]);
+    const name = status.characters.find((item) => item.id === packageId)?.name || packageId;
+    status = {
+      ...status,
+      roleInstances: (status.roleInstances ?? []).map((item) =>
+        item.roleId === roleId ? { ...item, packageId, packageName: name } : item,
+      ),
+    };
+    emit();
+    return snapshot();
+  },
+  async setLifecycleObserver(stage, patch) {
+    record("setLifecycleObserver", [stage, patch]);
+    status = {
+      ...status,
+      lifecycle: {
+        ...status.lifecycle,
+        observers: status.lifecycle.observers.map((item) =>
+          item.stage === stage ? { ...item, ...patch } : item,
+        ),
+      },
+    };
+    emit();
+    return snapshot();
+  },
+  async addMcpServer(input) {
+    record("addMcpServer", [input]);
+    const now = Date.now();
+    const server = { id: "mcp-mock-" + now, ...input, enabled: input.enabled !== false, state: input.enabled === false ? "disabled" : "configured", createdAt: now, updatedAt: now };
+    status = {
+      ...status,
+      capabilities: {
+        ...status.capabilities,
+        mcp: { ...status.capabilities.mcp, servers: [server, ...(status.capabilities.mcp.servers ?? [])] },
+      },
+    };
+    emit();
+    return snapshot();
+  },
+  async updateMcpServer(id, patch) {
+    record("updateMcpServer", [id, patch]);
+    status = {
+      ...status,
+      capabilities: {
+        ...status.capabilities,
+        mcp: {
+          ...status.capabilities.mcp,
+          servers: (status.capabilities.mcp.servers ?? []).map((item) =>
+            item.id === id ? { ...item, ...patch, state: (patch.enabled ?? item.enabled) ? "configured" : "disabled", updatedAt: Date.now() } : item,
+          ),
+        },
+      },
+    };
+    emit();
+    return snapshot();
+  },
+  async removeMcpServer(id) {
+    record("removeMcpServer", [id]);
+    status = {
+      ...status,
+      capabilities: {
+        ...status.capabilities,
+        mcp: { ...status.capabilities.mcp, servers: (status.capabilities.mcp.servers ?? []).filter((item) => item.id !== id) },
+      },
+    };
+    emit();
+    return snapshot();
+  },
+  async verifyMcpServer(id) {
+    record("verifyMcpServer", [id]);
+    const checkedAt = Date.now();
+    const server = (status.capabilities.mcp.servers ?? []).find((item) => item.id === id);
+    if (!server) {
+      return { ok: false, code: "invalid_endpoint", message: "MCP 配置不存在。", checkedAt };
+    }
+    if (server.transport === "stdio") {
+      return {
+        ok: false,
+        code: "stdio_not_runnable",
+        message: "当前版本只验证 HTTP(S) MCP；stdio 配置仅登记，不会启动本机命令。",
+        checkedAt,
+      };
+    }
+    if (server.endpoint.includes("fail")) {
+      return {
+        ok: false,
+        code: "network",
+        message: "无法连接 MCP 服务，请检查地址、网络与证书。",
+        checkedAt,
+      };
+    }
+    return {
+      ok: true,
+      message: "握手成功；只读发现 2 个工具、1 个资源。发现结果不会自动注册，也不会进入模型上下文或执行。",
+      checkedAt,
+      protocolVersion: "2026-07-28",
+      serverName: server.name,
+      serverVersion: "1.0.0",
+      tools: 2,
+      resources: 1,
+    };
+  },
+  async createPersona(input) {
+    record("createPersona", [input]);
+    const studio = status.personaStudio;
+    const preset = input?.preset || "ENFP";
+    const profile = mockPersonaProfile(preset);
+    const id = "persona-mock-" + (studio.personas.length + 1);
+    studio.personas.push({
+      id,
+      name: studio.presets.find((item) => item.id === preset)?.name || "新性格",
+      type: mockPersonaType(profile),
+      profile,
+    });
+    emit();
+    return id;
+  },
+  async renamePersona(personaId, name) {
+    record("renamePersona", [personaId, name]);
+    if (behavior.renamePersonaError) throw new Error(behavior.renamePersonaError);
+    const persona = status.personaStudio?.personas.find((item) => item.id === personaId);
+    if (persona && name.trim()) persona.name = name.trim();
+    emit();
+    return snapshot();
+  },
+  async deletePersona(personaId) {
+    record("deletePersona", [personaId]);
+    const studio = status.personaStudio;
+    if (studio) {
+      studio.personas = studio.personas.filter((item) => item.id !== personaId);
+    }
+    emit();
+    return snapshot();
+  },
+  async setPersona(update) {
+    record("setPersona", [update]);
+    const persona = status.personaStudio?.personas.find((item) => item.id === update.personaId);
+    if (persona) {
+      if (update.preset) {
+        const profile = mockPersonaProfile(update.preset);
+        persona.profile = profile;
+        persona.type = mockPersonaType(profile);
+      } else if (update.traits) {
+        persona.profile = {
+          ...persona.profile,
+          traits: { ...persona.profile.traits, ...update.traits },
+        };
+        persona.type = mockPersonaType(persona.profile);
+      }
+      for (const role of status.roleInstances ?? []) {
+        if (role.personaId === persona.id) {
+          role.personaName = persona.name;
+          role.personaType = persona.type;
+        }
+      }
+    }
+    emit();
+    return snapshot();
+  },
+  async bindPersona(packageId, personaId) {
+    record("bindPersona", [packageId, personaId]);
+    return snapshot();
+  },
+  async bindRolePersona(roleId, personaId) {
+    record("bindRolePersona", [roleId, personaId]);
+    const persona = status.personaStudio?.personas.find((item) => item.id === personaId);
+    status = {
+      ...status,
+      roleInstances: (status.roleInstances ?? []).map((item) =>
+        item.roleId === roleId
+          ? {
+              ...item,
+              personaId: personaId ?? undefined,
+              personaName: persona?.name,
+              personaType: persona?.type,
+            }
+          : item,
+      ),
+    };
+    emit();
+    return snapshot();
+  },
+  async testModelConnection(image) {
+    record("testModelConnection", [image ? true : false]);
+    const checkedAt = Date.now();
+    const model = status.model;
+    model.capabilities = {
+      text: { status: "verified", checkedAt },
+      structured: { status: "verified", checkedAt },
+      vision: image ? { status: "verified", checkedAt } : model.capabilities.vision,
+    };
+    status.lifecycle = {
+      ...status.lifecycle,
+      events: [
+        {
+          id: "life-check-" + checkedAt,
+          at: checkedAt,
+          stage: "model",
+          status: "success",
+          title: "模型连通测试通过",
+          model: model.config.model,
+          usage: { promptTokens: 30, completionTokens: 10, totalTokens: 40 },
+        },
+        ...(status.lifecycle?.events ?? []),
+      ],
+      totals: {
+        calls: (status.lifecycle?.totals?.calls ?? 0) + 1,
+        promptTokens: (status.lifecycle?.totals?.promptTokens ?? 0) + 30,
+        completionTokens: (status.lifecycle?.totals?.completionTokens ?? 0) + 10,
+        totalTokens: (status.lifecycle?.totals?.totalTokens ?? 0) + 40,
+      },
+      updatedAt: checkedAt,
+    };
+    emit();
+    return snapshot();
+  },
+  async listModels(input) {
+    record("listModels", [input]);
+    if (!input?.baseUrl && !status.model?.config?.baseUrl) {
+      return { ok: false, models: [], message: "请填写服务地址" };
+    }
+    return { ok: true, models: ["example-model", "gpt-4.1-mini", "qwen-plus"] };
   },
   async getLatestObservation() {
     return mockObservation;
@@ -752,6 +1227,42 @@ const bridge = new Proxy({
   async setTheme(theme) {
     record("setTheme", [theme]);
     return update({ settings: { theme } });
+  },
+  async setAppearance(patch) {
+    record("setAppearance", [patch]);
+    const current = status.settings.appearance ?? {
+      version: 2,
+      themeId: "native",
+      mode: "system",
+      accentId: "cobalt",
+      density: "comfortable",
+      motion: "standard",
+    };
+    const appearance = { ...current, version: 2 };
+    for (const key of ["themeId", "mode", "accentId", "density", "motion"]) {
+      if (patch[key] !== undefined) appearance[key] = patch[key];
+    }
+    const themeMeta = {
+      native: ["cobalt", ["light", "dark"]],
+      glass: ["ether", ["light", "dark"]],
+      studio: ["ink", ["light", "dark"]],
+      organic: ["leaf", ["light", "dark"]],
+      atelier: ["amber", ["dark"]],
+      lab: ["acid", ["dark"]],
+    };
+    const [fallbackAccent, modes] = themeMeta[appearance.themeId] ?? themeMeta.native;
+    if (!modes.includes(appearance.mode) && appearance.mode !== "system") appearance.mode = modes[0];
+    if (appearance.mode === "system" && modes.length === 1) appearance.mode = modes[0];
+    if (!Object.values(themeMeta).some((item) => item[0] === appearance.accentId)) {
+      appearance.accentId = fallbackAccent;
+    }
+    return update({
+      settings: {
+        ...status.settings,
+        appearance,
+        ...(patch.pattern ? { pattern: patch.pattern } : {}),
+      },
+    });
   },
   async setScale(scale) {
     record("setScale", [scale]);
@@ -1145,6 +1656,35 @@ const bridge = new Proxy({
     record("syncSetToken", [token]);
     return clone(status.sync);
   },
+  async saveModelConfig(input) {
+    record("saveModelConfig", [input]);
+    const previous = status.model?.config?.baseUrl;
+    const changed = Boolean(previous && previous !== input.baseUrl);
+    const current = status.model || {};
+    status = {
+      ...status,
+      model: {
+        ...current,
+        configured: true,
+        hasCredential: changed ? false : current.hasCredential,
+        credentialState: changed ? "missing" : current.credentialState,
+        config: {
+          adapterId: "openai-compatible",
+          baseUrl: input.baseUrl,
+          model: input.model,
+        },
+        capabilities: changed
+          ? {
+              text: { status: "unverified" },
+              structured: { status: "unverified" },
+              vision: { status: "unverified" },
+            }
+          : current.capabilities,
+      },
+    };
+    emit();
+    return snapshot();
+  },
   async syncPoll() {
     record("syncPoll");
     return clone(status.sync);
@@ -1353,6 +1893,10 @@ window.__mock = {
       for (const listener of toastListeners) listener({ text, kind });
     });
   },
+  releaseBoot: () => {
+    bootReleased = true;
+    if (releaseBootWait) releaseBootWait();
+  },
 };
 `;
 
@@ -1552,6 +2096,15 @@ try {
     console.log(`[verify-mock-ui] ✓ ${name}`);
   };
 
+  await waitFor(`document.querySelectorAll(".view").length > 0`);
+  assert.equal(
+    await evalJs(`document.querySelectorAll(".view:not([hidden])").length`),
+    0,
+    "首份状态到达前不应同时显示多个视图",
+  );
+  passed.push("启动首帧：状态未到时视图不会叠在一起");
+  console.log("[verify-mock-ui] ✓ 启动首帧：状态未到时视图不会叠在一起");
+  await evalJs(`window.__mock.releaseBoot()`);
   await waitFor("window.__PANEL_BOOTED__ === true");
 
   await step("面板：角色状态、位置感知、预览收起与窗口控制", async () => {
@@ -1578,7 +2131,7 @@ try {
     assert.match(view.where, /x 1590/);
     assert.equal(view.now, "放大镜");
     assert.equal(view.bubble, "1");
-    assert.equal(view.navItems, 7);
+    assert.equal(view.navItems, 6);
     assert.equal(view.activeNav, "panel");
     assert.equal(view.legacyNav, 0, "首页不应继续保留重复的四宫格入口");
     assert.match(view.nextTitle, /角色正在响应/);
@@ -1658,6 +2211,29 @@ try {
     await waitFor(`document.getElementById("settings-tab-model").getAttribute("aria-selected") === "true"`);
     assert.equal(await evalJs(`document.activeElement.id`), "settings-tab-model");
     assert.equal(await evalJs(`document.getElementById("settings-panel-model").hidden`), false);
+    const modelCopy = await evalJs(`document.getElementById("settings-panel-model").textContent`);
+    assert.match(modelCopy, /文字对话.*现在可以对话/);
+    assert.match(modelCopy, /情境理解.*现在可以理解情境/);
+    assert.match(modelCopy, /看图.*尚未测试/);
+    assert.match(modelCopy, /已通过/);
+    assert.match(modelCopy, /待测试/);
+    const originalModel = await evalJs(`window.__mock.status().model`);
+    await evalJs(`(() => {
+      const input = document.getElementById("s-model-base-url");
+      input.value = "https://changed.example.com/v1";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("s-model-save").click()`);
+    await waitFor(`document.getElementById("s-model-save").textContent.includes("确认更换并清除凭据")`);
+    assert.equal((await callsOf("saveModelConfig")).length, 0);
+    await evalJs(`document.getElementById("s-model-save").click()`);
+    await waitCall("saveModelConfig");
+    assert.deepEqual((await callsOf("saveModelConfig")).slice(-1)[0].args[0], {
+      baseUrl: "https://changed.example.com/v1",
+      model: "example-model",
+    });
+    await evalJs(`window.__mock.pushStatus({ model: ${JSON.stringify(originalModel)} })`);
+    await waitFor(`document.getElementById("s-model-status").textContent.includes("模型配置已就绪")`);
     await evalJs(`document.getElementById("settings-tab-model").dispatchEvent(
       new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })
     )`);
@@ -1669,9 +2245,13 @@ try {
     )`);
     await waitFor(`document.getElementById("settings-tab-appearance").getAttribute("aria-selected") === "true"`);
 
-    await clickText("#s-theme", "暗");
-    await waitFor(`window.__mock.status().settings.theme === "dark"`);
+    await clickText("#s-theme", "深色");
+    await waitFor(`window.__mock.status().settings.appearance.mode === "dark"`);
     assert.equal(await evalJs(`document.documentElement.classList.contains("light")`), false);
+    await evalJs(`document.querySelector('[data-theme-card="organic"]').click()`);
+    await waitFor(`window.__mock.status().settings.appearance.themeId === "organic"`);
+    assert.equal(await evalJs(`document.documentElement.dataset.theme`), "organic");
+    assert.equal(await evalJs(`document.documentElement.dataset.themeRecipe`), "organic");
 
     await evalJs(`(() => {
       const input = document.getElementById("s-scale");
@@ -1698,6 +2278,10 @@ try {
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
     await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .segmented-option")).find((el) => el.textContent.includes("授权")).click()`);
     await waitFor(`document.getElementById("cap-window-refresh") !== null`);
+    assert.match(
+      await evalJs(`document.getElementById("cap-current-role").textContent`),
+      /当前数字人.*小助手.*大肥鱼.*好奇联结.*身份 小助手/,
+    );
 
     await evalJs(`document.getElementById("cap-window-refresh").click()`);
     await waitCall("listWindows");
@@ -1719,7 +2303,7 @@ try {
   await step("对话与能力：发一句、收到回复、查看信息源与能力清单", async () => {
     await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
     await waitFor(`document.querySelector(".view-chat:not([hidden])")`);
-    await waitFor(`document.getElementById("chat-hint").textContent.includes("大肥鱼")`);
+    await waitFor(`document.getElementById("chat-hint").textContent.includes("好奇联结")`);
     await evalJs(`(() => {
       const input = document.getElementById("chat-input");
       input.value = "在吗";
@@ -1729,11 +2313,29 @@ try {
     await waitCall("sendChat");
     await waitFor(`document.getElementById("chat-log").textContent.includes("我在呢")`);
     assert.deepEqual((await callsOf("sendChat")).slice(-1)[0].args, ["在吗"]);
+    await evalJs(`document.getElementById("chat-clear").click()`);
+    await waitFor(`document.getElementById("chat-clear-confirm").hidden === false`);
+    assert.match(
+      await evalJs(`document.getElementById("chat-clear-confirm-copy").textContent`),
+      /当前 2 条消息/,
+    );
+    await evalJs(`document.getElementById("chat-clear-cancel").click()`);
+    await waitFor(`document.getElementById("chat-clear-confirm").hidden === true`);
+    assert.match(await evalJs(`document.getElementById("chat-log").textContent`), /我在呢/);
+    await evalJs(`document.getElementById("chat-clear").click()`);
+    await waitFor(`document.getElementById("chat-clear-confirm").hidden === false`);
+    await evalJs(`document.getElementById("chat-clear-confirm-button").click()`);
+    await waitCall("clearChat");
+    await waitFor(`document.getElementById("chat-log").textContent.includes("还没开口")`);
 
     await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
     await waitFor(`document.getElementById("cap-facts").textContent.includes("现在是上午")`);
     assert.match(await evalJs(`document.getElementById("cap-actions").textContent`), /window\.observe/);
+    assert.equal(await evalJs(`document.getElementById("cap-components-details").open`), false);
+    await evalJs(`document.querySelector("#cap-components-details summary").click()`);
+    await waitFor(`document.getElementById("cap-components-details").open === true`);
+    assert.match(await evalJs(`document.getElementById("cap-components").textContent`), /表现协调器/);
     assert.match(await evalJs(`document.body.textContent`), /本机窗口观察网关/);
 
     await evalJs(`document.getElementById("cap-observation-capture").click()`);
@@ -1741,15 +2343,17 @@ try {
     await waitFor(`document.getElementById("cap-observation-image").hidden === false`);
     assert.match(await evalJs(`document.getElementById("cap-observation-summary").textContent`), /编辑器/);
 
-    await evalJs(`document.querySelector('[data-primary-nav="identity"]').click()`);
-    await waitFor(`document.querySelector(".view-identity:not([hidden])")`);
+    await evalJs(`document.querySelector('[data-primary-nav="library"]').click()`);
+    await waitFor(`document.querySelector(".view-library:not([hidden])")`);
+    await evalJs(`document.querySelector('[data-role-tab="identity"]').click()`);
+    await waitFor(`document.querySelector('.role-tab-button[data-role-tab="identity"]').getAttribute("aria-pressed") === "true"`);
     await evalJs(`(() => {
       const input = document.getElementById("identity-name");
       input.value = "小助手";
       input.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
     await evalJs(`document.getElementById("identity-save").click()`);
-    await waitCall("saveIdentity");
+    await waitCall("updateIdentityProfile");
     await waitFor(`document.getElementById("identity-feedback").textContent.includes("已保存")`);
 
     await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
@@ -1877,6 +2481,9 @@ try {
     await waitFor(`document.getElementById("toast").textContent.includes("已同步设置与角色库")`);
     await waitFor(`document.getElementById("s-sync-off").hidden === false`);
 
+    await evalJs(`document.getElementById("s-sync-off").click()`);
+    await waitFor(`document.getElementById("s-sync-off").textContent.includes("再点一次断开")`);
+    assert.equal((await callsOf("syncDisconnect")).length, 0);
     await evalJs(`document.getElementById("s-sync-off").click()`);
     await waitCall("syncDisconnect");
     await waitFor(`document.getElementById("s-sync-status").textContent.includes("未连接 GitHub")`);
@@ -2061,15 +2668,14 @@ try {
       (await callsOf("setUpdatePrefs")).some((item) => item.args[0].updateBehavior === "notify"),
     );
 
-    await clickCardButton("云朵猫", "使用");
-    await waitCall("useCharacter");
-    assert.deepEqual((await callsOf("useCharacter")).slice(-1)[0].args, ["custom-cat"]);
+    await clickCardButton("云朵猫", "创造数字人");
+    await waitCall("createRoleInstance");
+    await waitCall("useRoleInstance");
+    assert.deepEqual((await callsOf("createRoleInstance")).slice(-1)[0].args, ["custom-cat"]);
     await waitFor(
       `window.__mock.status().character?.id === "custom-cat" &&
        document.getElementById("stage-name").textContent === "云朵猫"`,
     );
-    await clickCardButton("大肥鱼", "使用");
-    await waitFor(`window.__mock.status().character?.id === "dafiyu"`);
 
     await clickText(".library-actions", "全部检查");
     await waitCall("checkCharacterUpdates");
@@ -2203,16 +2809,245 @@ try {
   await step("角色实例：在角色页新建、切换与删除", async () => {
     await evalJs(`document.querySelector('[data-primary-nav="library"]').click()`);
     await waitFor(`document.querySelector(".view-library:not([hidden])")`);
-    await waitFor(`document.querySelectorAll("#l-instances .instance-row").length === 1`);
-    await evalJs(`document.getElementById("l-instance-new").click()`);
+    await evalJs(`document.querySelector('[data-role-tab="personas"]').click()`);
+    await waitFor(`document.getElementById("l-persona-approach") !== null`);
+    const personaCopy = await evalJs(`document.querySelector(".persona-editor").textContent`);
+    assert.doesNotMatch(personaCopy, /0 — 100|四轴比例/);
+    assert.match(personaCopy, /越靠近一侧，倾向越明显/);
+    assert.match(
+      await evalJs(`document.getElementById("l-persona-approach").getAttribute("aria-valuetext")`),
+      /偏|均衡/,
+    );
+    await evalJs(`document.querySelector('[data-role-tab="digital-humans"]').click()`);
+    await waitFor(`document.querySelectorAll(".digital-human-card").length === 2`);
+    await evalJs(`document.getElementById("digital-create").click()`);
     await waitCall("createRoleInstance");
-    await waitFor(`document.querySelectorAll("#l-instances .instance-row").length === 2`);
-    await evalJs(`document.querySelector('#l-instances .instance-row:not([data-active="true"]) button').click()`);
+    await waitFor(`document.querySelectorAll(".digital-human-card").length === 3`);
+    await evalJs(`document.querySelector('.digital-human-card:not(.active) .digital-actions .button').click()`);
     await waitCall("useRoleInstance");
-    await waitFor(`document.querySelector("#l-instances .instance-row[data-active='true']").textContent.includes("角色") || document.querySelectorAll("#l-instances .instance-row[data-active='true']").length === 1`);
-    await evalJs(`Array.from(document.querySelectorAll("#l-instances .instance-row")).at(-1).querySelector("button:last-child").click()`);
+    await waitFor(`document.querySelectorAll(".digital-human-card.active").length === 1`);
+    await evalJs(`[...document.querySelectorAll(".digital-human-card:not(.active) .digital-actions button")].at(-1).click()`);
+    await waitFor(
+      `[...document.querySelectorAll(".digital-human-card:not(.active) .digital-actions button")].at(-1)?.textContent.includes("再点一次确认删除")`,
+    );
+    await evalJs(`[...document.querySelectorAll(".digital-human-card:not(.active) .digital-actions button")].at(-1).click()`);
     await waitCall("deleteRoleInstance");
-    await waitFor(`document.querySelectorAll("#l-instances .instance-row").length === 1`);
+    await waitFor(`document.querySelectorAll(".digital-human-card").length === 2`);
+  });
+
+  await step("对话切换：有历史时先确认，取消保留，确认后才清空", async () => {
+    await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
+    await waitFor(`document.querySelector(".view-chat:not([hidden])")`);
+    await evalJs(`(() => {
+      const input = document.getElementById("chat-input");
+      input.value = "切换前的话";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("chat-send").click()`);
+    await waitCall("sendChat", 2);
+    await waitFor(`document.getElementById("chat-log").textContent.includes("切换前的话")`);
+
+    const beforeSwitch = (await callsOf("useRoleInstance")).length;
+    await evalJs(`(() => {
+      const select = document.getElementById("chat-role-select");
+      const other = [...select.options].find((option) => option.value && option.value !== select.value);
+      select.value = other.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await waitFor(`document.getElementById("chat-role-confirm").hidden === false`);
+    assert.match(
+      await evalJs(`document.getElementById("chat-role-confirm-copy").textContent`),
+      /当前 2 条消息将被清空/,
+    );
+    assert.equal((await callsOf("useRoleInstance")).length, beforeSwitch);
+
+    await evalJs(`document.getElementById("chat-role-cancel").click()`);
+    await waitFor(`document.getElementById("chat-role-confirm").hidden === true`);
+    assert.match(await evalJs(`document.getElementById("chat-log").textContent`), /切换前的话/);
+
+    await evalJs(`(() => {
+      const select = document.getElementById("chat-role-select");
+      const other = [...select.options].find((option) => option.value && option.value !== select.value);
+      select.value = other.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await waitFor(`document.getElementById("chat-role-confirm").hidden === false`);
+    await evalJs(`document.getElementById("chat-role-confirm-switch").click()`);
+    await waitCall("useRoleInstance", beforeSwitch + 1);
+    await waitFor(`!document.getElementById("chat-log").textContent.includes("切换前的话")`);
+    await evalJs(`(() => {
+      const select = document.getElementById("chat-role-select");
+      select.value = "role-dafiyu";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await waitCall("useRoleInstance", beforeSwitch + 2);
+    await waitFor(`window.__mock.status().roleInstances.find((item) => item.roleId === "role-dafiyu")?.active === true`);
+  });
+
+  await step("多身份与三要素：新建身份、切换绑定、生命周期观察器与 MCP 配置", async () => {
+    await evalJs(`document.querySelector('[data-primary-nav="library"]').click()`);
+    await waitFor(`document.querySelector(".view-library:not([hidden])")`);
+    await evalJs(`document.querySelector('[data-role-tab="personas"]').click()`);
+    await waitFor(`document.getElementById("l-persona-approach") !== null`);
+    const originalPersonaName = await evalJs(`document.querySelector(".persona-name-input").value`);
+    await evalJs(`(() => {
+      const input = document.querySelector(".persona-name-input");
+      input.value = "改名失败草稿";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`window.__mock.setBehavior({ renamePersonaError: "模拟改名失败" })`);
+    await evalJs(`document.querySelectorAll(".persona-item")[1].click()`);
+    await waitFor(`document.querySelector(".persona-save-state").textContent.includes("保存失败")`);
+    assert.equal(await evalJs(`document.querySelector(".persona-item.selected")?.dataset.personaId`), "persona-1");
+    assert.equal(await evalJs(`document.querySelector(".persona-name-input").value`), "改名失败草稿");
+    await evalJs(`window.__mock.setBehavior({ renamePersonaError: undefined })`);
+    await evalJs(`(() => {
+      const input = document.querySelector(".persona-name-input");
+      input.value = ${JSON.stringify(originalPersonaName)};
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.querySelectorAll(".persona-item")[1].click()`);
+    await waitFor(`document.querySelector(".persona-item.selected")?.dataset.personaId === "persona-2"`);
+    await evalJs(`document.querySelectorAll(".persona-item")[0].click()`);
+    await waitFor(`document.querySelector(".persona-item.selected")?.dataset.personaId === "persona-1"`);
+
+    await evalJs(`window.debug.navigate("identity")`);
+    await waitFor(`document.querySelector(".view-library:not([hidden])")`);
+    await waitFor(`document.querySelector('[data-role-tab="identity"]').getAttribute("aria-pressed") === "true"`);
+    assert.match(await evalJs(`document.querySelector(".view-library .page-note")?.textContent ?? ""`), /2 份身份/);
+    await waitFor(`document.querySelectorAll("#identity-profile-list .identity-profile-item").length === 2`);
+    const originalIdentityName = await evalJs(`document.getElementById("identity-name").value`);
+    await evalJs(`(() => {
+      const input = document.getElementById("identity-name");
+      input.value = "未保存草稿";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(`document.getElementById("identity-feedback").textContent.includes("未保存")`);
+    await evalJs(`window.__mock.setBehavior({ identityUpdateError: "模拟身份保存失败" })`);
+    await evalJs(`document.querySelectorAll("#identity-profile-list .identity-profile-item")[1].click()`);
+    await waitFor(`document.getElementById("identity-feedback").textContent.includes("模拟身份保存失败")`);
+    assert.equal(await evalJs(`document.getElementById("identity-name").value`), "未保存草稿");
+    assert.equal(
+      await evalJs(`document.querySelector("#identity-profile-list .identity-profile-item.selected")?.dataset.identityId`),
+      "identity-1",
+    );
+    await evalJs(`(() => {
+      const input = document.getElementById("identity-name");
+      input.value = ${JSON.stringify(originalIdentityName)};
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`window.__mock.setBehavior({ identityUpdateError: undefined })`);
+    await evalJs(`document.querySelectorAll("#identity-profile-list .identity-profile-item")[1].click()`);
+    await waitFor(`document.querySelector("#identity-profile-list .identity-profile-item.selected")?.dataset.identityId === "identity-2"`);
+    await evalJs(`document.querySelectorAll("#identity-profile-list .identity-profile-item")[0].click()`);
+    await waitFor(`document.querySelector("#identity-profile-list .identity-profile-item.selected")?.dataset.identityId === "identity-1"`);
+    await evalJs(`document.getElementById("identity-create-header").click()`);
+    await waitCall("createIdentity");
+    await waitFor(`document.querySelectorAll("#identity-profile-list .identity-profile-item").length === 3`);
+    await evalJs(`(() => {
+      const input = document.getElementById("identity-name");
+      input.value = "预览新身份";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("identity-save").click()`);
+    await waitCall("updateIdentityProfile");
+    await waitFor(`document.getElementById("identity-feedback").textContent.includes("已保存")`);
+    await evalJs(`document.getElementById("identity-bind").click()`);
+    await waitCall("bindRoleIdentity");
+    await waitFor(`document.getElementById("identity-profile-list").textContent.includes("预览新身份")`);
+    const updateCount = (await callsOf("updateIdentityProfile")).length;
+    await evalJs(`(() => {
+      const input = document.getElementById("identity-title");
+      input.value = "关闭前自动保存";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("win-close").click()`);
+    await waitCall("updateIdentityProfile", updateCount + 1);
+    await waitCall("closePanel");
+    const closingCalls = await calls();
+    assert.ok(
+      closingCalls.findLastIndex((item) => item.method === "updateIdentityProfile") <
+        closingCalls.findLastIndex((item) => item.method === "closePanel"),
+      "关闭面板前应先保存草稿再关闭",
+    );
+
+    await evalJs(`document.querySelector('[data-role-tab="digital-humans"]').click()`);
+    await waitFor(
+      `document.querySelectorAll(".digital-human-card.active .digital-bindings .digital-binding-select").length === 3`,
+    );
+    await evalJs(`(() => {
+      const selects = document.querySelectorAll(".digital-human-card.active .digital-binding-select");
+      selects[2].value = "identity-2";
+      selects[2].dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await waitCall("bindRoleIdentity", 2);
+    await waitFor(`document.querySelector(".digital-human-card.active .digital-composition").textContent.includes("稳稳")`);
+
+    await evalJs(`document.querySelector('[data-primary-nav="panel"]').click()`);
+    await waitFor(`document.querySelector(".view-panel:not([hidden])")`);
+    await evalJs(`document.querySelector('.flow-node[data-stage="observe"]').click()`);
+    await waitFor(`document.getElementById("p-lifecycle-observer").hidden === false`);
+    await evalJs(`[...document.querySelectorAll(".observer-segment")].find((item) => item.textContent === "摘要").click()`);
+    await waitFor(`window.__mock.calls().some((item) => item.method === "setLifecycleObserver" && item.args[1]?.detail === "summary")`);
+    await evalJs(`document.getElementById("lifecycle-observer-enabled").click()`);
+    await waitFor(`window.__mock.calls().some((item) => item.method === "setLifecycleObserver" && item.args[1]?.enabled === false)`);
+    await waitFor(`document.querySelector('.flow-node[data-stage="observe"] .flow-node-observer').textContent === "已关闭"`);
+
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+    await waitFor(`document.querySelectorAll("#cap-sources .source-card").length >= 2`);
+    assert.match(await evalJs(`document.getElementById("cap-sources").textContent`), /系统时间/);
+    await evalJs(`[...document.querySelectorAll(".capability-tabs .segmented-option")].find((item) => item.textContent.includes("MCP")).click()`);
+    await waitFor(`document.querySelector('[data-capability-panel="mcp"]').hidden === false`);
+    await evalJs(`(() => {
+      document.getElementById("cap-mcp-name").value = "文档索引";
+      document.getElementById("cap-mcp-endpoint").value = "https://example.com/mcp";
+    })()`);
+    await evalJs(`document.getElementById("cap-mcp-add").click()`);
+    await waitCall("addMcpServer");
+    await waitFor(`document.getElementById("cap-mcp-list").textContent.includes("文档索引")`);
+    await waitFor(`document.getElementById("cap-mcp-list").textContent.includes("未连接")`);
+    await evalJs(`[...document.querySelectorAll("#cap-mcp-list .mcp-server-row button")].find((item) => item.textContent.includes("编辑")).click()`);
+    await evalJs(`(() => {
+      document.getElementById("cap-mcp-name").value = "文档索引（已编辑）";
+      document.getElementById("cap-mcp-endpoint").value = "https://example.com/mcp-v2";
+      document.getElementById("cap-mcp-add").click();
+    })()`);
+    await waitCall("updateMcpServer");
+    await waitFor(`document.getElementById("cap-mcp-list").textContent.includes("文档索引（已编辑）")`);
+    assert.deepEqual((await callsOf("updateMcpServer")).slice(-1)[0].args[1], {
+      name: "文档索引（已编辑）",
+      transport: "http",
+      endpoint: "https://example.com/mcp-v2",
+    });
+    await evalJs(`[...document.querySelectorAll("#cap-mcp-list .mcp-server-row button")].find((item) => item.textContent.includes("连通测试")).click()`);
+    await waitCall("verifyMcpServer");
+    await waitFor(`document.querySelector("#cap-mcp-list .mcp-verify-result")?.dataset.mcpResult === "ok"`);
+    assert.match(await evalJs(`document.getElementById("cap-mcp-list").textContent`), /握手通过/);
+    assert.match(await evalJs(`document.getElementById("cap-mcp-list").textContent`), /2 个工具/);
+
+    await evalJs(`[...document.querySelectorAll("#cap-mcp-list .mcp-server-row button")].find((item) => item.textContent.includes("编辑")).click()`);
+    await evalJs(`(() => {
+      document.getElementById("cap-mcp-endpoint").value = "https://fail.example.com/mcp";
+      document.getElementById("cap-mcp-add").click();
+    })()`);
+    await waitCall("updateMcpServer", 2);
+    await waitFor(`document.querySelector("#cap-mcp-list .mcp-verify-result") === null`);
+    await evalJs(`[...document.querySelectorAll("#cap-mcp-list .mcp-server-row button")].find((item) => item.textContent.includes("连通测试")).click()`);
+    await waitCall("verifyMcpServer", 2);
+    await waitFor(`document.querySelector("#cap-mcp-list .mcp-verify-result")?.dataset.mcpResult === "error"`);
+    assert.match(await evalJs(`document.getElementById("cap-mcp-list").textContent`), /测试失败/);
+    assert.match(await evalJs(`document.getElementById("cap-mcp-list").textContent`), /无法连接 MCP 服务/);
+
+    await evalJs(`[...document.querySelectorAll("#cap-mcp-list .mcp-server-row button")].find((item) => item.textContent.includes("停用")).click()`);
+    await waitCall("updateMcpServer", 3);
+    await waitFor(`document.querySelector("#cap-mcp-list .mcp-server-row")?.dataset.state === "disabled"`);
+    await evalJs(`[...document.querySelectorAll("#cap-mcp-list .mcp-server-row button")].find((item) => item.textContent.includes("移除")).click()`);
+    await waitFor(`document.getElementById("cap-mcp-feedback").textContent.includes("再点一次确认移除")`);
+    assert.match(await evalJs(`document.getElementById("cap-mcp-list").textContent`), /文档索引（已编辑）/);
+    await evalJs(`[...document.querySelectorAll("#cap-mcp-list .mcp-server-row button")].find((item) => item.textContent.includes("再点一次移除")).click()`);
+    await waitCall("removeMcpServer");
+    await waitFor(`document.getElementById("cap-mcp-list").textContent.includes("还没有自定义 MCP 配置")`);
   });
 
   await step("状态树：当前状态、拥有状态、展开回落链与试播", async () => {

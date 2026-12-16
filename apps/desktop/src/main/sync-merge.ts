@@ -14,8 +14,9 @@ import type {
   SkinPref,
   ThemePref,
 } from "../shared/ipc";
+import type { AppearancePreferences } from "../shared/appearance";
 
-export type SyncFieldValue = ThemePref | number | boolean | string;
+export type SyncFieldValue = ThemePref | AppearancePreferences | number | boolean | string;
 
 export interface SyncField<T extends SyncFieldValue = SyncFieldValue> {
   value: T;
@@ -27,6 +28,7 @@ export interface SyncSettingsDoc {
   schema: 1;
   fields: {
     theme?: SyncField<ThemePref>;
+    appearance?: SyncField<AppearancePreferences>;
     skin?: SyncField<SkinPref>;
     pattern?: SyncField<PatternPref>;
     scale?: SyncField<number>;
@@ -37,6 +39,7 @@ export interface SyncSettingsDoc {
 }
 
 export interface LocalSnapshot {
+  appearance?: AppearancePreferences;
   theme: ThemePref;
   skin: SkinPref;
   pattern: PatternPref;
@@ -48,6 +51,7 @@ export interface LocalSnapshot {
 
 export const SYNC_FIELDS = [
   "theme",
+  "appearance",
   "skin",
   "pattern",
   "scale",
@@ -79,6 +83,7 @@ export function syncSelection(
 
 export function snapshotOf(settings: PanelSettings): LocalSnapshot {
   return {
+    appearance: settings.appearance,
     theme: settings.theme,
     skin: settings.skin,
     pattern: settings.pattern,
@@ -117,6 +122,13 @@ export function mergeSettings(
   // 第一次同步时如果云端已有文档，说明这是"新设备加入"，应以云端为基线。
   // 否则新设备会拿本地默认值覆盖其他设备已经同步好的设置。
   const firstSyncWithRemote = remote !== undefined && lastSynced === undefined;
+  const sameValue = (left: unknown, right: unknown): boolean =>
+    left === right ||
+    (Boolean(left) &&
+      Boolean(right) &&
+      typeof left === "object" &&
+      typeof right === "object" &&
+      JSON.stringify(left) === JSON.stringify(right));
 
   for (const field of SYNC_FIELDS) {
     const localValue = local[field];
@@ -133,7 +145,7 @@ export function mergeSettings(
         ? !firstSyncWithRemote && localHas
         : previous === undefined
           ? false
-          : localValue !== previous;
+          : !sameValue(localValue, previous);
     const localAt = localChanged ? now : (remoteField?.at ?? 0);
     // 设备时钟可能超前：未来时间戳不能让远端永久压住本机修改。
     const remoteAt = remoteField ? Math.min(remoteField.at, now) : 0;
@@ -143,7 +155,7 @@ export function mergeSettings(
 
     if (remoteWins) {
       const value = remoteField.value;
-      if (value !== localValue) apply[field] = value as never;
+      if (!sameValue(value, localValue)) apply[field] = value as never;
       (doc.fields as Record<string, SyncField>)[field] = { ...remoteField, at: remoteAt };
       continue;
     }
@@ -151,11 +163,11 @@ export function mergeSettings(
     if (localHas) {
       const chosen = { value: localValue, at: localAt, by: deviceId } as SyncField;
       (doc.fields as Record<string, SyncField>)[field] = chosen;
-      if (remoteField?.value !== localValue) pushed.push(field);
+      if (!sameValue(remoteField?.value, localValue)) pushed.push(field);
     } else if (remoteField) {
       // 本机没有值但远端有：保留远端
       (doc.fields as Record<string, SyncField>)[field] = { ...remoteField };
-      if (remoteField.value !== localValue) apply[field] = remoteField.value as never;
+      if (!sameValue(remoteField.value, localValue)) apply[field] = remoteField.value as never;
     }
   }
 

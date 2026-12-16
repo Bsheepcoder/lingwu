@@ -177,6 +177,27 @@
 	--space-4: 16px;
 	--space-6: 24px;
 
+	/* ── 主题组件接口：颜色由主题语义层提供，这里定义结构默认值 ── */
+	--button-radius: var(--radius-sm);
+	--input-radius: var(--radius-sm);
+	--nav-item-radius: var(--radius-sm);
+	--dialog-radius: var(--radius-lg);
+	--card-shadow: none;
+	--card-shadow-hover: none;
+	--material-blur: 0px;
+	--hairline-width: 1px;
+	--hover-lift: 0px;
+	--press-scale: 1;
+	--page-enter-distance: 2px;
+	--heading-weight: 600;
+	--heading-tracking: -0.025em;
+	--label-tracking: 0.02em;
+	--label-transform: none;
+	--display-family: var(--font-display);
+	--theme-fast: var(--dur-fast);
+	--theme-move: var(--dur-move);
+	--theme-easing: var(--ease-move);
+
 	/* ── 字体 ─────────────────────────────────────────── */
 	--font-display: "Stack Sans Headline", "PingFang SC", "Microsoft YaHei", ui-sans-serif,
 		system-ui, sans-serif;

@@ -13,10 +13,14 @@ import type { ModelPromptContext } from "@desktop-pet/core";
 import {
   MODEL_CAPABILITIES,
   OPENAI_COMPATIBLE_ADAPTER_ID,
+  type ModelCallEvent,
   type ModelCapabilityKey,
   type ModelCapabilityState,
   type ModelCredentialState,
+  type ModelListResult,
+  type ModelOperation,
   type ModelStatus,
+  type ModelUsage,
 } from "../shared/model";
 import { writeFileAtomic } from "./atomic-file";
 import {
@@ -26,6 +30,7 @@ import {
   type ModelFailure,
   type ModelFetch,
   type ModelProposalResult,
+  type ModelProbeResult,
 } from "./model-adapter";
 import { ModelCredentialStore, type CredentialReadResult } from "./model-credential-store";
 import {
@@ -74,6 +79,8 @@ export interface ModelServiceOptions {
   fetchImpl: ModelFetch;
   timeoutMs?: number;
   now?: () => number;
+  /** 每次真正发出模型请求后回调；不包含提示词、响应或凭据。 */
+  onCall?: (event: ModelCallEvent) => void;
 }
 
 function emptyCapabilities(): Record<ModelCapabilityKey, ModelCapabilityState> {
@@ -172,6 +179,24 @@ export class ModelService {
       () => undefined,
     );
     return run;
+  }
+
+  private noteCall(
+    operation: ModelOperation,
+    result: { ok: boolean; usage?: ModelUsage; message?: string },
+  ): void {
+    if (!this.options.onCall) return;
+    try {
+      this.options.onCall({
+        operation,
+        ok: result.ok,
+        ...(this.config?.model ? { model: this.config.model } : {}),
+        ...(result.usage ? { usage: { ...result.usage } } : {}),
+        ...(!result.ok && result.message ? { error: result.message } : {}),
+      });
+    } catch {
+      /* 观察回调失败不能影响模型请求本身 */
+    }
   }
 
   private ensureLoaded(): Promise<void> {
@@ -451,6 +476,7 @@ export class ModelService {
       { config: prepared.config, credential: prepared.credential },
       image,
     );
+    this.noteCall(`probe:${capability}`, result);
 
     return this.enqueue(async () => {
       if (
@@ -478,6 +504,94 @@ export class ModelService {
   }
 
   /**
+   * 统一连通测试：文本、结构化方案一起验证；附带测试图时再验证视觉。
+   * 每项结果独立保存，视觉失败不会关闭文本与结构化能力。
+   */
+  async checkConnection(rawImage?: unknown): Promise<ModelStatus> {
+    const image = rawImage === undefined ? undefined : parseModelImage(rawImage);
+    const prepared = await this.snapshotTarget(false);
+    if (!prepared.ok) throw new Error(prepared.message);
+    const target = { config: prepared.config, credential: prepared.credential };
+    const capabilities: ModelCapabilityKey[] = image
+      ? ["text", "structured", "vision"]
+      : ["text", "structured"];
+    const results: Partial<Record<ModelCapabilityKey, ModelProbeResult>> = {};
+    for (const capability of capabilities) {
+      const result =
+        capability === "vision"
+          ? await this.adapter.probe(capability, target, image)
+          : await this.adapter.probe(capability, target);
+      results[capability] = result;
+      this.noteCall(`probe:${capability}`, result);
+    }
+
+    return this.enqueue(async () => {
+      if (
+        this.generation !== prepared.generation ||
+        !this.config ||
+        this.config.baseUrl !== prepared.config.baseUrl ||
+        this.config.model !== prepared.config.model
+      ) {
+        return this.status();
+      }
+      const nextChecks: Partial<Record<ModelCapabilityKey, PersistedCheck>> = {};
+      for (const capability of capabilities) {
+        const result = results[capability];
+        if (!result) continue;
+        nextChecks[capability] = result.ok
+          ? { status: "verified", checkedAt: this.now() }
+          : {
+              status: "failed",
+              checkedAt: this.now(),
+              error: storedError(result.message) ?? "连通测试未通过",
+            };
+      }
+      this.checks = { ...this.checks, ...nextChecks };
+      await this.persist();
+      return this.status();
+    });
+  }
+
+  /** 获取模型列表；未保存的地址与凭据只用于这一次只读请求。 */
+  async listModels(raw?: unknown): Promise<ModelListResult> {
+    let baseUrl: string | undefined;
+    let inlineCredential: string | undefined;
+    if (raw !== undefined) {
+      if (!isRecord(raw)) {
+        throw new ModelInputError("模型列表参数格式无效");
+      }
+      if (raw.baseUrl !== undefined) baseUrl = normalizeModelBaseUrl(raw.baseUrl);
+      if (raw.credential !== undefined) {
+        inlineCredential = normalizeModelCredential(raw.credential);
+      }
+    }
+
+    await this.ensureLoaded();
+    const resolvedBaseUrl = baseUrl ?? this.config?.baseUrl;
+    if (!resolvedBaseUrl) {
+      return { ok: false, models: [], message: "请先填写模型服务地址" };
+    }
+    let credential = inlineCredential;
+    if (!credential) {
+      credential = await this.readCredentialForRequest();
+    }
+    if (!credential) {
+      return {
+        ok: false,
+        models: [],
+        message: this.credential.error ?? "请先填写或保存模型凭据",
+      };
+    }
+    const config = modelConfigView(resolvedBaseUrl, this.config?.model ?? "pending");
+    const result = await this.adapter.listModels({ config, credential });
+    this.noteCall("models", {
+      ok: result.ok,
+      ...(result.ok ? {} : { message: result.message }),
+    });
+    return result;
+  }
+
+  /**
    * 角色对话：只有文本能力通过检查才发起请求；不带工具、不读取文件。
    * 调用方负责限定消息长度与历史条数。
    */
@@ -501,6 +615,7 @@ export class ModelService {
       { config: prepared.config, credential: prepared.credential },
       signal,
     );
+    this.noteCall("chat", result);
     if (this.generation !== prepared.generation) {
       return { ok: false, code: "cancelled", message: "模型配置已变更，本次回复已丢弃" };
     }
@@ -531,6 +646,7 @@ export class ModelService {
       { config: prepared.config, credential: prepared.credential },
       signal,
     );
+    this.noteCall("describe", result);
     if (this.generation !== prepared.generation) {
       return { ok: false, code: "cancelled", message: "模型配置已变更，本次摘要已丢弃" };
     }
@@ -561,6 +677,7 @@ export class ModelService {
       { config: prepared.config, credential: prepared.credential },
       signal,
     );
+    this.noteCall("propose", result);
     if (this.generation !== prepared.generation) {
       return {
         ok: false,

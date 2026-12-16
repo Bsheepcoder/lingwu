@@ -37,9 +37,44 @@ export interface ModelStatus {
   capabilities: Record<ModelCapabilityKey, ModelCapabilityState>;
 }
 
+export interface ModelUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export type ModelOperation =
+  | "probe:text"
+  | "probe:structured"
+  | "probe:vision"
+  | "chat"
+  | "propose"
+  | "describe"
+  | "models";
+
+export interface ModelCallEvent {
+  operation: ModelOperation;
+  ok: boolean;
+  usage?: ModelUsage;
+  error?: string;
+  model?: string;
+}
+
 export interface ModelConfigInput {
   baseUrl: string;
   model: string;
+}
+
+export interface ModelListInput {
+  baseUrl?: string;
+  /** 仅用于这一次请求，不保存、不回显、不进入日志。 */
+  credential?: string;
+}
+
+export interface ModelListResult {
+  ok: boolean;
+  models: string[];
+  message?: string;
 }
 
 export const MODEL_IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;

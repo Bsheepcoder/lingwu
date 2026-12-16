@@ -16,10 +16,20 @@ import type {
 import type { AgentIconDataUrl } from "./agent-icons";
 import type { PerceptionSnapshot, PlacementCommand } from "./perception";
 import type {
+  AppearanceDensity,
+  AppearanceMode,
+  AppearanceMotion,
+  AppearancePreferences,
+  OfficialThemeId,
+} from "./appearance";
+import type {
   ModelCapabilityKey,
   ModelConfigInput,
   ModelImageInput,
+  ModelListInput,
+  ModelListResult,
   ModelStatus,
+  ModelUsage,
 } from "./model";
 
 export type { UnifiedState };
@@ -35,7 +45,10 @@ export type {
   ModelCredentialState,
   ModelImageInput,
   ModelImageMimeType,
+  ModelListInput,
+  ModelListResult,
   ModelStatus,
+  ModelUsage,
 } from "./model";
 export type {
   PersonaPreset,
@@ -272,6 +285,11 @@ export type PatternPref = "none" | "dots" | "grid" | "waves" | "diagonal" | "aur
 export interface AppearancePatch {
   skin?: SkinPref;
   pattern?: PatternPref;
+  themeId?: OfficialThemeId;
+  mode?: AppearanceMode;
+  accentId?: string;
+  density?: AppearanceDensity;
+  motion?: AppearanceMotion;
 }
 
 /**
@@ -282,6 +300,7 @@ export interface AppearancePatch {
  * 这个值只在换算成像素时才有意义。
  */
 export interface PanelSettings {
+  appearance: AppearancePreferences;
   theme: ThemePref;
   skin: SkinPref;
   pattern: PatternPref;
@@ -317,6 +336,8 @@ export interface PanelSettings {
   autoPlay?: boolean;
   /** 是否允许角色在“刚回来”等确定性机会里主动行动。默认关。 */
   proactive?: boolean;
+  /** 生命周期四个节点的观察器偏好；只影响事件记录与展示，不改变执行结果。 */
+  lifecycleObservers?: LifecycleObserverPreferences;
   /** 启动后自动检查应用本体更新（electron-updater）。 */
   appAutoUpdate?: boolean;
 }
@@ -825,6 +846,7 @@ export interface RoleInstanceView {
   personaId?: string;
   personaName?: string;
   personaType?: string;
+  identityId?: string;
   identityName?: string;
   active: boolean;
   createdAt: number;
@@ -836,14 +858,90 @@ export interface CapabilityFactView {
   summary: string;
   observedAt: number;
   expiresAt: number;
+  sourceId: string;
+  sourceName: string;
 }
 
 export interface CapabilityActionView {
   id: string;
   label: string;
   kind: "observe" | "connect" | "play";
+  description: string;
+  origin: "lumi" | "mcp";
+  component: string;
   requiresAuthorization: boolean;
   available: boolean;
+}
+
+export interface InformationSourceView {
+  id: string;
+  name: string;
+  kind: "system" | "window" | "application" | "web" | "agent";
+  category: "default" | "extension";
+  layer: "lumi" | "mcp" | "extension";
+  provider: string;
+  description: string;
+  status: "active" | "ready" | "extensible";
+  detail: string;
+  requiresAuthorization: boolean;
+  interfaceName?: string;
+}
+
+export interface LumiComponentView {
+  id: string;
+  name: string;
+  role: string;
+  description: string;
+  source: string;
+  state: "ready" | "partial" | "off";
+}
+
+export type McpServerTransport = "http" | "stdio";
+
+export interface McpServerInput {
+  name: string;
+  transport: McpServerTransport;
+  endpoint: string;
+  enabled?: boolean;
+}
+
+export interface McpServerPatch {
+  name?: string;
+  transport?: McpServerTransport;
+  endpoint?: string;
+  enabled?: boolean;
+}
+
+export interface McpServerConfigView {
+  id: string;
+  name: string;
+  transport: McpServerTransport;
+  endpoint: string;
+  enabled: boolean;
+  state: "configured" | "disabled";
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface McpVerificationResult {
+  ok: boolean;
+  code?:
+    | "stdio_not_runnable"
+    | "insecure_endpoint"
+    | "invalid_endpoint"
+    | "timeout"
+    | "network"
+    | "http"
+    | "invalid_response"
+    | "protocol";
+  message: string;
+  checkedAt: number;
+  protocolVersion?: string;
+  serverName?: string;
+  serverVersion?: string;
+  tools?: number;
+  resources?: number;
+  prompts?: number;
 }
 
 export interface ObservationView {
@@ -865,6 +963,8 @@ export interface CaptureObservationResult {
 }
 
 export interface CapabilityOverview {
+  sources: InformationSourceView[];
+  components: LumiComponentView[];
   facts: CapabilityFactView[];
   actions: CapabilityActionView[];
   window: {
@@ -875,11 +975,14 @@ export interface CapabilityOverview {
   mcp: {
     official: { name: string; status: "ready" | "unavailable" };
     thirdParty: boolean;
+    customConfig: boolean;
+    servers: McpServerConfigView[];
   };
 }
 
 export interface IdentityView {
   roleId: string;
+  identityId?: string;
   packageId: string;
   characterName: string;
   personaName?: string;
@@ -889,6 +992,23 @@ export interface IdentityView {
   description?: string;
   style?: string;
   updatedAt?: number;
+}
+
+export interface IdentityProfileView {
+  id: string;
+  name: string;
+  title?: string;
+  description?: string;
+  style?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface IdentityCreateInput {
+  name?: string;
+  title?: string;
+  description?: string;
+  style?: string;
 }
 
 export interface IdentityPatch {
@@ -945,6 +1065,74 @@ export interface ProactiveStatus {
   };
 }
 
+export type LifecycleStage = "observe" | "model" | "decide" | "act" | "chat" | "system";
+export type LifecycleEventStatus = "success" | "skipped" | "failed" | "running";
+export type LifecycleObserverStage = "observe" | "model" | "decide" | "act";
+export type LifecycleObserverDetail = "summary" | "full";
+
+export interface LifecycleObserverPreference {
+  enabled: boolean;
+  detail: LifecycleObserverDetail;
+}
+
+export type LifecycleObserverPreferences = Partial<
+  Record<LifecycleObserverStage, LifecycleObserverPreference>
+>;
+
+export interface LifecycleObserverView {
+  stage: LifecycleObserverStage;
+  label: string;
+  enabled: boolean;
+  detail: LifecycleObserverDetail;
+  source: string;
+  input: string;
+  output: string;
+  description: string;
+  eventCount: number;
+  lastAt?: number;
+  lastStatus?: LifecycleEventStatus;
+  configTarget: "capabilities" | "model" | "personas" | "memory";
+}
+
+export interface LifecycleEventView {
+  id: string;
+  at: number;
+  stage: LifecycleStage;
+  status: LifecycleEventStatus;
+  title: string;
+  detail?: string;
+  actorId?: string;
+  actorName?: string;
+  actionId?: string;
+  target?: string;
+  targetName?: string;
+  reason?: string;
+  model?: string;
+  usage?: ModelUsage;
+}
+
+export interface LifecycleObservationView {
+  target: string;
+  targetName?: string;
+  summary: string;
+  observedAt: number;
+  expiresAt: number;
+  bytes?: number;
+}
+
+export interface LifecycleStatus {
+  events: LifecycleEventView[];
+  observers: LifecycleObserverView[];
+  totals: {
+    calls: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
+  observing?: LifecycleObservationView;
+  updatedAt: number;
+}
+
 export interface DebugStatus extends HostStatus {
   view: PanelView;
   characters: CharacterSummary[];
@@ -974,10 +1162,14 @@ export interface DebugStatus extends HostStatus {
   capabilities?: CapabilityOverview;
   /** 当前角色的身份设定。 */
   identity?: IdentityView;
+  /** 可复用和可切换的多份身份配置；绑定关系在 roleInstances 上。 */
+  identityProfiles?: IdentityProfileView[];
   /** 主动性的开关与最近一次结果。 */
   proactive?: ProactiveStatus;
   /** 角色实例列表（同包多实例）。 */
   roleInstances?: RoleInstanceView[];
+  /** 当前数字人的短期生命周期事件与模型用量；只保留本次运行。 */
+  lifecycle?: LifecycleStatus;
 }
 
 export interface DiagnosticsExportResult {
@@ -1054,6 +1246,16 @@ export interface DebugBridge {
   getChat(): Promise<ChatView>;
   /** 保存当前角色的身份设定；空字符串清除对应字段。 */
   saveIdentity(patch: IdentityPatch): Promise<DebugStatus>;
+  /** 新建一份可复用的身份配置。 */
+  createIdentity(input?: IdentityCreateInput): Promise<string>;
+  /** 编辑指定身份配置；不会改动其他身份。 */
+  updateIdentityProfile(identityId: string, patch: IdentityPatch): Promise<DebugStatus>;
+  /** 删除身份配置；绑定它的数字人会变为未绑定。 */
+  deleteIdentityProfile(identityId: string): Promise<DebugStatus>;
+  /** 为指定数字人切换身份配置；传 null 解除绑定。 */
+  bindRoleIdentity(roleId: string, identityId: string | null): Promise<DebugStatus>;
+  /** 为指定数字人切换角色包；外观变化，性格和身份保持。 */
+  bindRolePackage(roleId: string, packageId: string): Promise<DebugStatus>;
   /** 开关“允许角色主动行动”。 */
   setProactive(on: boolean): Promise<DebugStatus>;
   /** 暂停/恢复本次会话的主动性。 */
@@ -1109,6 +1311,21 @@ export interface DebugBridge {
   setPersona(update: PersonaUpdate): Promise<DebugStatus>;
   /** 给某个角色包关联性格；传 null 解除关联。 */
   bindPersona(packageId: string, personaId: string | null): Promise<DebugStatus>;
+  /** 给指定数字人实例切换性格；彼此独立。 */
+  bindRolePersona(roleId: string, personaId: string | null): Promise<DebugStatus>;
+  /** 保存生命周期某个节点的观察器开关与记录级别。 */
+  setLifecycleObserver(
+    stage: LifecycleObserverStage,
+    patch: Partial<LifecycleObserverPreference>,
+  ): Promise<DebugStatus>;
+  /** 添加自定义 MCP 服务器配置；只登记配置，不在渲染层执行命令。 */
+  addMcpServer(input: McpServerInput): Promise<DebugStatus>;
+  /** 修改自定义 MCP 服务器配置。 */
+  updateMcpServer(id: string, patch: McpServerPatch): Promise<DebugStatus>;
+  /** 移除自定义 MCP 服务器配置。 */
+  removeMcpServer(id: string): Promise<DebugStatus>;
+  /** 通过主进程对 HTTP(S) MCP 配置做连通测试、握手与只读能力发现；不注册工具、不执行动作。 */
+  verifyMcpServer(id: string): Promise<McpVerificationResult>;
   importPack(): Promise<ImportResult>;
   /** 按 URL 导入角色包（HTTPS）。 */
   importPackFromUrl(url: string): Promise<ImportResult>;
@@ -1214,6 +1431,10 @@ export interface DebugBridge {
     capability: ModelCapabilityKey,
     image?: ModelImageInput,
   ): Promise<DebugStatus>;
+  /** 一次连通测试同时验证文本与结构化方案；可以附带一张用户选择的视觉测试图。 */
+  testModelConnection(image?: ModelImageInput): Promise<DebugStatus>;
+  /** 读取服务端模型列表；未保存的地址/凭据只用于本次请求。 */
+  listModels(input?: ModelListInput): Promise<ModelListResult>;
   minimizePanel(): void;
   closePanel(): void;
   quit(): void;

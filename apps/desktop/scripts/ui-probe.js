@@ -180,8 +180,11 @@ for (const el of all) {
   }
 
   if (clickable(el)) {
-    if (r.width < 32 || r.height < 32) {
-      smallTargets.push({ el: label(el), w: Math.round(r.width), h: Math.round(r.height) });
+    // 点击目标按布局尺寸量：按钮按压动画的临时 transform 不应把合法尺寸报小。
+    const w = Math.round(el.offsetWidth || r.width);
+    const h = Math.round(el.offsetHeight || r.height);
+    if (w < 32 || h < 32) {
+      smallTargets.push({ el: label(el), w, h });
     }
   }
 

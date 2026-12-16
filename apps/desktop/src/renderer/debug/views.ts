@@ -32,11 +32,21 @@ import type {
   PanelView,
   PatternPref,
   SceneView,
-  SkinPref,
-  ThemePref,
   UnifiedState,
   WindowSourceView,
 } from "../../shared/ipc";
+import {
+  DEFAULT_APPEARANCE,
+  OFFICIAL_THEMES,
+  applyAppearanceVariables,
+  normalizeAppearance,
+  resolveAppearance,
+  type AppearanceDensity,
+  type AppearanceMode,
+  type AppearanceMotion,
+  type OfficialTheme,
+  type OfficialThemeId,
+} from "../../shared/appearance";
 import {
   STATE_LABEL,
   buildStateTree,
@@ -72,6 +82,8 @@ export interface ViewContext {
   bridge: DebugBridge;
   toast: (text: string, kind?: "ok" | "error") => void;
   go: (view: PanelView) => void;
+  /** 浏览器 Demo 才显示仅供演示的模拟入口，正式应用不出现。 */
+  preview?: boolean;
   importPack: () => Promise<void>;
   /** 打开目录 / 应用已发现的更新，两件事由它自己分派。 */
   runUpdate: () => Promise<void>;
@@ -82,6 +94,8 @@ export interface ViewContext {
 export interface ViewInstance {
   el: HTMLElement;
   update: (status: DebugStatus) => void;
+  hasUnsavedDrafts?: () => boolean;
+  flushDrafts?: () => Promise<boolean>;
 }
 
 export { STATE_LABEL };
@@ -134,7 +148,7 @@ interface CharacterCard {
 /**
  * 一个角色一张卡：版本、来源和"这个角色自己的更新通道"都在卡里。
  *
- * 点主体进入这个角色的状态树；右侧明确分成「使用 / 导出 / 更新」三个动作，
+ * 点主体进入这个角色的状态树；右侧明确分成「创造数字人 / 导出 / 更新」三个动作，
  * 不让"点一下到底会切换还是展开"靠猜。输入框与展开状态留在同一份 DOM 上，
  * 状态推送不会把用户正在编辑的地址冲掉。
  */
@@ -172,21 +186,33 @@ function createCharacterCard(ctx: ViewContext): CharacterCard {
   });
 
   const actions = h("div", { class: "character-actions" });
-  const useBtn = button({
-    label: "使用",
+  const createRoleBtn = button({
+    label: "创造数字人",
     variant: "field",
     onClick: () => {
-      if (!current || current.active) return;
-      useBtn.disabled = true;
+      const packageId = current?.id;
+      if (!packageId || createRoleBtn.disabled) return;
+      createRoleBtn.disabled = true;
       void ctx.bridge
-        .useCharacter(current.id)
-        .catch((e) => ctx.toast(e instanceof Error ? e.message : "切换失败", "error"))
+        .getStatus()
+        .then(async (before) => {
+          const beforeIds = new Set((before.roleInstances ?? []).map((item) => item.roleId));
+          const next = await ctx.bridge.createRoleInstance(packageId);
+          const created = (next.roleInstances ?? []).find(
+            (item) => item.packageId === packageId && !beforeIds.has(item.roleId),
+          );
+          if (!created) throw new Error("数字人已创建，但没有找到新的实例");
+          await ctx.bridge.useRoleInstance(created.roleId);
+          ctx.toast(`已用「${current?.name ?? "角色包"}」创造并切换到新的数字人`, "ok");
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "创造数字人失败", "error"))
         .finally(() => {
-          useBtn.disabled = false;
+          createRoleBtn.disabled = false;
         });
     },
   });
-  useBtn.classList.add("character-use");
+  createRoleBtn.classList.add("character-use");
+  createRoleBtn.title = "复制默认性格与身份，创造一位可独立调整的数字人";
   const updateBadge = badge("", "warning");
   updateBadge.classList.add("character-update-badge");
   updateBadge.hidden = true;
@@ -223,7 +249,7 @@ function createCharacterCard(ctx: ViewContext): CharacterCard {
     },
   });
   exportBtn.classList.add("character-export");
-  actions.append(updateBadge, useBtn, exportBtn, manageBtn);
+  actions.append(updateBadge, createRoleBtn, exportBtn, manageBtn);
   head.append(main, actions);
 
   const panel = h("div", { class: "character-update-panel", hidden: true });
@@ -416,7 +442,9 @@ function createCharacterCard(ctx: ViewContext): CharacterCard {
       `${summary.name}${summary.active ? "（使用中）" : ""}，查看状态树`,
     );
     main.title = "查看这个角色的状态树";
-    useBtn.hidden = summary.active;
+    createRoleBtn.title = summary.active
+      ? "当前已有使用这个角色包的数字人；仍可再创造一位"
+      : "复制默认性格与身份，创造一位可独立调整的数字人";
     name.textContent = summary.name;
     versionBadge.textContent = summary.meta.version ? `v${summary.meta.version}` : "无版本";
     versionBadge.className = `badge ${
@@ -515,6 +543,11 @@ function createCharacterCard(ctx: ViewContext): CharacterCard {
 
 function formatTime(ts: number | undefined): string {
   return ts ? new Date(ts).toLocaleString() : "—";
+}
+
+function timeOf(ts: number): string {
+  const date = new Date(ts);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
 /** 标题在上、控件在下：给输入框较多的设置用，避免标题被挤成竖排。 */
@@ -707,7 +740,162 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   hero.append(h("h1", { id: "p-name", class: "hero-title", text: "—" }));
   hero.append(h("p", { id: "p-meta", class: "hero-meta", text: "内测版" }));
   hero.append(h("p", { id: "p-desc", class: "hero-desc", text: "" }));
+  const heroActions = h("div", { class: "hero-actions" });
+  heroActions.append(
+    button({
+      label: "切换数字人",
+      variant: "field",
+      icon: "capability",
+      onClick: () => ctx.go("library"),
+    }),
+    button({
+      label: "和它说句话",
+      variant: "ghost",
+      icon: "chat",
+      onClick: () => ctx.go("chat"),
+    }),
+  );
+  hero.append(heroActions);
   body.append(hero);
+
+  const lifecycleCard = h("section", { class: "lifecycle-card" });
+  const lifecycleHead = h("div", { class: "lifecycle-head" });
+  const lifecycleHeadCopy = h("div", { class: "lifecycle-head-copy" });
+  const lifecycleTitle = h("p", { class: "lifecycle-title", text: "数字人生命周期" });
+  const lifecycleSub = h("p", {
+    id: "p-lifecycle-sub",
+    class: "lifecycle-sub",
+    text: "从观察、理解、裁决到行动，一眼看清它此刻如何活着。",
+  });
+  lifecycleHeadCopy.append(lifecycleTitle, lifecycleSub);
+  const lifecycleTokens = h("span", {
+    id: "p-lifecycle-tokens",
+    class: "lifecycle-tokens",
+    text: "0 token",
+  });
+  lifecycleHead.append(lifecycleHeadCopy, lifecycleTokens);
+
+  const flowTrack = h("div", {
+    class: "lifecycle-flow",
+    role: "list",
+    ariaLabel: "生命周期阶段",
+  });
+  const FLOW_STAGES: {
+    stage: "observe" | "model" | "decide" | "act";
+    label: string;
+    note: string;
+  }[] = [
+    { stage: "observe", label: "观察", note: "事实与窗口" },
+    { stage: "model", label: "理解", note: "模型方案" },
+    { stage: "decide", label: "裁决", note: "性格权重" },
+    { stage: "act", label: "行动", note: "气泡与表现" },
+  ];
+  type FlowStage = "observe" | "model" | "decide" | "act";
+  let selectedObserverStage: FlowStage | undefined;
+  let lastLifecycleStatus: DebugStatus | undefined;
+  const flowNodes = new Map<
+    FlowStage,
+    { el: HTMLButtonElement; status: HTMLElement; flag: HTMLElement }
+  >();
+  FLOW_STAGES.forEach((item, index) => {
+    const node = h("button", {
+      class: "flow-node",
+      type: "button",
+      role: "listitem",
+      ariaPressed: "false",
+      dataset: { stage: item.stage, state: "idle" },
+    });
+    const rail = h("span", { class: "flow-node-rail", ariaHidden: "true" });
+    const marker = h("span", { class: "flow-node-marker", text: String(index + 1) });
+    if (index < FLOW_STAGES.length - 1) rail.append(marker, h("span", { class: "flow-node-line" }));
+    else rail.append(marker);
+    const copy = h("div", { class: "flow-node-copy" });
+    const nameRow = h("span", { class: "flow-node-name-row" });
+    const name = h("span", { class: "flow-node-name", text: item.label });
+    const flag = h("span", { class: "flow-node-observer", text: "已关闭", hidden: true });
+    nameRow.append(name, flag);
+    const status = h("span", { class: "flow-node-status", text: item.note });
+    copy.append(nameRow, status);
+    node.append(rail, copy);
+    node.addEventListener("click", () => {
+      selectedObserverStage = selectedObserverStage === item.stage ? undefined : item.stage;
+      if (lastLifecycleStatus) renderLifecycle(lastLifecycleStatus);
+    });
+    flowNodes.set(item.stage, { el: node, status, flag });
+    flowTrack.append(node);
+  });
+  const lifecycleObserverHost = h("div", {
+    id: "p-lifecycle-observer",
+    class: "lifecycle-observer-host",
+  });
+  lifecycleCard.append(lifecycleHead, flowTrack, lifecycleObserverHost);
+
+  const observeGrid = h("div", { class: "lifecycle-now-grid" });
+  const observeNow = h("article", { class: "lifecycle-now-card observe-now" });
+  const observeNowHead = h("div", { class: "lifecycle-now-head" });
+  observeNowHead.append(
+    h("span", { class: "lifecycle-now-kicker", text: "现在正在观察" }),
+    h("span", { class: "lifecycle-now-dot", ariaHidden: "true" }),
+  );
+  const observeSummary = h("p", {
+    id: "p-observe-summary",
+    class: "lifecycle-now-title",
+    text: "还没有观察授权",
+  });
+  const observeSource = h("p", {
+    id: "p-observe-source",
+    class: "lifecycle-now-note",
+    text: "系统事实默认可用；窗口需要你授予一次机会。",
+  });
+  const observeTools = h("p", {
+    id: "p-observe-tools",
+    class: "lifecycle-tool-line",
+    text: "系统事实 0 · 窗口授权 0 · 视觉模型未就绪",
+  });
+  observeNow.append(observeNowHead, observeSummary, observeSource, observeTools);
+
+  const modelNow = h("article", { class: "lifecycle-now-card model-now" });
+  const modelNowHead = h("div", { class: "lifecycle-now-head" });
+  modelNowHead.append(h("span", { class: "lifecycle-now-kicker", text: "思考和表达配置" }));
+  const modelNowTitle = h("p", {
+    id: "p-model-now",
+    class: "lifecycle-now-title",
+    text: "模型未配置",
+  });
+  const modelNowPersona = h("p", {
+    id: "p-persona-now",
+    class: "lifecycle-now-note",
+    text: "性格未关联 · 身份未定义",
+  });
+  const modelNowFoot = h("div", { class: "lifecycle-now-footer" });
+  modelNowFoot.append(
+    button({
+      label: "模型设置",
+      variant: "link",
+      onClick: () => ctx.go("settings"),
+    }),
+    button({
+      label: "能力授权",
+      variant: "link",
+      onClick: () => ctx.go("capabilities"),
+    }),
+  );
+  modelNow.append(modelNowHead, modelNowTitle, modelNowPersona, modelNowFoot);
+  observeGrid.append(observeNow, modelNow);
+  lifecycleCard.append(observeGrid);
+
+  const lifecycleLogHead = h("div", { class: "lifecycle-log-head" });
+  lifecycleLogHead.append(
+    h("span", { class: "lifecycle-log-title", text: "事件流" }),
+    h("span", { class: "lifecycle-log-note", text: "本次运行 · 最新在上" }),
+  );
+  const lifecycleList = h("div", {
+    id: "p-lifecycle-list",
+    class: "lifecycle-list",
+    ariaLive: "polite",
+  });
+  lifecycleCard.append(lifecycleLogHead, lifecycleList);
+  body.append(lifecycleCard);
 
   const now = h("section", { class: "now-strip" });
   const nowLive = dot("live");
@@ -716,35 +904,100 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   now.append(h("span", { id: "p-now-group", class: "now-group", text: "" }));
   body.append(now);
 
+  type ReadinessAction = "library" | "settings" | "capabilities";
+  interface ReadinessItem {
+    el: HTMLElement;
+    badge: HTMLSpanElement;
+    note: HTMLElement;
+    action: HTMLButtonElement;
+    actionLabel: HTMLSpanElement;
+  }
+  const readinessCard = h("section", {
+    class: "readiness-card",
+    ariaLabel: "运行准备度",
+  });
+  const readinessHead = h("div", { class: "readiness-head" });
+  const readinessHeadCopy = h("div", { class: "readiness-head-copy" });
+  readinessHeadCopy.append(
+    h("p", { class: "readiness-title", text: "运行准备度" }),
+    h("p", {
+      class: "readiness-sub",
+      text: "组合、对话、主动与观察都就绪后，数字人才能完整地陪着你。",
+    }),
+  );
+  const readinessSummary = h("span", {
+    id: "p-readiness-summary",
+    class: "readiness-summary",
+    text: "检查中",
+  });
+  readinessHead.append(readinessHeadCopy, readinessSummary);
+
+  const readinessGrid = h("div", { class: "readiness-grid" });
+  const createReadinessItem = (
+    id: string,
+    title: string,
+    actionText: string,
+    target: ReadinessAction,
+  ): ReadinessItem => {
+    const el = h("article", {
+      class: "readiness-item",
+      dataset: { readiness: id, state: "checking" },
+    });
+    const top = h("div", { class: "readiness-item-head" });
+    const stateBadge = badge("读取中", "muted");
+    top.append(h("span", { class: "readiness-item-title", text: title }), stateBadge);
+    const note = h("p", { class: "readiness-item-note", text: "正在读取状态…" });
+    const action = button({
+      id: `p-ready-${id}-action`,
+      label: actionText,
+      variant: "link",
+      onClick: () => ctx.go(target),
+    });
+    const actionLabel = action.querySelector<HTMLSpanElement>("span");
+    if (!actionLabel) throw new Error("缺准备度按钮文案");
+    el.append(top, note, action);
+    readinessGrid.append(el);
+    return { el, badge: stateBadge, note, action, actionLabel };
+  };
+  const readyRole = createReadinessItem("role", "数字人组合", "选择数字人", "library");
+  const readyModel = createReadinessItem("model", "模型", "模型设置", "settings");
+  const readyProactive = createReadinessItem("proactive", "主动性", "主动性设置", "capabilities");
+  const readyObserve = createReadinessItem("observe", "窗口观察", "授权与能力", "capabilities");
+  readinessCard.append(readinessHead, readinessGrid);
+  body.append(readinessCard);
+
+  const setReadinessItem = (
+    item: ReadinessItem,
+    ready: boolean,
+    stateText: string,
+    noteText: string,
+  ): void => {
+    item.el.dataset.state = ready ? "ready" : "warning";
+    item.badge.textContent = stateText;
+    item.badge.className = `badge ${ready ? "accent" : "warning"}`;
+    item.note.textContent = noteText;
+  };
+  const readinessReason: Record<string, string> = {
+    below_threshold: "性格阈值没有通过",
+    proposal_declined: "模型这次选择不行动",
+    no_action: "模型这次选择不行动",
+    paused: "本次会话已暂停",
+    silent: "正在安静",
+    interacting: "你正在交互",
+    ignored: "刚被忽略",
+    cooldown: "还在冷却",
+    unauthorized: "没有可用的窗口授权",
+    unavailable: "能力暂时不可用",
+    stale: "这次机会已经过期",
+    vision_unavailable: "视觉能力未通过检查",
+    observe_not_connected: "观察链路未接通",
+    target_invalid: "授权窗口已关闭",
+    timeout: "模型响应超时",
+    unavailable_model: "模型不可用",
+  };
+
   const where = placeCard();
   body.append(where.el);
-
-  const proactiveCard = h("section", { class: "next-step panel-proactive" });
-  const proactiveCopy = h("div", { class: "next-step-copy" });
-  const proactiveTitle = h("p", { id: "p-proactive-title", class: "next-step-title", text: "主动性" });
-  const proactiveNote = h("p", { id: "p-proactive-note", class: "next-step-note", text: "读取中…" });
-  proactiveCopy.append(proactiveTitle, proactiveNote);
-  let proactiveAction: "toggle" | "pause" | "settings" | "capabilities" = "settings";
-  const proactiveBtn = button({
-    id: "p-proactive-action",
-    label: "去设置",
-    variant: "field",
-    onClick: () => {
-      if (proactiveAction === "settings") {
-        ctx.go("settings");
-      } else if (proactiveAction === "capabilities") {
-        ctx.go("capabilities");
-      } else if (proactiveAction === "pause") {
-        void ctx.bridge.setProactivePaused(true).catch(() => undefined);
-      } else {
-        void ctx.bridge.setProactive(true).catch(() => undefined);
-      }
-    },
-  });
-  const proactiveLabel = proactiveBtn.querySelector<HTMLSpanElement>("span");
-  if (!proactiveLabel) throw new Error("缺主动性按钮文案");
-  proactiveCard.append(proactiveCopy, proactiveBtn);
-  body.append(proactiveCard);
 
   const next = h("section", { class: "next-step" });
   const nextCopy = h("div", { class: "next-step-copy" });
@@ -773,83 +1026,452 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   body.append(next);
   el.append(body);
 
+  const stageLabel: Record<string, string> = {
+    observe: "观察",
+    model: "模型",
+    decide: "裁决",
+    act: "行动",
+    chat: "对话",
+    system: "系统",
+  };
+  const stageTone: Record<string, string> = {
+    observe: "observe",
+    model: "model",
+    decide: "decide",
+    act: "act",
+    chat: "act",
+    system: "system",
+  };
+  const statusText: Record<string, string> = {
+    success: "完成",
+    skipped: "跳过",
+    failed: "未完成",
+    running: "进行中",
+  };
+  let lifecycleKey = "";
+
+  const renderLifecycle = (status: DebugStatus): void => {
+    lastLifecycleStatus = status;
+    const life = status.lifecycle;
+    const events = life?.events ?? [];
+    const observers = life?.observers ?? [];
+    const latest = events[0];
+    const latestFlow =
+      latest?.stage === "observe" ||
+      latest?.stage === "model" ||
+      latest?.stage === "decide" ||
+      latest?.stage === "act"
+        ? latest.stage
+        : latest?.stage === "chat"
+          ? "act"
+          : undefined;
+    for (const stage of ["observe", "model", "decide", "act"] as const) {
+      const node = flowNodes.get(stage);
+      if (!node) continue;
+      const hit = events.find((event) => {
+        if (stage === "act" && event.stage === "chat") return true;
+        return event.stage === stage;
+      });
+      node.el.dataset.state = hit ? hit.status : "idle";
+      node.el.classList.toggle("active", latestFlow === stage);
+      node.status.textContent = hit
+        ? hit.status === "failed"
+          ? "本次未完成"
+          : hit.title
+        : FLOW_STAGES.find((item) => item.stage === stage)?.note ?? "";
+      const observer = observers.find((item) => item.stage === stage);
+      const enabled = observer?.enabled !== false;
+      node.flag.textContent = "已关闭";
+      node.flag.hidden = enabled;
+      node.flag.classList.toggle("off", !enabled);
+      node.el.classList.toggle("observer-off", !enabled);
+      node.el.classList.toggle("selected", selectedObserverStage === stage);
+      node.el.setAttribute("aria-pressed", String(selectedObserverStage === stage));
+    }
+
+    const selectedObserver = observers.find((item) => item.stage === selectedObserverStage);
+    lifecycleObserverHost.replaceChildren();
+    lifecycleObserverHost.hidden = !selectedObserver;
+    if (selectedObserver) {
+      const enabled = selectedObserver.enabled;
+      const head = h("div", { class: "observer-detail-head" });
+      const headCopy = h("div", { class: "observer-detail-copy" });
+      headCopy.append(
+        h("p", {
+          class: "observer-detail-kicker",
+          text: `${selectedObserver.label}观察器`,
+        }),
+        h("p", { class: "observer-detail-title", text: selectedObserver.description }),
+      );
+      const detailSwitch = toggle({
+        id: "lifecycle-observer-enabled",
+        label: `${selectedObserver.label}观察器`,
+        onChange: (on) => {
+          void ctx.bridge
+            .setLifecycleObserver(selectedObserver.stage, { enabled: on })
+            .then((next) => {
+              if (lastLifecycleStatus) lastLifecycleStatus = next;
+              renderLifecycle(next);
+            })
+            .catch((error) => {
+              ctx.toast(
+                `切换观察器失败：${error instanceof Error ? error.message : String(error)}`,
+                "error",
+              );
+              if (lastLifecycleStatus) renderLifecycle(lastLifecycleStatus);
+            });
+        },
+      });
+      detailSwitch.set(enabled);
+      head.append(headCopy, detailSwitch.el);
+
+      const info = h("div", { class: "observer-info-grid" });
+      const infoItem = (label: string, value: string): HTMLElement => {
+        const item = h("div", { class: "observer-info-item" });
+        item.append(
+          h("span", { class: "observer-info-label", text: label }),
+          h("span", { class: "observer-info-value", text: value }),
+        );
+        return item;
+      };
+      info.append(
+        infoItem("来源", selectedObserver.source),
+        infoItem("输入", selectedObserver.input),
+        infoItem("输出", selectedObserver.output),
+        infoItem(
+          "最近记录",
+          selectedObserver.lastAt
+            ? `${formatTime(selectedObserver.lastAt)} · ${selectedObserver.eventCount} 条事件`
+            : "还没有事件",
+        ),
+      );
+
+      const controls = h("div", { class: "observer-detail-controls" });
+      const detailLabel = h("span", { class: "observer-control-label", text: "记录级别" });
+      const detailChoices = h("div", {
+        class: "observer-segmented",
+        role: "group",
+        ariaLabel: "观察器记录级别",
+      });
+      const detailOptions = [
+        { value: "summary" as const, label: "摘要" },
+        { value: "full" as const, label: "完整" },
+      ];
+      for (const option of detailOptions) {
+        const choice = h("button", {
+          class: `observer-segment${selectedObserver.detail === option.value ? " selected" : ""}`,
+          type: "button",
+          text: option.label,
+          ariaPressed: String(selectedObserver.detail === option.value),
+          disabled: !enabled || selectedObserver.detail === option.value,
+        });
+        choice.addEventListener("click", () => {
+          void ctx.bridge
+            .setLifecycleObserver(selectedObserver.stage, { detail: option.value })
+            .then((next) => renderLifecycle(next))
+            .catch((error) => {
+              ctx.toast(
+                `调整记录级别失败：${error instanceof Error ? error.message : String(error)}`,
+                "error",
+              );
+            });
+        });
+        detailChoices.append(choice);
+      }
+      const targetView: PanelView =
+        selectedObserver.configTarget === "model"
+          ? "settings"
+          : selectedObserver.configTarget === "personas"
+            ? "library"
+            : "capabilities";
+      const configure = button({
+        label:
+          targetView === "settings"
+            ? "配置模型"
+            : targetView === "library"
+              ? "配置性格"
+              : "配置信息源与能力",
+        variant: "link",
+        onClick: () => ctx.go(targetView),
+      });
+      controls.append(detailLabel, detailChoices, configure);
+      const note = h("p", {
+        class: "observer-detail-note",
+        text: enabled
+          ? "观察器只决定是否记录与展示，不改变观察、决策和执行结果。"
+          : "已关闭：这个节点仍会正常工作，只是不再写入事件流。",
+      });
+      lifecycleObserverHost.append(head, info, controls, note);
+    }
+
+    const totals = life?.totals;
+    lifecycleTokens.textContent = totals?.totalTokens
+      ? `${totals.totalTokens.toLocaleString()} token · ${totals.calls} 次`
+      : "尚未消耗 token";
+    lifecycleSub.textContent = latest
+      ? `最近一步：${stageLabel[latest.stage] ?? latest.stage} · ${latest.title}`
+      : "从观察、理解、裁决到行动，一眼看清它此刻如何活着。";
+
+    const observing = life?.observing;
+    const availableAuth = status.capabilities?.window.available ?? 0;
+    const facts = status.capabilities?.facts.length ?? 0;
+    const visionReady = status.model?.capabilities.vision.status === "verified";
+    if (observing) {
+      observeSummary.textContent = `正在看「${observing.targetName ?? observing.target}」`;
+      observeSource.textContent = `画面摘要：${observing.summary}`;
+    } else if (availableAuth > 0) {
+      observeSummary.textContent = `已有 ${availableAuth} 次窗口观察机会`;
+      observeSource.textContent = "角色选择观察时才会消耗；不观察不会用掉授权。";
+    } else {
+      observeSummary.textContent = "还没有可用的窗口观察机会";
+      observeSource.textContent = "系统时间与空闲事实默认提供；窗口需要你授予一次机会。";
+    }
+    observeTools.textContent = `系统事实 ${facts} · 窗口授权 ${availableAuth} · 视觉模型${
+      visionReady ? "已就绪" : "未就绪"
+    }`;
+
+    const config = status.model?.config;
+    const textReady = status.model?.capabilities.text.status === "verified";
+    const structuredReady = status.model?.capabilities.structured.status === "verified";
+    modelNowTitle.textContent = config
+      ? `${config.model} · ${textReady && structuredReady ? "已连通" : "待测试"}`
+      : "模型未配置";
+    const activeRole = status.roleInstances?.find((item) => item.active);
+    modelNowPersona.textContent = activeRole
+      ? `${activeRole.personaName ? `性格 ${activeRole.personaName}${activeRole.personaType ? ` · ${activeRole.personaType}` : ""}` : "性格未关联"} · ${activeRole.identityName ? `身份 ${activeRole.identityName}` : "身份未定义"}`
+      : "还没有激活的数字人";
+
+    const nextKey = events
+      .slice(0, 14)
+      .map((event) => `${event.id}:${event.status}`)
+      .join("|");
+    if (nextKey === lifecycleKey) return;
+    lifecycleKey = nextKey;
+    lifecycleList.replaceChildren();
+    if (events.length === 0) {
+      const empty = h("div", { class: "lifecycle-empty" });
+      empty.append(
+        h("span", { class: "lifecycle-empty-mark", text: "◌" }),
+        h("div", {},
+          h("p", { class: "lifecycle-empty-title", text: "生命还没有留下这一步" }),
+          h("p", {
+            class: "lifecycle-empty-note",
+            text: "去对话发一句，或开启主动性；观察、模型思考、裁决与行动会依次出现在这里。",
+          }),
+        ),
+      );
+      lifecycleList.append(empty);
+      return;
+    }
+    for (const event of events.slice(0, 14)) {
+      const row = h("article", {
+        class: "lifecycle-event",
+        dataset: { stage: stageTone[event.stage] ?? "system", status: event.status },
+      });
+      const marker = h("span", { class: "lifecycle-event-marker", ariaHidden: "true" });
+      marker.append(h("span", { class: "lifecycle-event-dot" }));
+      const copy = h("div", { class: "lifecycle-event-copy" });
+      const head = h("div", { class: "lifecycle-event-head" });
+      head.append(
+        h("span", { class: "lifecycle-event-stage", text: stageLabel[event.stage] ?? event.stage }),
+        h("span", { class: "lifecycle-event-title", text: event.title }),
+        h("span", {
+          class: `lifecycle-event-status ${event.status}`,
+          text: statusText[event.status] ?? event.status,
+        }),
+        h("span", { class: "lifecycle-event-time", text: formatTime(event.at) }),
+      );
+      copy.append(head);
+      if (event.detail) {
+        copy.append(h("p", { class: "lifecycle-event-detail", text: event.detail }));
+      }
+      const metaParts: string[] = [];
+      if (event.actionId) metaParts.push(event.actionId);
+      if (event.model) metaParts.push(event.model);
+      if (event.usage) {
+        metaParts.push(
+          `↑${event.usage.promptTokens} ↓${event.usage.completionTokens} · ${event.usage.totalTokens} token`,
+        );
+      }
+      if (metaParts.length) {
+        copy.append(h("p", { class: "lifecycle-event-meta", text: metaParts.join(" · ") }));
+      }
+      row.append(marker, copy);
+      lifecycleList.append(row);
+    }
+  };
+
   return {
     el,
     update(status: DebugStatus) {
       const label = STATE_LABEL[status.state];
-      statusDot.classList.toggle("live", status.state !== "offline");
-      $text("p-state", label.name);
-      $text("p-gloss", label.gloss);
-
       const character = status.character;
       const summary = character ? status.characters.find((c) => c.id === character.id) : undefined;
-      $text("p-name", character?.name ?? "—");
+      const activeRole = status.roleInstances?.find((item) => item.active);
+      const displayLabel =
+        activeRole && status.state === "offline"
+          ? { name: "待机", gloss: "按自己的节奏陪着你" }
+          : label;
+      statusDot.classList.toggle("live", status.state !== "offline" || Boolean(activeRole));
+      $text("p-state", displayLabel.name);
+      $text("p-gloss", displayLabel.gloss);
+      $text(
+        "p-name",
+        activeRole?.identityName || character?.name || "—",
+      );
       $text(
         "p-meta",
-        character ? (summary?.builtin ? "内置角色 · 内测版" : "已导入 · 内测版") : "还没有角色",
+        activeRole
+          ? `数字人 · ${activeRole.packageName}${activeRole.personaName ? ` · ${activeRole.personaName}${activeRole.personaType ? ` (${activeRole.personaType})` : ""}` : ""}`
+          : character
+            ? summary?.builtin
+              ? "内置角色包 · 尚未创建数字人"
+              : "已导入角色包 · 尚未创建数字人"
+            : "还没有角色",
       );
       $text(
         "p-desc",
         character
           ? status.state === "offline"
-            ? "还没接入 Agent，先按待机动画演示；拖到哪儿就记在哪儿。"
+            ? activeRole
+              ? "现在就陪在桌面上；接入 Agent 后，还能跟随工作状态切换动作。"
+              : "先按待机动画陪着你；接入 Agent 后可随工作状态切换动作。"
             : "住在桌面右下角，拖到哪儿就记在哪儿。"
           : "导入一个角色包，它就会出现在桌面上。",
       );
       $text("p-now", character ? status.actionFile ?? "—" : "—");
       $text("p-now-group", status.group ? groupLabel(status.group) : "");
 
+      renderLifecycle(status);
       where.update(status);
 
       const proactive = status.proactive;
+      const config = status.model?.config;
+      const textReady = status.model?.capabilities.text.status === "verified";
       const structuredReady = status.model?.capabilities.structured.status === "verified";
+      const visionReady = status.model?.capabilities.vision.status === "verified";
+      const modelReady = Boolean(config && textReady && structuredReady);
       const availableAuth = status.capabilities?.window.available ?? 0;
-      if (!proactive || !proactive.enabled) {
-        proactiveTitle.textContent = "主动性已关闭";
-        proactiveNote.textContent = "开启后，角色在“刚回来”等机会里才会按性格和身份行动。";
-        proactiveLabel.textContent = "开启主动性";
-        proactiveAction = "toggle";
-      } else if (proactive.paused) {
-        proactiveTitle.textContent = "本次会话已暂停";
-        proactiveNote.textContent = "角色不会主动观察或开口；重启或恢复后重新开始。";
-        proactiveLabel.textContent = "恢复主动";
-        proactiveAction = "toggle";
-      } else if (!structuredReady) {
-        proactiveTitle.textContent = "模型还没准备好";
-        proactiveNote.textContent = "结构化能力未通过检查，角色不会请求主动方案。";
-        proactiveLabel.textContent = "去设置模型";
-        proactiveAction = "settings";
-      } else if (availableAuth <= 0) {
-        proactiveTitle.textContent = "还没有可看的窗口";
-        proactiveNote.textContent = "自动观察需要先授予一次窗口机会。";
-        proactiveLabel.textContent = "去能力页授予";
-        proactiveAction = "capabilities";
-      } else if (proactive.last && !proactive.last.ok) {
-        proactiveTitle.textContent = "上次没有行动";
-        proactiveNote.textContent = `原因：${proactive.last.reason}；等你下一次回来。`;
-        proactiveLabel.textContent = "查看能力";
-        proactiveAction = "capabilities";
+      const factCount = status.capabilities?.facts.length ?? 0;
+      const observing = status.lifecycle?.observing;
+
+      const missingParts = [
+        !activeRole?.personaId ? "性格" : "",
+        !activeRole?.identityId ? "身份" : "",
+      ].filter(Boolean);
+      const comboReady = Boolean(activeRole && missingParts.length === 0);
+      readyRole.actionLabel.textContent = activeRole ? "完善组合" : "选择数字人";
+      setReadinessItem(
+        readyRole,
+        comboReady,
+        !activeRole ? "未选择" : comboReady ? "已就绪" : `缺${missingParts.join("、")}`,
+        activeRole
+          ? `${activeRole.packageName} · ${activeRole.personaName ?? "未关联性格"} · ${activeRole.identityName ?? "未定义身份"}`
+          : "先选择或创造一位数字人，再组合身体、性格与身份。",
+      );
+
+      setReadinessItem(
+        readyModel,
+        modelReady,
+        !config ? "未配置" : modelReady ? "可对话" : "待测试",
+        config
+          ? `${config.model} · 文本${textReady ? "已通过" : "待测试"} · 结构化${structuredReady ? "已通过" : "待测试"} · 视觉${visionReady ? "已通过" : "待测试"}`
+          : "连接你自己的模型后才能理解情境与主动规划。",
+      );
+
+      const proactiveEnabled = proactive?.enabled ?? false;
+      const proactiveReady = proactiveEnabled && !proactive?.paused && modelReady;
+      let proactiveState = "已关闭";
+      let proactiveDetail = "开启后，数字人才会在合适的时机靠近、观察或开口。";
+      if (!proactiveEnabled) {
+        proactiveState = "已关闭";
+      } else if (proactive?.paused) {
+        proactiveState = "已暂停";
+        proactiveDetail = "本次会话不会主动；恢复或重启后重新开始。";
+      } else if (!modelReady) {
+        proactiveState = "等待模型";
+        proactiveDetail = "模型通过对话与结构化测试后，才会请求主动方案。";
+      } else if (proactive?.last && !proactive.last.ok) {
+        proactiveState = "已开启";
+        proactiveDetail = `上次 ${timeOf(proactive.last.at)} 未行动：${
+          readinessReason[proactive.last.reason] ?? proactive.last.reason
+        }。`;
       } else {
-        proactiveTitle.textContent = "主动性就绪";
-        proactiveNote.textContent = proactive.last?.summary
-          ? `上次观察：${proactive.last.summary}`
-          : "等你切回桌面时，角色会看一眼已授权窗口。";
-        proactiveLabel.textContent = "暂停本次主动";
-        proactiveAction = "pause";
+        proactiveState = "已开启";
+        proactiveDetail = proactive?.last?.summary
+          ? `上次主动：${proactive.last.summary}`
+          : "会在合适的时机主动，不需要你反复下指令。";
       }
-      proactiveBtn.disabled = proactiveAction === "pause" ? false : false;
+      setReadinessItem(
+        readyProactive,
+        proactiveReady,
+        proactiveState,
+        proactiveDetail,
+      );
+
+      const observeReady = visionReady && (availableAuth > 0 || Boolean(observing));
+      let observeState = "缺授权";
+      let observeDetail = `系统事实 ${factCount} 条 · 窗口授权 ${availableAuth} 次 · 视觉模型${
+        visionReady ? "已就绪" : "待测试"
+      }。`;
+      if (!visionReady) {
+        observeState = "缺视觉模型";
+      } else if (observing) {
+        observeState = "正在观察";
+        observeDetail = `正在看「${observing.targetName ?? observing.target}」，画面只保留在本次运行内存里。`;
+      } else if (availableAuth <= 0) {
+        observeState = "缺授权";
+      } else {
+        observeState = "可观察";
+      }
+      setReadinessItem(readyObserve, observeReady, observeState, observeDetail);
+
+      const readyCount = [comboReady, modelReady, proactiveReady, observeReady].filter(Boolean).length;
+      readinessSummary.textContent = `${readyCount}/4 就绪`;
+      readinessSummary.classList.toggle("ready", readyCount === 4);
 
       const linkedAgent = status.agents?.linkedAdapterId;
-      if (!linkedAgent) {
-        nextTitle.textContent = "连接一个 Agent";
-        nextNote.textContent = "接入后，角色会跟着会话状态自动切换动作。";
+      if (!activeRole) {
+        nextTitle.textContent = "选择一位数字人";
+        nextNote.textContent = "从角色包创造数字人，再为它组合性格与身份。";
+        nextBtnLabel.textContent = "选择数字人";
+        nextTarget = "library";
+      } else if (!comboReady) {
+        nextTitle.textContent = "补全数字人的组合";
+        nextNote.textContent = `当前还缺少${missingParts.join("、")}；配齐后对话与主动链路才会完整。`;
+        nextBtnLabel.textContent = "完善组合";
+        nextTarget = "library";
+      } else if (!modelReady) {
+        nextTitle.textContent = config ? "完成模型测试" : "连接你自己的模型";
+        nextNote.textContent = config
+          ? "分别确认文本、结构化与视觉能力；未通过的能力会自动关闭。"
+          : "模型是理解情境、规划表达与决定是否主动的入口。";
+        nextBtnLabel.textContent = config ? "继续测试" : "配置模型";
+        nextTarget = "settings";
+      } else if (!proactiveEnabled || proactive?.paused) {
+        nextTitle.textContent = proactive?.paused ? "恢复本次主动" : "开启数字人的主动性";
+        nextNote.textContent = "主动性开启后，它才会在合适的时机观察、靠近或开口。";
+        nextBtnLabel.textContent = proactive?.paused ? "去恢复主动" : "主动性设置";
+        nextTarget = "capabilities";
+      } else if (!linkedAgent) {
+        nextTitle.textContent = "连接一个 Agent（可选）";
+        nextNote.textContent = "数字人已经能对话与主动陪伴；接入后还会跟随工作状态切换动作。";
         nextBtnLabel.textContent = "接入 Agent";
         nextTarget = "plugins";
       } else if (status.state === "offline") {
-        nextTitle.textContent = "Agent 连接待确认";
-        nextNote.textContent = "当前没有活动会话；检查连接，或直接查看场景动作。";
-        nextBtnLabel.textContent = "检查连接";
-        nextTarget = "plugins";
+        if (!observeReady) {
+          nextTitle.textContent = visionReady ? "授予一次窗口观察机会" : "完成视觉能力测试";
+          nextNote.textContent = visionReady
+            ? "授权只等待生命周期观察节点调用，选择不观察不会消耗。"
+            : "窗口观察需要模型确认能够理解图片，否则不会退回整屏或自动重试。";
+          nextBtnLabel.textContent = visionReady ? "授权与能力" : "模型设置";
+          nextTarget = visionReady ? "capabilities" : "settings";
+        } else {
+          nextTitle.textContent = "数字人正在待机";
+          nextNote.textContent = "Agent 暂时没有活动会话；它仍会按主动性设置陪伴你。";
+          nextBtnLabel.textContent = "查看场景动作";
+          nextTarget = "scenes";
+        }
       } else {
         nextTitle.textContent = `角色正在响应「${label.name}」`;
         nextNote.textContent = `当前动作 ${status.actionFile ?? "—"}，也可以去场景里手动试播。`;
@@ -2042,15 +2664,6 @@ const STAGE_LABEL: Record<NonNullable<DebugStatus["update"]["stage"]>, string> =
   state: "收尾",
 };
 
-const SKIN_OPTIONS: readonly { value: SkinPref; label: string; note: string }[] = [
-  { value: "jade", label: "青玉", note: "清透 · 玉色" },
-  { value: "dusk", label: "暖琥珀", note: "温润 · 日落" },
-  { value: "blossom", label: "樱雾", note: "柔和 · 粉雾" },
-  { value: "tide", label: "海盐", note: "清爽 · 青蓝" },
-  { value: "violet", label: "紫藤", note: "梦幻 · 暮紫" },
-  { value: "silver", label: "月白", note: "克制 · 银灰" },
-];
-
 const PATTERN_OPTIONS: readonly { value: PatternPref; label: string; note: string }[] = [
   { value: "none", label: "留白", note: "干净无纹" },
   { value: "dots", label: "点阵", note: "细密颗粒" },
@@ -2125,30 +2738,221 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   };
   renderSaveError(undefined);
 
-  const theme = segmented<ThemePref>({
-    value: "auto",
-    ariaLabel: "外观",
-    options: [
-      { value: "auto", label: "跟随", icon: "monitor" },
-      { value: "light", label: "亮", icon: "sun" },
-      { value: "dark", label: "暗", icon: "moon" },
-    ],
-    onChange: (value) => void ctx.bridge.setTheme(value),
+  const themeCards = new Map<
+    OfficialThemeId,
+    { el: HTMLButtonElement; set: (on: boolean) => void }
+  >();
+  const createThemeCard = (
+    theme: OfficialTheme,
+  ): { el: HTMLButtonElement; set: (on: boolean) => void } => {
+    const el = h("button", {
+      class: "official-theme-card",
+      type: "button",
+      ariaLabel: `${theme.name} ${theme.englishName}，${theme.description}`,
+      ariaPressed: "false",
+      dataset: { themeCard: theme.id },
+    });
+    const mini = h("span", { class: "theme-mini" });
+    const resolved = resolveAppearance(
+      {
+        ...DEFAULT_APPEARANCE,
+        themeId: theme.id,
+        mode: theme.primaryMode,
+        accentId: theme.defaultAccent,
+      },
+      theme.primaryMode === "dark",
+    );
+    applyAppearanceVariables(mini, resolved);
+    const miniNav = h("span", { class: "theme-mini-nav" });
+    miniNav.append(
+      h("span", { class: "theme-mini-logo" }),
+      h("span", { class: "theme-mini-nav-line" }),
+      h("span", { class: "theme-mini-nav-line short" }),
+      h("span", { class: "theme-mini-nav-line" }),
+    );
+    const miniMain = h("span", { class: "theme-mini-main" });
+    const miniTop = h("span", { class: "theme-mini-top" });
+    miniTop.append(h("span", { class: "theme-mini-title" }), h("span", { class: "theme-mini-pill" }));
+    const miniCards = h("span", { class: "theme-mini-cards" });
+    for (let index = 0; index < 2; index += 1) {
+      const item = h("span", { class: "theme-mini-card" });
+      item.append(
+        h("span", { class: "theme-mini-card-title" }),
+        h("span", { class: "theme-mini-card-line" }),
+        h("span", { class: "theme-mini-card-line short" }),
+      );
+      miniCards.append(item);
+    }
+    miniMain.append(miniTop, miniCards);
+    mini.append(miniNav, miniMain);
+    const copy = h("span", { class: "official-theme-copy" });
+    const heading = h("span", { class: "official-theme-heading" });
+    heading.append(h("span", { class: "official-theme-name", text: theme.name }));
+    const english = h("span", { class: "official-theme-english", text: theme.englishName });
+    if (theme.id === "native") heading.append(h("span", { class: "official-theme-default", text: "默认" }));
+    copy.append(
+      heading,
+      english,
+      h("span", {
+        class: "official-theme-concept",
+        text: `${theme.concept} · ${theme.keywords.join(" / ")}`,
+      }),
+      h("span", { class: "official-theme-desc", text: theme.description }),
+    );
+    const swatches = h("span", { class: "official-theme-swatches" });
+    swatches.setAttribute("aria-hidden", "true");
+    for (const name of ["--panel", "--primary", "--fg"]) {
+      const swatch = h("span", { class: "official-theme-swatch" });
+      swatch.style.background = resolved.variables[name] ?? "";
+      swatches.append(swatch);
+    }
+    copy.append(swatches);
+    el.append(mini, copy);
+    el.addEventListener("click", () => {
+      void ctx.bridge.setAppearance({ themeId: theme.id });
+    });
+    return {
+      el,
+      set(on) {
+        el.classList.toggle("selected", on);
+        el.setAttribute("aria-pressed", String(on));
+      },
+    };
+  };
+  const officialThemeGrid = h("div", {
+    class: "official-theme-grid",
+    role: "group",
+    ariaLabel: "官方主题",
   });
-  const themeRow = settingRow({
+  for (const theme of OFFICIAL_THEMES) {
+    const control = createThemeCard(theme);
+    themeCards.set(theme.id, control);
+    officialThemeGrid.append(control.el);
+  }
+  const currentThemeText = h("span", {
+    class: "appearance-current-text",
+    text: "当前体验：原生 · 安静的系统级工具",
+  });
+  const restoreTheme = button({
+    label: "恢复默认",
+    variant: "field",
+    onClick: () => {
+      void ctx.bridge.setAppearance({
+        themeId: "native",
+        mode: "system",
+        accentId: "cobalt",
+      });
+    },
+  });
+  const currentTheme = h(
+    "div",
+    { class: "appearance-current" },
+    currentThemeText,
+    restoreTheme,
+  );
+
+  const modeControl = segmented<AppearanceMode>({
+    value: "system",
+    ariaLabel: "明暗模式",
+    options: [
+      { value: "system", label: "跟随系统", icon: "monitor" },
+      { value: "light", label: "浅色", icon: "sun" },
+      { value: "dark", label: "深色", icon: "moon" },
+    ],
+    onChange: (value) => void ctx.bridge.setAppearance({ mode: value }),
+  });
+  const modeNote = h("p", { class: "setting-sub", text: "此主题同时提供浅色与深色设计" });
+  const modeRow = settingRow({
     id: "s-theme",
     title: "明暗模式",
-    sub: "跟随系统，或固定亮色与暗色",
-    control: theme.el,
+    sub: "",
+    control: modeControl.el,
   });
+  modeRow.querySelector(".setting-copy")!.append(modeNote);
 
-  const skinOptions = new Map<SkinPref, { el: HTMLButtonElement; set: (on: boolean) => void }>();
+  const accentGrid = h("div", {
+    class: "theme-accent-grid",
+    role: "group",
+    ariaLabel: "官方强调色",
+  });
+  const accentSection = h("div", { class: "appearance-custom-block" });
+  accentSection.append(
+    h("h3", { class: "appearance-section-title", text: "强调色" }),
+    h("p", { class: "appearance-section-note", text: "每个色组都与当前主题的文字和状态色搭配审核。" }),
+    accentGrid,
+  );
+  let accentThemeId: OfficialThemeId | undefined;
+  let accentControls: HTMLButtonElement[] = [];
+  const renderAccents = (
+    theme: OfficialTheme,
+    mode: "light" | "dark",
+    selectedId: string,
+  ): void => {
+    if (accentThemeId === theme.id) {
+      for (const control of accentControls) {
+        const on = control.dataset.accent === selectedId;
+        control.classList.toggle("selected", on);
+        control.setAttribute("aria-pressed", String(on));
+      }
+      return;
+    }
+    accentThemeId = theme.id;
+    accentControls = [];
+    accentGrid.replaceChildren();
+    for (const accent of theme.accents) {
+      const control = h("button", {
+        class: "theme-accent-option",
+        type: "button",
+        ariaLabel: `${accent.label}强调色`,
+        ariaPressed: String(accent.id === selectedId),
+        dataset: { accent: accent.id },
+      });
+      const dot = h("span", { class: "theme-accent-dot" });
+      const sample = resolveAppearance(
+        { ...DEFAULT_APPEARANCE, themeId: theme.id, mode, accentId: accent.id },
+        mode === "dark",
+      );
+      dot.style.background = sample.variables["--primary"] ?? "";
+      control.append(dot, h("span", { text: accent.label }));
+      control.addEventListener("click", () => {
+        void ctx.bridge.setAppearance({ accentId: accent.id });
+      });
+      accentControls.push(control);
+      accentGrid.append(control);
+    }
+  };
+
+  const densityControl = segmented<AppearanceDensity>({
+    value: "comfortable",
+    ariaLabel: "界面密度",
+    options: [
+      { value: "comfortable", label: "舒适" },
+      { value: "compact", label: "紧凑" },
+    ],
+    onChange: (value) => void ctx.bridge.setAppearance({ density: value }),
+  });
+  const motionControl = segmented<AppearanceMotion>({
+    value: "standard",
+    ariaLabel: "动效偏好",
+    options: [
+      { value: "standard", label: "标准" },
+      { value: "reduce", label: "减少动效" },
+    ],
+    onChange: (value) => void ctx.bridge.setAppearance({ motion: value }),
+  });
+  const customizationGrid = h("div", { class: "appearance-control-grid" });
+  customizationGrid.append(
+    modeRow,
+    settingRow({ title: "界面密度", sub: "只调整留白与控件高度", control: densityControl.el }),
+    settingRow({ title: "动效", sub: "减少装饰性位移，不影响状态反馈", control: motionControl.el }),
+  );
+
   const patternOptions = new Map<PatternPref, { el: HTMLButtonElement; set: (on: boolean) => void }>();
   const createAppearanceOption = <T extends string>(
     value: T,
     label: string,
     note: string,
-    kind: "skin" | "pattern",
+    kind: "pattern",
     onSelect: () => void,
   ): { el: HTMLButtonElement; set: (on: boolean) => void } => {
     const el = h("button", {
@@ -2159,21 +2963,12 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     });
     const preview = h("span", { class: "appearance-preview" });
     preview.setAttribute("aria-hidden", "true");
-    if (kind === "skin") {
-      const swatch = h("span", { class: "skin-swatch", dataset: { skinPreview: value } });
-      swatch.append(
-        h("span", { class: "skin-swatch-panel" }),
-        h("span", { class: "skin-swatch-accent" }),
-      );
-      preview.append(swatch);
-    } else {
-      preview.append(
-        h("span", {
-          class: "pattern-swatch",
-          dataset: { patternPreview: value },
-        }),
-      );
-    }
+    preview.append(
+      h("span", {
+        class: "pattern-swatch",
+        dataset: { patternPreview: value },
+      }),
+    );
     const copy = h("span", { class: "appearance-option-copy" });
     copy.append(
       h("span", { class: "appearance-option-name", text: label }),
@@ -2190,19 +2985,6 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     };
   };
 
-  const skinGrid = h("div", {
-    class: "appearance-grid skin-grid",
-    role: "group",
-    ariaLabel: "配色皮肤",
-  });
-  for (const option of SKIN_OPTIONS) {
-    const control = createAppearanceOption(option.value, option.label, option.note, "skin", () => {
-      const patch: AppearancePatch = { skin: option.value };
-      void ctx.bridge.setAppearance(patch);
-    });
-    skinOptions.set(option.value, control);
-    skinGrid.append(control.el);
-  }
   const patternGrid = h("div", {
     class: "appearance-grid pattern-grid",
     role: "group",
@@ -2223,25 +3005,32 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     patternGrid.append(control.el);
   }
   const appearancePicker = h("div", { class: "appearance-picker" });
-  const skinSection = h("section", { class: "appearance-section" });
-  skinSection.append(
-    h("h3", { class: "appearance-section-title", text: "配色皮肤" }),
+  const themeSection = h("section", { class: "appearance-section" });
+  themeSection.append(
+    h("h3", { class: "appearance-section-title", text: "官方主题" }),
     h("p", {
       class: "appearance-section-note",
-      text: "与明暗模式自由叠加，只改变色彩氛围，不改变布局。",
+      text: "主题改变表面的层次、边界与气质；布局和功能始终一致。点击即可切换。",
     }),
-    skinGrid,
+    currentTheme,
+    officialThemeGrid,
+    h("h3", { class: "appearance-section-title appearance-custom-title", text: "个性化" }),
+    h("p", { class: "appearance-section-note", text: "首屏只需选主题；以下选项按需调整。" }),
+    customizationGrid,
+    accentSection,
   );
   const patternSection = h("section", { class: "appearance-section" });
   patternSection.append(
     h("h3", { class: "appearance-section-title", text: "背景纹理" }),
     h("p", {
       class: "appearance-section-note",
-      text: "用当前皮肤主色绘制，只出现在留白处，不干扰阅读。",
+      text: "颜色跟随主题，只出现在留白处，不干扰阅读。",
     }),
     patternGrid,
   );
-  appearancePicker.append(skinSection, patternSection);
+  const appearanceMore = h("details", { class: "appearance-more" });
+  appearanceMore.append(h("summary", { text: "纹理与更多外观" }), patternSection);
+  appearancePicker.append(themeSection, appearanceMore);
 
   const scale = slider({
     id: "s-scale",
@@ -2312,8 +3101,6 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
   const appearance = card(
     "settings-group",
-    themeRow,
-    divider(),
     appearancePicker,
     divider(),
     settingRow({ title: "比例", sub: "默认是它原来的大小", control: scaleControl }),
@@ -2328,7 +3115,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   );
 
   // ── 用户模型 ─────────────────────────────────────────────
-  type ModelAction = "config" | "credential" | "clear" | `check:${ModelCapabilityKey}`;
+  type ModelAction = "config" | "credential" | "clear" | "models" | "connect" | "vision";
   const emptyModelStatus = (): ModelStatus => ({
     configured: false,
     hasCredential: false,
@@ -2344,6 +3131,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   let modelBaseDirty = false;
   let modelNameDirty = false;
   let readingVision = false;
+  let modelList: string[] = [];
+  let modelListBase = "";
   const modelConfigDirty = (): boolean => modelBaseDirty || modelNameDirty;
 
   const modelBaseInput = textField({
@@ -2376,11 +3165,24 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   });
   const modelStatusHead = h("div", { class: "sync-status-head" });
   modelStatusHead.append(modelStatusDot, modelStatusTitle);
+  const modelFlowStep = (text: string): HTMLElement =>
+    h("li", { class: "model-flow-step", text });
+  const modelFlowConfig = modelFlowStep("1 保存地址与模型");
+  const modelFlowCredential = modelFlowStep("2 保存凭据");
+  const modelFlowTest = modelFlowStep("3 连通测试");
+  const modelFlow = h(
+    "ol",
+    { id: "s-model-flow", class: "model-flow", ariaLabel: "模型配置步骤" },
+    modelFlowConfig,
+    modelFlowCredential,
+    modelFlowTest,
+  );
   const modelStatusPanel = h(
     "div",
     { class: "sync-status-panel model-status-panel" },
     modelStatusHead,
     modelStatusNote,
+    modelFlow,
   );
 
   const modelSaveBtn = button({
@@ -2389,6 +3191,21 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     variant: "primary",
     onClick: () => saveModelConfig(),
   });
+  let modelAddressArmed = false;
+  let modelAddressTimer: number | undefined;
+  const setModelSaveLabel = (text: string): void => {
+    const label = modelSaveBtn.querySelector<HTMLSpanElement>("span");
+    if (label) label.textContent = text;
+    else modelSaveBtn.textContent = text;
+  };
+  const resetModelAddressArm = (): void => {
+    modelAddressArmed = false;
+    if (modelAddressTimer !== undefined) {
+      window.clearTimeout(modelAddressTimer);
+      modelAddressTimer = undefined;
+    }
+    setModelSaveLabel("保存配置");
+  };
   const modelKeySaveBtn = button({
     id: "s-model-key-save",
     label: "保存凭据",
@@ -2401,21 +3218,52 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     variant: "ghost",
     onClick: () => clearModelCredential(),
   });
-  const modelTextBtn = button({
-    id: "s-model-check-text",
-    label: "检查文本",
+  let modelClearArmed = false;
+  let modelClearTimer: number | undefined;
+  const setModelClearLabel = (text: string): void => {
+    const label = modelKeyClearBtn.querySelector<HTMLSpanElement>("span");
+    if (label) label.textContent = text;
+    else modelKeyClearBtn.textContent = text;
+  };
+  const resetModelClearArm = (): void => {
+    modelClearArmed = false;
+    if (modelClearTimer !== undefined) {
+      window.clearTimeout(modelClearTimer);
+      modelClearTimer = undefined;
+    }
+    setModelClearLabel("移除凭据");
+  };
+  const modelFetchModelsBtn = button({
+    id: "s-model-models-fetch",
+    label: "获取模型列表",
     variant: "field",
-    onClick: () => runModelCheck("text"),
+    icon: "repeat",
+    onClick: () => void fetchModelList(),
   });
-  const modelStructuredBtn = button({
-    id: "s-model-check-structured",
-    label: "检查方案",
-    variant: "field",
-    onClick: () => runModelCheck("structured"),
+  const modelListSelect = h("select", {
+    id: "s-model-models",
+    class: "text-input model-list-select",
+    ariaLabel: "从服务模型列表选择",
+    hidden: true,
+  });
+  modelListSelect.addEventListener("change", () => {
+    const chosen = modelListSelect.value;
+    if (!chosen) return;
+    modelNameInput.set(chosen);
+    modelNameDirty = true;
+    refreshModelControls();
+    ctx.toast(`已选择模型「${chosen}」，保存配置后生效`);
+  });
+  const modelConnectBtn = button({
+    id: "s-model-check-connect",
+    label: "连通测试",
+    variant: "primary",
+    icon: "capability",
+    onClick: () => runConnectionCheck(),
   });
   const modelVisionBtn = button({
     id: "s-model-check-vision",
-    label: "选择测试图并检查",
+    label: "测试看图",
     variant: "field",
     onClick: () => chooseVisionImage(),
   });
@@ -2424,15 +3272,15 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
   const modelTextDetail = h("p", {
     class: "model-capability-detail",
-    text: "确认服务能返回一段最小文本回复",
+    text: "用一句消息确认能不能正常交流",
   });
   const modelStructuredDetail = h("p", {
     class: "model-capability-detail",
-    text: "确认服务能按严格 JSON 返回受限方案",
+    text: "确认能不能按约定理解情境并提出方案",
   });
   const modelVisionDetail = h("p", {
     class: "model-capability-detail",
-    text: "用你选择的测试图验证图片输入；不会截取桌面",
+    text: "用你选择的测试图确认能不能看图；不会自动截取桌面",
   });
   const modelCapabilityRow = (
     title: string,
@@ -2443,16 +3291,35 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     copy.append(h("p", { class: "setting-title", text: title }), detail);
     return h("div", { class: "model-capability-row" }, copy, controls);
   };
+  const modelCapabilityTag = (text: string): HTMLElement =>
+    h("span", { class: "model-capability-tag", text });
+  const modelTextTag = modelCapabilityTag("待测试");
+  const modelStructuredTag = modelCapabilityTag("待测试");
+  const modelVisionTag = modelCapabilityTag("待测试");
+  const modelConnectBar = h("div", { class: "model-connect-bar" });
+  modelConnectBar.append(
+    h("p", {
+      class: "model-help",
+      text: "连通测试先确认文字对话与情境理解；选择测试图后再确认看图。缺少哪项，对应功能保持关闭。",
+    }),
+    modelConnectBtn,
+  );
   const modelCapabilityList = h("div", { class: "model-capability-list" });
   modelCapabilityList.append(
-    modelCapabilityRow("文本接口", modelTextDetail, modelTextBtn),
+    modelCapabilityRow("文字对话", modelTextDetail, modelTextTag),
     divider(),
-    modelCapabilityRow("结构化方案", modelStructuredDetail, modelStructuredBtn),
+    modelCapabilityRow("情境理解", modelStructuredDetail, modelStructuredTag),
     divider(),
     modelCapabilityRow(
-      "视觉理解",
+      "看图",
       modelVisionDetail,
-      h("div", { class: "model-vision-control" }, modelVisionBtn, modelVisionFile),
+      h(
+        "div",
+        { class: "model-vision-control" },
+        modelVisionTag,
+        modelVisionBtn,
+        modelVisionFile,
+      ),
     ),
   );
 
@@ -2466,13 +3333,44 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
   const refreshModelControls = (): void => {
     const busy = modelAction !== undefined || readingVision;
+    if (!modelState.hasCredential && modelClearArmed) resetModelClearArm();
+    const configReady = Boolean(modelState.configured && !modelConfigDirty());
+    const credentialReady = Boolean(configReady && modelState.hasCredential);
+    const capabilities = modelState.capabilities;
+    const testReady = Boolean(
+      credentialReady &&
+        capabilities.text.status === "verified" &&
+        capabilities.structured.status === "verified",
+    );
+    modelFlowConfig.dataset.state = configReady ? "done" : "active";
+    modelFlowCredential.dataset.state = credentialReady
+      ? "done"
+      : configReady
+        ? "active"
+        : "pending";
+    modelFlowTest.dataset.state = testReady
+      ? "done"
+      : credentialReady
+        ? "active"
+        : "pending";
     modelSaveBtn.disabled = busy;
     modelKeySaveBtn.disabled =
       busy || !modelState.configured || modelConfigDirty();
     modelKeyClearBtn.disabled = busy || !modelState.hasCredential;
     const blocked = busy || !canCheckModel();
-    modelTextBtn.disabled = blocked;
-    modelStructuredBtn.disabled = blocked;
+    const baseUrl = modelBaseInput.el.value.trim();
+    const inlineKey = modelKeyInput.el.value.trim();
+    const addressChanged = baseUrl !== (modelState.config?.baseUrl ?? "");
+    const canFetchList =
+      Boolean(baseUrl) &&
+      (Boolean(inlineKey) || (modelState.hasCredential && !addressChanged));
+    modelFetchModelsBtn.disabled = busy || !canFetchList;
+    modelFetchModelsBtn.title = canFetchList
+      ? "从当前服务地址读取可用模型列表"
+      : "填写服务地址和凭据后获取模型列表";
+    modelListSelect.disabled = busy || modelList.length === 0;
+    modelListSelect.hidden = modelList.length === 0;
+    modelConnectBtn.disabled = blocked;
     modelVisionBtn.disabled = blocked;
     modelVisionBtn.title = canCheckModel()
       ? "选择本机测试图，不上传桌面截图"
@@ -2490,6 +3388,17 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     }
     const hadCredential = modelState.hasCredential;
     const previousBase = modelState.config?.baseUrl;
+    const changesAddress = Boolean(previousBase && baseUrl !== previousBase);
+    if (hadCredential && changesAddress && !modelAddressArmed) {
+      modelAddressArmed = true;
+      setModelSaveLabel("确认更换并清除凭据");
+      modelAddressTimer = window.setTimeout(() => {
+        resetModelAddressArm();
+      }, 5000);
+      ctx.toast("更换服务地址会清除旧凭据；再点一次确认保存", "ok");
+      return;
+    }
+    resetModelAddressArm();
     modelAction = "config";
     refreshModelControls();
     void ctx.bridge
@@ -2555,6 +3464,16 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
   function clearModelCredential(): void {
     if (modelAction || !modelState.hasCredential) return;
+    if (!modelClearArmed) {
+      modelClearArmed = true;
+      setModelClearLabel("再点一次移除");
+      modelClearTimer = window.setTimeout(() => {
+        resetModelClearArm();
+      }, 3200);
+      ctx.toast("再点一次确认移除本机保存的模型凭据；随时可以重新填写", "ok");
+      return;
+    }
+    resetModelClearArm();
     modelAction = "clear";
     refreshModelControls();
     void ctx.bridge
@@ -2569,10 +3488,68 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       });
   }
 
-  function runModelCheck(
-    capability: ModelCapabilityKey,
-    image?: ModelImageInput,
-  ): void {
+  async function fetchModelList(): Promise<void> {
+    if (modelAction || readingVision) return;
+    const baseUrl = modelBaseInput.el.value.trim();
+    const inlineKey = modelKeyInput.el.value.trim();
+    if (!baseUrl) {
+      ctx.toast("请先填写模型服务地址", "error");
+      modelBaseInput.el.focus();
+      return;
+    }
+    const addressChanged = baseUrl !== (modelState.config?.baseUrl ?? "");
+    if (!inlineKey && (!modelState.hasCredential || addressChanged)) {
+      ctx.toast(
+        addressChanged
+          ? "更换服务地址后，请填写新凭据再获取模型列表"
+          : "请先填写模型凭据，再获取模型列表",
+        "error",
+      );
+      modelKeyInput.el.focus();
+      return;
+    }
+    modelAction = "models";
+    refreshModelControls();
+    try {
+      const result = await ctx.bridge.listModels({
+        baseUrl,
+        ...(inlineKey ? { credential: inlineKey } : {}),
+      });
+      if (!result.ok || result.models.length === 0) {
+        modelList = [];
+        modelListBase = "";
+        modelListSelect.replaceChildren();
+        modelListSelect.hidden = true;
+        ctx.toast(result.message ?? "没有取得可用模型", "error");
+        return;
+      }
+      modelList = [...result.models];
+      modelListBase = baseUrl;
+      modelListSelect.replaceChildren();
+      const placeholder = h("option", { text: `选择模型（${modelList.length} 个可用）` });
+      placeholder.value = "";
+      modelListSelect.append(placeholder);
+      for (const model of modelList) {
+        const option = h("option", { text: model });
+        option.value = model;
+        modelListSelect.append(option);
+      }
+      const current = modelNameInput.el.value.trim();
+      modelListSelect.value = modelList.includes(current) ? current : "";
+      modelListSelect.hidden = false;
+      ctx.toast(`已获取 ${modelList.length} 个模型，可在下方选择`, "ok");
+    } catch (error) {
+      ctx.toast(
+        error instanceof Error ? error.message : "获取模型列表失败",
+        "error",
+      );
+    } finally {
+      modelAction = undefined;
+      refreshModelControls();
+    }
+  }
+
+  function runConnectionCheck(image?: ModelImageInput): void {
     if (modelAction || readingVision) return;
     if (!canCheckModel()) {
       ctx.toast(
@@ -2583,27 +3560,43 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       );
       return;
     }
-    modelAction = `check:${capability}`;
+    modelAction = image ? "vision" : "connect";
     refreshModelControls();
     void ctx.bridge
-      .checkModelCapability(capability, image)
+      .testModelConnection(image)
       .then((next) => {
-        const check = next.model?.capabilities[capability];
-        if (check?.status === "verified") {
-          ctx.toast("能力检查通过");
-        } else {
+        if (next.model) renderModel(next.model);
+        const caps = next.model?.capabilities;
+        const keys: ModelCapabilityKey[] = image
+          ? ["text", "structured", "vision"]
+          : ["text", "structured"];
+        const labels: Record<ModelCapabilityKey, string> = {
+          text: "文字对话",
+          structured: "情境理解",
+          vision: "看图",
+        };
+        const failed = keys.filter((key) => caps?.[key].status !== "verified");
+        if (failed.length === 0) {
           ctx.toast(
-            check?.error ?? "检查未完成，可能配置已变更，本次结果已丢弃",
+            image
+              ? "连通测试通过：现在可以对话、理解情境与看图"
+              : "连通测试通过：现在可以对话与理解情境",
+            "ok",
+          );
+        } else {
+          const firstError = caps?.[failed[0]!]?.error;
+          ctx.toast(
+            `连通测试未全部通过：${failed.map((key) => labels[key]).join("、")}${firstError ? `（${firstError}）` : ""}`,
             "error",
           );
         }
       })
       .catch((e) =>
-        ctx.toast(e instanceof Error ? e.message : "能力检查失败", "error"),
+        ctx.toast(e instanceof Error ? e.message : "连通测试失败", "error"),
       )
       .finally(() => {
         modelAction = undefined;
-        refreshModelControls();
+        renderModel(modelState);
       });
   }
 
@@ -2651,7 +3644,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
         ctx.toast("测试图编码无效，请重新选择", "error");
         return;
       }
-      runModelCheck("vision", {
+      runConnectionCheck({
         mimeType: match[1] as ModelImageMimeType,
         dataBase64: match[2] ?? "",
       });
@@ -2661,35 +3654,63 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
   modelBaseInput.el.addEventListener("input", () => {
     modelBaseDirty = true;
+    if (modelAddressArmed) resetModelAddressArm();
+    if (modelListBase && modelBaseInput.el.value.trim() !== modelListBase) {
+      modelList = [];
+      modelListBase = "";
+      modelListSelect.replaceChildren();
+      modelListSelect.hidden = true;
+    }
     refreshModelControls();
   });
   modelNameInput.el.addEventListener("input", () => {
     modelNameDirty = true;
+    if (modelAddressArmed) resetModelAddressArm();
     refreshModelControls();
   });
+  modelKeyInput.el.addEventListener("input", refreshModelControls);
 
-  const capabilityStateText = (
-    state: ModelStatus["capabilities"][ModelCapabilityKey],
-  ): string => {
-    if (state.status === "verified") {
-      return `已验证${state.checkedAt ? ` · ${formatTime(state.checkedAt)}` : ""}`;
-    }
-    if (state.status === "failed") {
-      return `未通过${state.error ? `：${state.error}` : ""}`;
-    }
-    return "未检查";
-  };
   const paintCapability = (
     detail: HTMLElement,
     base: string,
     key: ModelCapabilityKey,
+    tag: HTMLElement,
   ): void => {
     const state = modelState.capabilities[key];
     detail.classList.toggle("error", state.status === "failed");
-    detail.textContent =
-      modelAction === `check:${key}`
-        ? `${base} · 正在检查…`
-        : `${base} · ${capabilityStateText(state)}`;
+    const checking =
+      (modelAction === "connect" && (key === "text" || key === "structured")) ||
+      (modelAction === "vision" && key === "vision");
+    const passedText: Record<ModelCapabilityKey, string> = {
+      text: "现在可以对话",
+      structured: "现在可以理解情境",
+      vision: "现在可以看图",
+    };
+    if (checking) {
+      detail.textContent = `${base} · 正在检查…`;
+      tag.textContent = "检查中";
+      tag.classList.remove("verified", "error");
+      return;
+    }
+    if (state.status === "verified") {
+      detail.textContent = `${base} · ${passedText[key]}${
+        state.checkedAt ? ` · ${formatTime(state.checkedAt)} 通过` : ""
+      }`;
+      tag.textContent = "已通过";
+      tag.classList.add("verified");
+      tag.classList.remove("error");
+      return;
+    }
+    if (state.status === "failed") {
+      detail.textContent = `${base} · 暂不可用${state.error ? `：${state.error}` : ""}`;
+      tag.textContent = "未通过";
+      tag.classList.add("error");
+      tag.classList.remove("verified");
+      return;
+    }
+    detail.textContent = `${base} · 尚未测试`;
+    tag.textContent = "待测试";
+    tag.classList.remove("verified", "error");
   };
   const renderModel = (next: ModelStatus | undefined): void => {
     modelState = next ?? emptyModelStatus();
@@ -2729,21 +3750,35 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     }
     modelStatusNote.classList.toggle("error", hasError);
 
-    paintCapability(modelTextDetail, "确认服务能返回一段最小文本回复", "text");
+    paintCapability(
+      modelTextDetail,
+      "用一句消息确认能不能正常交流",
+      "text",
+      modelTextTag,
+    );
     paintCapability(
       modelStructuredDetail,
-      "确认服务能按严格 JSON 返回受限方案",
+      "确认能不能按约定理解情境并提出方案",
       "structured",
+      modelStructuredTag,
     );
     paintCapability(
       modelVisionDetail,
-      "用你选择的测试图验证图片输入；不会截取桌面",
+      "用你选择的测试图确认能不能看图；不会自动截取桌面",
       "vision",
+      modelVisionTag,
     );
     refreshModelControls();
   };
 
   const modelActions = h("div", { class: "field-row model-actions" }, modelSaveBtn);
+  const modelNameControls = h(
+    "div",
+    { class: "model-name-controls" },
+    modelNameInput.el,
+    modelFetchModelsBtn,
+    modelListSelect,
+  );
   const modelBody = h("div", { class: "model-body" });
   modelBody.append(
     sectionLabel("模型服务"),
@@ -2755,8 +3790,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     divider(),
     fieldBlock(
       "模型名",
-      "填写服务端实际支持的模型标识；更换后需要重新检查能力",
-      modelNameInput.el,
+      "可手动填写，或从服务端读取模型列表后选择；更换后需要重新测试",
+      modelNameControls,
     ),
     modelActions,
     divider(),
@@ -2768,11 +3803,8 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       modelKeyClearBtn,
     ),
     divider(),
-    sectionLabel("能力检查"),
-    h("p", {
-      class: "model-help",
-      text: "三项能力分别验证，缺少哪项就关闭对应功能。视觉检查只发送你主动选择的测试图，不会截屏。",
-    }),
+    sectionLabel("连通与能力"),
+    modelConnectBar,
     modelCapabilityList,
     divider(),
     h("p", {
@@ -3173,17 +4205,45 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
         });
     },
   });
+  let syncDisconnectArmed = false;
+  let syncDisconnectTimer: number | undefined;
+  const setSyncDisconnectLabel = (text: string): void => {
+    const label = syncOffBtn.querySelector<HTMLSpanElement>("span");
+    if (label) label.textContent = text;
+    else syncOffBtn.textContent = text;
+  };
+  const resetSyncDisconnectArm = (): void => {
+    syncDisconnectArmed = false;
+    if (syncDisconnectTimer !== undefined) {
+      window.clearTimeout(syncDisconnectTimer);
+      syncDisconnectTimer = undefined;
+    }
+    setSyncDisconnectLabel("断开连接");
+  };
   const syncOffBtn = button({
     id: "s-sync-off",
     label: "断开连接",
     variant: "ghost",
     onClick: () => {
-      void ctx.bridge.syncDisconnect().then(() => {
-        repoDirty = false;
-        branchDirty = false;
-        syncToken.set("");
-        ctx.toast("已断开同步");
-      }).catch((e) => ctx.toast(e instanceof Error ? e.message : "断开失败", "error"));
+      if (!syncDisconnectArmed) {
+        syncDisconnectArmed = true;
+        setSyncDisconnectLabel("再点一次断开");
+        syncDisconnectTimer = window.setTimeout(() => {
+          resetSyncDisconnectArm();
+        }, 3200);
+        ctx.toast("再点一次确认断开；只清除本机连接和令牌，云端数据不会删除", "ok");
+        return;
+      }
+      resetSyncDisconnectArm();
+      void ctx.bridge
+        .syncDisconnect()
+        .then(() => {
+          repoDirty = false;
+          branchDirty = false;
+          syncToken.set("");
+          ctx.toast("已断开同步");
+        })
+        .catch((e) => ctx.toast(e instanceof Error ? e.message : "断开失败", "error"));
     },
   });
 
@@ -3528,10 +4588,34 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
         modelTabDot.hidden = !attention;
         modelTabDot.classList.toggle("danger", attention);
       }
-      theme.set(status.settings.theme);
-      for (const [value, control] of skinOptions) {
-        control.set(value === (status.settings.skin ?? "jade"));
+      const appearancePrefs = normalizeAppearance(status.settings.appearance);
+      const activeTheme =
+        OFFICIAL_THEMES.find((item) => item.id === appearancePrefs.themeId) ?? OFFICIAL_THEMES[0]!;
+      for (const [value, control] of themeCards) {
+        control.set(value === appearancePrefs.themeId);
       }
+      currentThemeText.textContent = `当前体验：${activeTheme.name} · ${activeTheme.concept}`;
+      restoreTheme.disabled =
+        appearancePrefs.themeId === DEFAULT_APPEARANCE.themeId &&
+        appearancePrefs.mode === DEFAULT_APPEARANCE.mode &&
+        appearancePrefs.accentId === DEFAULT_APPEARANCE.accentId;
+      const supportsBothModes = activeTheme.supportedModes.length > 1;
+      modeControl.set(appearancePrefs.mode);
+      modeControl.el.querySelectorAll("button").forEach((control) => {
+        control.disabled = !supportsBothModes;
+      });
+      modeNote.textContent = supportsBothModes
+        ? "可以跟随系统，也可以固定浅色或深色"
+        : `${activeTheme.name}提供固定的${activeTheme.primaryMode === "dark" ? "深色" : "浅色"}外观`;
+      const effectiveMode =
+        appearancePrefs.mode === "system"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light"
+          : appearancePrefs.mode;
+      renderAccents(activeTheme, effectiveMode, appearancePrefs.accentId);
+      densityControl.set(appearancePrefs.density);
+      motionControl.set(appearancePrefs.motion);
       for (const [value, control] of patternOptions) {
         control.set(value === (status.settings.pattern ?? "none"));
       }
@@ -4415,7 +5499,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     id: "chat-clear",
     label: "清空对话",
     variant: "link",
-    onClick: () => void clearChat(),
+    onClick: () => openClearConfirm(),
   });
   const header = pageHeader({
     title: "对话",
@@ -4427,6 +5511,73 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     class: "chat-hint",
     text: "正在读取模型状态…",
   });
+  const castBar = h("div", { class: "chat-cast" });
+  const castOrb = h("span", { class: "chat-cast-orb", ariaHidden: "true" });
+  castOrb.append(h("span", { class: "chat-cast-core" }));
+  const castCopy = h("div", { class: "chat-cast-copy" });
+  const castLabel = h("span", { class: "chat-cast-label", text: "正在对话的数字人" });
+  const castSelect = h("select", {
+    id: "chat-role-select",
+    class: "text-input chat-role-select",
+    ariaLabel: "切换对话中的数字人",
+  });
+  castCopy.append(castLabel, castSelect);
+  const castHint = h("span", {
+    id: "chat-role-note",
+    class: "chat-cast-note",
+    text: "切换后会清空本次对话",
+  });
+  castBar.append(castOrb, castCopy, castHint);
+  const castConfirm = h("div", {
+    id: "chat-role-confirm",
+    class: "chat-role-confirm",
+    role: "alert",
+    hidden: true,
+  });
+  const castConfirmCopy = h("p", {
+    id: "chat-role-confirm-copy",
+    class: "chat-role-confirm-copy",
+  });
+  const castConfirmCancel = button({
+    id: "chat-role-cancel",
+    label: "留在当前对话",
+    variant: "field",
+    onClick: () => cancelRoleSwitch(),
+  });
+  const castConfirmSwitch = button({
+    id: "chat-role-confirm-switch",
+    label: "切换并清空",
+    variant: "primary",
+    onClick: () => confirmRoleSwitch(),
+  });
+  const castConfirmActions = h("div", { class: "chat-role-confirm-actions" });
+  castConfirmActions.append(castConfirmCancel, castConfirmSwitch);
+  castConfirm.append(castConfirmCopy, castConfirmActions);
+  const clearConfirm = h("div", {
+    id: "chat-clear-confirm",
+    class: "chat-role-confirm",
+    role: "alert",
+    hidden: true,
+  });
+  const clearConfirmCopy = h("p", {
+    id: "chat-clear-confirm-copy",
+    class: "chat-role-confirm-copy",
+  });
+  const clearConfirmCancel = button({
+    id: "chat-clear-cancel",
+    label: "保留对话",
+    variant: "field",
+    onClick: () => closeClearConfirm(),
+  });
+  const clearConfirmRun = button({
+    id: "chat-clear-confirm-button",
+    label: "清空对话",
+    variant: "primary",
+    onClick: () => void clearChat(),
+  });
+  const clearConfirmActions = h("div", { class: "chat-role-confirm-actions" });
+  clearConfirmActions.append(clearConfirmCancel, clearConfirmRun);
+  clearConfirm.append(clearConfirmCopy, clearConfirmActions);
   const contextBar = h("div", {
     id: "chat-context",
     class: "chat-context",
@@ -4453,13 +5604,132 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     onClick: () => void sendMessage(),
   });
   const composer = h("div", { class: "chat-composer" }, input, send);
-  el.append(header.el, hint, contextBar, log, feedback, composer);
+  el.append(
+    header.el,
+    castBar,
+    castConfirm,
+    hint,
+    contextBar,
+    clearConfirm,
+    log,
+    feedback,
+    composer,
+  );
 
   let current: ChatView = { messages: [], modelReady: false };
   let busy = false;
-  let lastCharacterId: string | undefined;
+  let switchingRole = false;
+  let pendingRoleId: string | undefined;
+  let clearPending = false;
+  let latestStatus: DebugStatus | undefined;
+  let lastChatKey = "";
   let lastIdentityAt: number | undefined;
   let sendLabel: HTMLSpanElement | undefined = send.querySelector("span") ?? undefined;
+  clear.disabled = true;
+
+  const syncCast = (status: DebugStatus): void => {
+    const instances = status.roleInstances ?? [];
+    const active = instances.find((item) => item.active);
+    const nextKey = instances
+      .map(
+        (item) =>
+          `${item.roleId}|${item.active ? 1 : 0}|${item.packageName}|${item.identityName ?? ""}|${item.personaName ?? ""}`,
+      )
+      .join("~");
+    if (castSelect.dataset.optionsKey !== nextKey) {
+      castSelect.dataset.optionsKey = nextKey;
+      castSelect.replaceChildren();
+      if (instances.length === 0) {
+        const empty = h("option", { text: "还没有数字人" });
+        empty.value = "";
+        castSelect.append(empty);
+      }
+      for (const item of instances) {
+        const name = item.identityName || item.packageName;
+        const option = h("option", {
+          text: item.personaName ? `${name} · ${item.personaName}` : name,
+        });
+        option.value = item.roleId;
+        castSelect.append(option);
+      }
+    }
+    if (pendingRoleId && !instances.some((item) => item.roleId === pendingRoleId)) {
+      pendingRoleId = undefined;
+      castConfirm.hidden = true;
+    }
+    castSelect.value = active?.roleId ?? "";
+    castSelect.disabled = switchingRole || Boolean(pendingRoleId) || instances.length <= 1;
+    castHint.textContent =
+      instances.length <= 1
+        ? "再创造一位数字人后可在这里切换"
+        : switchingRole
+          ? "正在切换…"
+          : pendingRoleId
+            ? "等待确认是否清空对话"
+            : "切换后会清空本次对话";
+  };
+
+  castSelect.addEventListener("change", () => {
+    const roleId = castSelect.value;
+    if (!roleId || switchingRole) return;
+    const activeId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
+    if (roleId === activeId) return;
+    if (current.messages.length > 0) {
+      const target = latestStatus?.roleInstances?.find((item) => item.roleId === roleId);
+      const name = target?.identityName || target?.packageName || "新的数字人";
+      pendingRoleId = roleId;
+      castConfirmCopy.textContent = `切换到「${name}」会开始一段新对话；当前 ${current.messages.length} 条消息将被清空。`;
+      castConfirm.hidden = false;
+      if (latestStatus) syncCast(latestStatus);
+      castConfirmCancel.focus();
+      return;
+    }
+    switchRole(roleId);
+  });
+
+  function cancelRoleSwitch(): void {
+    pendingRoleId = undefined;
+    castConfirm.hidden = true;
+    if (latestStatus) syncCast(latestStatus);
+    castSelect.focus();
+  }
+
+  function confirmRoleSwitch(): void {
+    const roleId = pendingRoleId;
+    pendingRoleId = undefined;
+    castConfirm.hidden = true;
+    if (roleId) switchRole(roleId);
+  }
+
+  function switchRole(roleId: string): void {
+    if (switchingRole) return;
+    switchingRole = true;
+    if (latestStatus) syncCast(latestStatus);
+    showFeedback("");
+    void ctx.bridge
+      .useRoleInstance(roleId)
+      .then(async (status) => {
+        latestStatus = status;
+        syncCast(status);
+        await loadChat();
+        const active = status.roleInstances?.find((item) => item.roleId === roleId);
+        ctx.toast(
+          `已切换到「${active?.identityName || active?.packageName || "数字人"}」`,
+          "ok",
+        );
+      })
+      .catch((error) => {
+        if (latestStatus) syncCast(latestStatus);
+        showFeedback(
+          `切换失败：${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      })
+      .finally(() => {
+        switchingRole = false;
+        if (latestStatus) syncCast(latestStatus);
+      });
+  }
 
   const showFeedback = (text: string, tone?: "ok" | "error"): void => {
     feedback.textContent = text;
@@ -4467,15 +5737,35 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     feedback.classList.toggle("error", tone === "error");
     feedback.hidden = !text;
   };
+  const syncClearControl = (): void => {
+    clear.disabled = busy || current.messages.length === 0;
+    clear.setAttribute("aria-expanded", String(clearPending));
+  };
+  const openClearConfirm = (): void => {
+    if (busy || current.messages.length === 0) return;
+    clearPending = true;
+    clearConfirmCopy.textContent = `将清空当前 ${current.messages.length} 条消息，且无法恢复。`;
+    clearConfirm.hidden = false;
+    syncClearControl();
+    clearConfirmCancel.focus();
+  };
+  const closeClearConfirm = (restoreFocus = true): void => {
+    clearPending = false;
+    clearConfirm.hidden = true;
+    syncClearControl();
+    if (restoreFocus) clear.focus();
+  };
   const setBusy = (next: boolean): void => {
     busy = next;
     send.disabled = next || !current.modelReady;
     input.disabled = next || !current.modelReady;
     if (sendLabel) sendLabel.textContent = next ? "发送中…" : "发送";
+    syncClearControl();
   };
 
   const render = (view: ChatView): void => {
     current = view;
+    if (view.messages.length === 0 && clearPending) closeClearConfirm(false);
     log.replaceChildren();
     if (view.messages.length === 0) {
       log.append(
@@ -4535,6 +5825,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     if (busy || !current.modelReady) return;
     const text = input.value.trim();
     if (!text) return;
+    if (clearPending) closeClearConfirm(false);
     setBusy(true);
     showFeedback("");
     try {
@@ -4554,11 +5845,14 @@ export function createChatView(ctx: ViewContext): ViewInstance {
 
   async function clearChat(): Promise<void> {
     if (busy) return;
+    closeClearConfirm(false);
     try {
       render(await ctx.bridge.clearChat());
       showFeedback("已清空本次会话", "ok");
     } catch (error) {
       showFeedback(`清空失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      syncClearControl();
     }
   }
 
@@ -4572,9 +5866,13 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   return {
     el,
     update(status: DebugStatus) {
+      latestStatus = status;
+      syncCast(status);
       const characterId = status.character?.id;
-      if (characterId !== lastCharacterId) {
-        lastCharacterId = characterId;
+      const activeRoleId = status.roleInstances?.find((item) => item.active)?.roleId;
+      const nextChatKey = `${characterId ?? ""}|${activeRoleId ?? ""}`;
+      if (nextChatKey !== lastChatKey) {
+        lastChatKey = nextChatKey;
         void loadChat();
       }
       if (status.identity?.updatedAt !== lastIdentityAt) {

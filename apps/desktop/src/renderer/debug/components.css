@@ -5,9 +5,14 @@
 /* ── 通用组件 ─────────────────────────────────────────── */
 
 .card {
-	border: 1px solid var(--line);
+	border: var(--hairline-width) solid var(--card-border);
 	border-radius: var(--radius-md);
-	background: var(--panel);
+	background: var(--card-bg);
+	box-shadow: var(--card-shadow);
+	transition:
+		box-shadow var(--dur-move) var(--ease-move),
+		border-color var(--dur-fast) ease,
+		transform var(--dur-move) var(--ease-move);
 }
 
 .divider {
@@ -69,7 +74,7 @@
 	height: 32px;
 	padding: 0;
 	border: 1px solid transparent;
-	border-radius: var(--radius-xs);
+	border-radius: var(--button-radius);
 	background: transparent;
 	color: var(--quiet);
 	cursor: pointer;
@@ -104,7 +109,7 @@
 	min-height: 32px;
 	padding: 0 var(--space-3);
 	border: 1px solid var(--line);
-	border-radius: var(--radius-sm);
+	border-radius: var(--button-radius);
 	background: var(--panel-2);
 	color: var(--fg);
 	font-size: var(--text-body);
@@ -118,9 +123,8 @@
 		transform var(--dur-fast) ease;
 }
 
-/* 按下下沉 1px：最便宜、也最像“按到了”的反馈 */
 .button:active:not(:disabled) {
-	transform: translateY(1px);
+	transform: translateY(0) scale(var(--press-scale));
 }
 
 .button:focus-visible {
@@ -131,6 +135,7 @@
 .button:hover {
 	border-color: var(--line-strong);
 	background: var(--panel-3);
+	transform: translateY(var(--hover-lift));
 }
 
 .button.primary {
@@ -211,11 +216,11 @@
 
 .page-title {
 	margin: 0;
-	font-family: var(--font-display);
+	font-family: var(--display-family);
 	font-size: var(--text-title);
-	font-weight: 600;
+	font-weight: var(--heading-weight);
 	line-height: 1.2;
-	letter-spacing: -0.025em;
+	letter-spacing: var(--heading-tracking);
 }
 
 .page-note {
@@ -241,7 +246,8 @@
 	margin: 0;
 	color: var(--quiet);
 	font-size: var(--text-caption);
-	letter-spacing: 0.02em;
+	letter-spacing: var(--label-tracking);
+	text-transform: var(--label-transform);
 }
 
 .empty-state {
@@ -498,7 +504,7 @@
 	flex: none;
 	padding: 3px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius-sm);
+	border-radius: var(--button-radius);
 	background: var(--panel-2);
 }
 
@@ -637,7 +643,7 @@
 	max-width: 300px;
 	padding: var(--space-2) var(--space-3);
 	border: 1px solid var(--line-strong);
-	border-radius: var(--radius-sm);
+	border-radius: var(--dialog-radius);
 	background: var(--panel);
 	box-shadow: var(--shadow);
 	color: var(--fg);
@@ -647,7 +653,7 @@
 	transform: translateY(6px);
 	transition:
 		opacity var(--dur-fast) ease,
-		transform var(--dur-move) ease;
+		transform var(--theme-move) var(--theme-easing);
 	pointer-events: none;
 }
 
@@ -675,20 +681,47 @@
 	height: 32px;
 	padding: 0 var(--space-3);
 	border: 1px solid var(--line-strong);
-	border-radius: var(--radius-sm);
+	border-radius: var(--input-radius);
 	background: var(--panel-2);
 	color: var(--fg);
 	font: var(--text-body) / 1.2 var(--font-sans);
 	outline: none;
-	transition: border-color var(--dur-fast) ease;
+	transition:
+		border-color var(--dur-fast) ease,
+		background-color var(--dur-fast) ease;
+}
+
+select.text-input {
+	appearance: none;
+	padding-right: var(--space-6);
+	background-color: var(--panel-2);
+	background-image:
+		linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+		linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+	background-position:
+		calc(100% - var(--space-3)) 13px,
+		calc(100% - var(--space-2)) 13px;
+	background-size: var(--space-2) var(--space-2);
+	background-repeat: no-repeat;
+	cursor: pointer;
 }
 
 .text-input::placeholder {
 	color: var(--quiet);
 }
 
+.text-input:hover:not(:disabled) {
+	border-color: color-mix(in srgb, var(--primary) 28%, var(--line-strong));
+}
+
 .text-input:focus-visible {
 	border-color: var(--primary);
+	background-color: var(--panel);
+}
+
+.text-input:disabled {
+	opacity: 0.58;
+	cursor: default;
 }
 
 /* 一个 block 里多个输入时均分整行，不要把标题挤成竖排 */
@@ -732,10 +765,22 @@
 	min-height: 0;
 	overflow: hidden;
 	border: 1px solid var(--line-strong);
-	border-radius: var(--radius-lg);
-	background: var(--panel);
-	box-shadow: var(--shadow);
+	border-radius: var(--dialog-radius);
+	background: var(--dialog-bg);
+	box-shadow: var(--dialog-shadow);
 	outline: none;
+	animation: theme-dialog-enter var(--theme-move) var(--theme-easing) both;
+}
+
+@keyframes theme-dialog-enter {
+	from {
+		opacity: 0;
+		transform: translateY(var(--page-enter-distance)) scale(var(--press-scale));
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
 }
 
 .app-update-head {

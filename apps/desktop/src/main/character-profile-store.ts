@@ -30,7 +30,7 @@ import { writeFileAtomic } from "./atomic-file";
 
 const FORMAT = "lingwu-character-state";
 const LEGACY_FORMAT = "lingwu-character-profiles";
-const VERSION = 3;
+const VERSION = 4;
 const LEGACY_VERSION = 1;
 const PERSONA_NAME_MAX = 40;
 
@@ -40,12 +40,8 @@ export interface CharacterIdentity {
   createdAt: number;
   /** 当前关联的性格；未关联时缺省。 */
   personaId?: string;
-  /** 这个角色自己的身份设定；只进入对话提示词，不进入其他角色。 */
-  identityName?: string;
-  identityTitle?: string;
-  identityDescription?: string;
-  identityStyle?: string;
-  identityUpdatedAt?: number;
+  /** 当前关联的身份配置；多份身份可复用，切换不会改写其他数字人。 */
+  identityId?: string;
 }
 
 export interface CharacterIdentityPatch {
@@ -70,11 +66,22 @@ export interface CharacterPersonaRecord {
   updatedAt: number;
 }
 
+export interface CharacterIdentityProfile {
+  id: string;
+  name: string;
+  title?: string;
+  description?: string;
+  style?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 interface CharacterStateDoc {
   format: typeof FORMAT;
   version: typeof VERSION;
   characters: CharacterIdentity[];
   personas: CharacterPersonaRecord[];
+  identities: CharacterIdentityProfile[];
 }
 
 export type CharacterProfileIssueEvent =
@@ -115,6 +122,10 @@ function clonePersona(persona: CharacterPersonaRecord): CharacterPersonaRecord {
   return { ...persona, profile: cloneProfile(persona.profile) };
 }
 
+function cloneIdentityProfile(profile: CharacterIdentityProfile): CharacterIdentityProfile {
+  return { ...profile };
+}
+
 function normalizeProfile(value: unknown): PersonaProfile | undefined {
   if (!isRecord(value) || !isPersonaTraits(value.traits)) return undefined;
   return {
@@ -137,9 +148,29 @@ function numberOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+function cleanIdentityProfile(
+  value: unknown,
+  fallbackName: string,
+  now: number,
+): CharacterIdentityProfile | undefined {
+  if (!isRecord(value) || typeof value.id !== "string" || !value.id.trim()) return undefined;
+  const createdAt = numberOr(value.createdAt, now);
+  return {
+    id: value.id.trim(),
+    name: normalizeName(value.name) ?? fallbackName,
+    ...(normalizeName(value.title) ? { title: normalizeName(value.title) } : {}),
+    ...(cleanLongText(value.description, 800)
+      ? { description: cleanLongText(value.description, 800) }
+      : {}),
+    ...(cleanLongText(value.style, 240) ? { style: cleanLongText(value.style, 240) } : {}),
+    createdAt,
+    updatedAt: numberOr(value.updatedAt, createdAt),
+  };
+}
+
 /**
- * 读取 v2/v3 文档。v2 每个包只允许一个实例；v3 解除这个限制。
- * 顶层结构不对就交给损坏备份流程；单条坏数据只跳过，不因为一个旧档案拖垮其余角色。
+ * 读取 v2/v3/v4 文档。v2 每个包只允许一个实例；v3 起解除这个限制。
+ * v3 的内嵌身份会在读取时迁成独立身份配置并写到 v4；坏条目只跳过自己。
  */
 function parseCharacterDoc(
   raw: Record<string, unknown>,
@@ -168,6 +199,17 @@ function parseCharacterDoc(
     });
   }
 
+  const identities: CharacterIdentityProfile[] = [];
+  const identityById = new Map<string, CharacterIdentityProfile>();
+  if (Array.isArray(raw.identities)) {
+    for (const item of raw.identities) {
+      const identity = cleanIdentityProfile(item, "未命名身份", Date.now());
+      if (!identity || identityById.has(identity.id)) continue;
+      identityById.set(identity.id, identity);
+      identities.push(identity);
+    }
+  }
+
   const characters: CharacterIdentity[] = [];
   const roleIds = new Set<string>();
   const packageIds = new Set<string>();
@@ -178,22 +220,51 @@ function parseCharacterDoc(
     const roleId = item.id.trim();
     if (roleIds.has(roleId)) continue;
     if (!allowMultiplePackages && packageIds.has(packageId)) continue;
+    const createdAt = numberOr(item.createdAt, Date.now());
     const personaId =
       typeof item.personaId === "string" && personaIds.has(item.personaId)
         ? item.personaId
         : undefined;
+    let identityId =
+      typeof item.identityId === "string" && identityById.has(item.identityId)
+        ? item.identityId
+        : undefined;
+    if (!identityId) {
+      const legacy = optionalIdentityFields(item);
+      if (Object.keys(legacy).length > 0) {
+        let legacyId = `legacy-identity-${roleId}`;
+        while (identityById.has(legacyId)) {
+          legacyId = `${legacyId}-${identityById.size + 1}`;
+        }
+        const migrated: CharacterIdentityProfile = {
+          id: legacyId,
+          name: legacy.name ?? "未命名身份",
+          ...(legacy.title ? { title: legacy.title } : {}),
+          ...(legacy.description ? { description: legacy.description } : {}),
+          ...(legacy.style ? { style: legacy.style } : {}),
+          createdAt,
+          updatedAt:
+            typeof item.identityUpdatedAt === "number" && Number.isFinite(item.identityUpdatedAt)
+              ? item.identityUpdatedAt
+              : createdAt,
+        };
+        identityById.set(migrated.id, migrated);
+        identities.push(migrated);
+        identityId = migrated.id;
+      }
+    }
     roleIds.add(roleId);
     packageIds.add(packageId);
     characters.push({
       id: roleId,
       packageId,
-      createdAt: numberOr(item.createdAt, Date.now()),
+      createdAt,
       ...(personaId ? { personaId } : {}),
-      ...optionalIdentity(item),
+      ...(identityId ? { identityId } : {}),
     });
   }
 
-  return { format: FORMAT, version: VERSION, characters, personas };
+  return { format: FORMAT, version: VERSION, characters, personas, identities };
 }
 
 function parseV2(raw: Record<string, unknown>): CharacterStateDoc | undefined {
@@ -201,6 +272,10 @@ function parseV2(raw: Record<string, unknown>): CharacterStateDoc | undefined {
 }
 
 function parseV3(raw: Record<string, unknown>): CharacterStateDoc | undefined {
+  return parseCharacterDoc(raw, true);
+}
+
+function parseV4(raw: Record<string, unknown>): CharacterStateDoc | undefined {
   return parseCharacterDoc(raw, true);
 }
 
@@ -232,22 +307,26 @@ function migrateV1(raw: Record<string, unknown>): CharacterStateDoc | undefined 
     });
     characters.push({ id: roleId, packageId, createdAt, personaId });
   }
-  return { format: FORMAT, version: VERSION, characters, personas };
+  return { format: FORMAT, version: VERSION, characters, personas, identities: [] };
 }
 
-function optionalIdentity(item: Record<string, unknown>): Partial<CharacterIdentity> {
-  const fields: Partial<CharacterIdentity> = {};
+interface LegacyIdentityFields {
+  name?: string;
+  title?: string;
+  description?: string;
+  style?: string;
+}
+
+function optionalIdentityFields(item: Record<string, unknown>): LegacyIdentityFields {
+  const fields: LegacyIdentityFields = {};
   const name = normalizeName(item.identityName);
   const title = normalizeName(item.identityTitle);
   const description = cleanLongText(item.identityDescription, 800);
   const style = cleanLongText(item.identityStyle, 240);
-  if (name) fields.identityName = name;
-  if (title) fields.identityTitle = title;
-  if (description) fields.identityDescription = description;
-  if (style) fields.identityStyle = style;
-  if (typeof item.identityUpdatedAt === "number" && Number.isFinite(item.identityUpdatedAt)) {
-    fields.identityUpdatedAt = item.identityUpdatedAt;
-  }
+  if (name) fields.name = name;
+  if (title) fields.title = title;
+  if (description) fields.description = description;
+  if (style) fields.style = style;
   return fields;
 }
 
@@ -258,7 +337,7 @@ function cleanLongText(value: unknown, maxChars: number): string | undefined {
 }
 
 function emptyDoc(): CharacterStateDoc {
-  return { format: FORMAT, version: VERSION, characters: [], personas: [] };
+  return { format: FORMAT, version: VERSION, characters: [], personas: [], identities: [] };
 }
 
 export class CharacterProfileStore {
@@ -266,6 +345,7 @@ export class CharacterProfileStore {
   /** 包 → 默认实例 id。保持旧 API（按包取角色）稳定。 */
   private defaults = new Map<string, string>();
   private personas = new Map<string, CharacterPersonaRecord>();
+  private identities = new Map<string, CharacterIdentityProfile>();
   private writeChain: Promise<void> = Promise.resolve();
   private loaded = false;
   private blockedError: Error | undefined;
@@ -306,8 +386,10 @@ export class CharacterProfileStore {
     const doc =
       raw.format === LEGACY_FORMAT && raw.version === LEGACY_VERSION
         ? migrateV1(raw)
-        : raw.format === FORMAT && raw.version === 3
-          ? parseV3(raw)
+        : raw.format === FORMAT && raw.version === 4
+          ? parseV4(raw)
+          : raw.format === FORMAT && raw.version === 3
+            ? parseV3(raw)
           : raw.format === FORMAT && raw.version === 2
             ? parseV2(raw)
             : undefined;
@@ -349,6 +431,12 @@ export class CharacterProfileStore {
     return persona ? clonePersona(persona) : undefined;
   }
 
+  getIdentityProfile(identityId: string | undefined): CharacterIdentityProfile | undefined {
+    if (!identityId) return undefined;
+    const identity = this.identities.get(identityId);
+    return identity ? cloneIdentityProfile(identity) : undefined;
+  }
+
   /** 不传 packageId 时返回全部实例；传了则只返回该包的实例。 */
   listCharacters(packageId?: string): CharacterIdentity[] {
     const all = [...this.characters.values()];
@@ -359,6 +447,15 @@ export class CharacterProfileStore {
 
   listPersonas(): CharacterPersonaRecord[] {
     return [...this.personas.values()].map(clonePersona);
+  }
+
+  listIdentityProfiles(): CharacterIdentityProfile[] {
+    return [...this.identities.values()].map(cloneIdentityProfile);
+  }
+
+  identityForRole(roleId: string): CharacterIdentityProfile | undefined {
+    const role = this.characters.get(roleId);
+    return this.getIdentityProfile(role?.identityId);
   }
 
   /** 取默认实例；没有就创建一个（用于旧数据迁移和首次使用）。 */
@@ -435,6 +532,78 @@ export class CharacterProfileStore {
     });
   }
 
+  async createIdentityProfile(
+    input: CharacterIdentityPatch = {},
+  ): Promise<CharacterIdentityProfile> {
+    return this.mutate(() => {
+      const now = Date.now();
+      const identity = this.addIdentityInternal(input, now);
+      return { result: cloneIdentityProfile(identity), changed: true };
+    });
+  }
+
+  async updateIdentityProfile(
+    identityId: string,
+    patch: CharacterIdentityPatch,
+  ): Promise<CharacterIdentityProfile> {
+    return this.mutate(() => {
+      const identity = this.identities.get(identityId);
+      if (!identity) throw new Error("身份配置不存在");
+      this.applyIdentityProfilePatch(identity, patch);
+      return { result: cloneIdentityProfile(identity), changed: true };
+    });
+  }
+
+  async deleteIdentityProfile(identityId: string): Promise<void> {
+    return this.mutate(() => {
+      if (!this.identities.has(identityId)) throw new Error("身份配置不存在");
+      this.identities.delete(identityId);
+      for (const character of this.characters.values()) {
+        if (character.identityId === identityId) delete character.identityId;
+      }
+      return { result: undefined, changed: true };
+    });
+  }
+
+  async bindIdentityToCharacter(
+    roleId: string,
+    identityId: string | null,
+  ): Promise<CharacterIdentity> {
+    return this.mutate(() => {
+      if (identityId !== null && !this.identities.has(identityId)) {
+        throw new Error("要关联的身份配置不存在");
+      }
+      const character = this.characters.get(roleId);
+      if (!character) throw new Error("角色实例不存在");
+      if (identityId === null) delete character.identityId;
+      else character.identityId = identityId;
+      return { result: cloneCharacter(character), changed: true };
+    });
+  }
+
+  async bindPackageToCharacter(roleId: string, packageId: string): Promise<CharacterIdentity> {
+    const target = packageId.trim();
+    if (!target) throw new Error("缺少角色包");
+    return this.mutate(() => {
+      const character = this.characters.get(roleId);
+      if (!character) throw new Error("角色实例不存在");
+      if (character.packageId === target) {
+        return { result: cloneCharacter(character), changed: false };
+      }
+      const previous = character.packageId;
+      character.packageId = target;
+      if (this.defaults.get(previous) === roleId) {
+        this.defaults.delete(previous);
+        this.pickDefault(previous);
+      }
+      const currentDefault = this.defaults.get(target);
+      if (!currentDefault || !this.characters.has(currentDefault)) {
+        this.defaults.set(target, roleId);
+      }
+      return { result: cloneCharacter(character), changed: true };
+    });
+  }
+
   async setPersonaPreset(
     personaId: string,
     type: PersonaType,
@@ -477,6 +646,7 @@ export class CharacterProfileStore {
       };
       if (personaId === null) delete character.personaId;
       else character.personaId = personaId;
+      this.ensureIdentityForRole(character, now);
       this.characters.set(character.id, character);
       if (!this.defaults.has(packageId)) this.defaults.set(packageId, character.id);
       return { result: cloneCharacter(character), changed: true };
@@ -491,7 +661,9 @@ export class CharacterProfileStore {
     return this.mutate(() => {
       const character = this.characters.get(this.defaults.get(packageId) ?? "");
       if (!character) throw new Error("角色实例不存在");
-      return { result: cloneCharacter(this.applyIdentityPatch(character, patch)), changed: true };
+      const identity = this.ensureIdentityForRole(character, Date.now());
+      this.applyIdentityProfilePatch(identity, patch);
+      return { result: cloneCharacter(character), changed: true };
     });
   }
 
@@ -503,26 +675,49 @@ export class CharacterProfileStore {
     return this.mutate(() => {
       const character = this.characters.get(roleId);
       if (!character) throw new Error("角色实例不存在");
-      return { result: cloneCharacter(this.applyIdentityPatch(character, patch)), changed: true };
+      const identity = this.ensureIdentityForRole(character, Date.now());
+      this.applyIdentityProfilePatch(identity, patch);
+      return { result: cloneCharacter(character), changed: true };
     });
   }
 
-  private applyIdentityPatch(
-    character: CharacterIdentity,
+  private applyIdentityProfilePatch(
+    identity: CharacterIdentityProfile,
     patch: CharacterIdentityPatch,
-  ): CharacterIdentity {
-    const apply = (key: keyof CharacterIdentityPatch, field: keyof CharacterIdentity, max: number) => {
+  ): CharacterIdentityProfile {
+    if ("name" in patch) {
+      const name = normalizeName(patch.name);
+      if (!name) throw new Error("身份名称不能为空");
+      identity.name = name;
+    }
+    const applyText = (
+      key: "title" | "description" | "style",
+      max: number,
+    ): void => {
       if (!(key in patch)) return;
       const text = cleanLongText(patch[key], max);
-      if (text) (character as unknown as Record<string, unknown>)[field] = text;
-      else delete (character as unknown as Record<string, unknown>)[field];
+      if (text) identity[key] = text;
+      else delete identity[key];
     };
-    apply("name", "identityName", 40);
-    apply("title", "identityTitle", 80);
-    apply("description", "identityDescription", 800);
-    apply("style", "identityStyle", 240);
-    character.identityUpdatedAt = Date.now();
-    return character;
+    applyText("title", 80);
+    applyText("description", 800);
+    applyText("style", 240);
+    identity.updatedAt = Date.now();
+    return identity;
+  }
+
+  private ensureIdentityForRole(
+    character: CharacterIdentity,
+    now: number,
+    fallbackName = "新身份",
+  ): CharacterIdentityProfile {
+    const existing = character.identityId
+      ? this.identities.get(character.identityId)
+      : undefined;
+    if (existing) return existing;
+    const identity = this.addIdentityInternal({ name: fallbackName }, now);
+    character.identityId = identity.id;
+    return identity;
   }
 
   /** 把性格绑到指定实例；用于将来从角色详情切换单个实例。 */
@@ -548,11 +743,13 @@ export class CharacterProfileStore {
     now: number,
   ): CharacterIdentity {
     const persona = this.addPersonaInternal(options.preset ?? "ENFP", options.personaName, now);
+    const identity = this.addIdentityInternal({ name: "新身份" }, now);
     const character: CharacterIdentity = {
       id: `role-${randomUUID()}`,
       packageId,
       createdAt: now,
       personaId: persona.id,
+      identityId: identity.id,
     };
     this.characters.set(character.id, character);
     if (!this.defaults.has(packageId)) this.defaults.set(packageId, character.id);
@@ -583,6 +780,39 @@ export class CharacterProfileStore {
     };
     this.personas.set(persona.id, persona);
     return persona;
+  }
+
+  private addIdentityInternal(
+    input: CharacterIdentityPatch,
+    now: number,
+  ): CharacterIdentityProfile {
+    const baseName = normalizeName(input.name) ?? "未命名身份";
+    const title = cleanLongText(input.title, 80);
+    const description = cleanLongText(input.description, 800);
+    const style = cleanLongText(input.style, 240);
+    const identity: CharacterIdentityProfile = {
+      id: `identity-${randomUUID()}`,
+      name: this.uniqueIdentityName(baseName),
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      ...(style ? { style } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.identities.set(identity.id, identity);
+    return identity;
+  }
+
+  private uniqueIdentityName(base: string): string {
+    const used = new Set(
+      [...this.identities.values()].map((identity) => identity.name.toLowerCase()),
+    );
+    if (!used.has(base.toLowerCase())) return base;
+    for (let index = 2; index < 1000; index += 1) {
+      const candidate = `${base} ${index}`;
+      if (!used.has(candidate.toLowerCase())) return candidate;
+    }
+    return `${base} ${Date.now()}`;
   }
 
   private uniquePersonaName(base: string): string {
@@ -646,6 +876,7 @@ export class CharacterProfileStore {
       version: VERSION,
       characters: this.listCharacters(),
       personas: this.listPersonas(),
+      identities: this.listIdentityProfiles(),
     };
   }
 
@@ -654,6 +885,9 @@ export class CharacterProfileStore {
       doc.characters.map((character) => [character.id, cloneCharacter(character)]),
     );
     this.personas = new Map(doc.personas.map((persona) => [persona.id, clonePersona(persona)]));
+    this.identities = new Map(
+      doc.identities.map((identity) => [identity.id, cloneIdentityProfile(identity)]),
+    );
     this.defaults = new Map();
     const ordered = [...this.characters.values()].sort(
       (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),

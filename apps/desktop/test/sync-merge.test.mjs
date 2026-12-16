@@ -213,3 +213,30 @@ test("只勾角色库：设置不参与同步", () => {
     { settings: false, characters: true },
   );
 });
+
+test("官方主题按整份外观记录合并，不拼接两台设备的主题和强调色", () => {
+  const appearance = {
+    version: 2,
+    themeId: "forest",
+    mode: "dark",
+    accentId: "cedar",
+    density: "compact",
+    motion: "standard",
+  };
+  const local = snapshotOf({ ...base, appearance });
+  const last = snapshotOf({ ...base, appearance: { ...appearance, themeId: "cloud", accentId: "mist" } });
+  const remoteAppearance = {
+    ...appearance,
+    themeId: "moonlight",
+    mode: "light",
+    accentId: "lunar",
+  };
+  const remote = {
+    schema: 1,
+    fields: { appearance: { value: remoteAppearance, at: 900, by: "d2" } },
+  };
+  const result = mergeSettings(remote, local, last, "d1", 1000);
+  assert.deepEqual(result.doc.fields.appearance.value, appearance);
+  assert.deepEqual(result.apply, {});
+  assert.ok(result.pushed.includes("appearance"));
+});

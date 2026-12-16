@@ -15,9 +15,14 @@ import type {
   PanelView,
   ThemePref,
 } from "../../shared/ipc";
-import { getDebugBridge } from "./preview";
 import {
-  createCapabilitiesView,
+  applyAppearanceVariables,
+  migrateLegacyAppearance,
+  resolveAppearance,
+} from "../../shared/appearance";
+import { getDebugBridge } from "./preview";
+import { createCapabilitiesViewV2 } from "./capabilities-view";
+import {
   createChatView,
   createEmptyView,
   createIdentityView,
@@ -114,16 +119,20 @@ function applyTheme(pref: ThemePref): void {
 
 function applyAppearance(settings: Pick<PanelSettings, "skin" | "pattern">): void {
   const root = document.documentElement;
-  const skin = settings.skin ?? "jade";
+  const full = settings as PanelSettings;
+  const preferences =
+    full.appearance ?? migrateLegacyAppearance(full.theme ?? "auto", full.skin ?? "jade", !lightQuery.matches);
+  const resolved = resolveAppearance(preferences, !lightQuery.matches);
+  applyAppearanceVariables(root, resolved);
+  root.classList.remove("appearance-pending");
+  root.classList.toggle("light", resolved.mode === "light");
   const pattern = settings.pattern ?? "none";
-  if (skin === "jade") delete root.dataset.skin;
-  else root.dataset.skin = skin;
   if (pattern === "none") delete root.dataset.pattern;
   else root.dataset.pattern = pattern;
 }
 
 lightQuery.addEventListener("change", () => {
-  if (latest?.settings.theme === "auto") applyTheme("auto");
+  if (latest) applyAppearance(latest.settings);
 });
 
 function must<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -137,9 +146,8 @@ function toast(text: string, kind: "ok" | "error" = "ok"): void {
   toastEl.dataset.kind = kind;
   toastEl.hidden = false;
   toastEl.dataset.on = "0";
-  requestAnimationFrame(() => {
-    toastEl.dataset.on = "1";
-  });
+  void toastEl.offsetWidth;
+  toastEl.dataset.on = "1";
   if (toastTimer !== undefined) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(
     () => {
@@ -230,6 +238,7 @@ function syncApplyingTicker(running: boolean): void {
 const ctx: ViewContext = {
   bridge,
   toast,
+  preview,
   go: (view) => {
     void bridge.navigate(view);
   },
@@ -246,16 +255,21 @@ const views: Record<PanelView, ViewInstance> = {
   plugins: createPluginsView(ctx),
   scenes: createScenesView(ctx),
   identity: createIdentityView(ctx),
-  capabilities: createCapabilitiesView(ctx),
+  capabilities: createCapabilitiesViewV2(ctx),
   settings: createSettingsView(ctx),
 };
 const emptyView = createEmptyView(ctx);
 
-for (const view of Object.values(views)) viewRoot.append(view.el);
+for (const view of Object.values(views)) {
+  view.el.hidden = true;
+  viewRoot.append(view.el);
+}
+emptyView.el.hidden = true;
 viewRoot.append(emptyView.el);
 
 function targetFor(status: DebugStatus): ViewInstance | undefined {
   if (status.view === "panel" && !status.character) return emptyView;
+  if (status.view === "identity") return views.library;
   return views[status.view];
 }
 
@@ -264,6 +278,27 @@ function show(next: PanelView | "empty"): void {
   document.body.dataset.view = next;
   for (const [name, view] of Object.entries(views)) view.el.hidden = name !== next;
   emptyView.el.hidden = next !== "empty";
+}
+
+function activeView(): ViewInstance | undefined {
+  if (!shown || shown === "empty") return undefined;
+  return views[shown];
+}
+
+let closePending = false;
+async function closePanelSafely(): Promise<void> {
+  if (closePending) return;
+  closePending = true;
+  try {
+    const view = activeView();
+    if (view?.flushDrafts) {
+      const saved = await view.flushDrafts();
+      if (!saved) return;
+    }
+    bridge.closePanel();
+  } finally {
+    closePending = false;
+  }
 }
 
 function actionFor(character: NonNullable<DebugStatus["character"]>): ActionView | undefined {
@@ -701,7 +736,12 @@ function render(status: DebugStatus): void {
 
   const target = targetFor(status);
   if (!target) return;
-  const key = target === emptyView ? "empty" : status.view;
+  const key =
+    target === emptyView
+      ? "empty"
+      : target === views.library
+        ? "library"
+        : status.view;
   if (shown !== key) show(key);
   target.update(status);
   (window as unknown as { __PANEL_BOOTED__: boolean }).__PANEL_BOOTED__ = true;
@@ -709,7 +749,8 @@ function render(status: DebugStatus): void {
 
 function renderPrimaryNav(status: DebugStatus): void {
   // 深层页沿用父级入口：状态树属于角色库，免得主导航突然全部失焦。
-  const activeView: PanelView = status.view === "tree" ? "library" : status.view;
+  const activeView: PanelView =
+    status.view === "tree" || status.view === "identity" ? "library" : status.view;
   for (const item of primaryNavItems) {
     const active = item.dataset.primaryNav === activeView;
     item.classList.toggle("active", active);
@@ -847,7 +888,9 @@ function wire(): void {
   });
   appUpdateLayer.addEventListener("keydown", handleUpdateDialogKeydown);
   must<HTMLButtonElement>("win-minimize").addEventListener("click", () => bridge.minimizePanel());
-  must<HTMLButtonElement>("win-close").addEventListener("click", () => bridge.closePanel());
+  must<HTMLButtonElement>("win-close").addEventListener("click", () => {
+    void closePanelSafely();
+  });
   previewToggle.addEventListener("click", () => {
     const next = !(latest?.settings.previewCollapsed ?? false);
     if (latest) latest = { ...latest, settings: { ...latest.settings, previewCollapsed: next } };
@@ -858,6 +901,12 @@ function wire(): void {
   if (preview) {
     previewChip.textContent = "浏览器预览 · 交互为模拟";
     document.documentElement.dataset.preview = "1";
+    const fitPreview = (): void => {
+      const scale = Math.min(1, window.innerWidth / 1000, window.innerHeight / 640);
+      appShell.style.setProperty("zoom", String(scale));
+    };
+    fitPreview();
+    window.addEventListener("resize", fitPreview);
   }
   stageVideo.addEventListener("error", () => {
     const failed = stageVideo.getAttribute("src") ?? "";
@@ -964,6 +1013,12 @@ async function runTitlebarUpdate(requestedAction?: AppUpdatePending): Promise<vo
 
 async function boot(): Promise<void> {
   wire();
+  window.addEventListener("beforeunload", (event) => {
+    if (activeView()?.hasUnsavedDrafts?.()) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
   bridge.onStatus((status) => render(status));
   bridge.onToast((entry) => toast(entry.text, entry.kind));
   render(await bridge.getStatus());

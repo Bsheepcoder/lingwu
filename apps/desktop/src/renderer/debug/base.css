@@ -24,7 +24,9 @@ body {
 }
 
 button,
-input {
+input,
+select,
+textarea {
 	font: inherit;
 }
 
@@ -33,7 +35,9 @@ button {
 }
 
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
 	outline: 1px solid var(--primary);
 	outline-offset: 3px;
 }
@@ -154,10 +158,10 @@ html[data-preview="1"] .app-shell {
 	min-height: 0;
 }
 
-/* 主导航：七个一级入口常驻工作区顶部，切到深层页也不消失。 */
+/* 主导航：六个一级入口常驻工作区顶部，切到深层页也不消失。 */
 .primary-nav {
 	display: grid;
-	grid-template-columns: repeat(7, minmax(0, 1fr));
+	grid-template-columns: repeat(6, minmax(0, 1fr));
 	flex: none;
 	gap: var(--space-1);
 	margin-bottom: var(--space-2);
@@ -174,7 +178,7 @@ html[data-preview="1"] .app-shell {
 	height: 36px;
 	padding: 0 var(--space-2);
 	border: 1px solid transparent;
-	border-radius: var(--radius-sm);
+	border-radius: var(--nav-item-radius);
 	background: transparent;
 	color: var(--muted);
 	font-size: var(--text-body);
@@ -243,6 +247,21 @@ html[data-preview="1"] .app-shell {
 	min-height: 0;
 }
 
+.view:not([hidden]) {
+	animation: theme-view-enter var(--theme-move) var(--theme-easing) both;
+}
+
+@keyframes theme-view-enter {
+	from {
+		opacity: 0;
+		transform: translateY(var(--page-enter-distance));
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
 .view-scroll {
 	flex: 1;
 	min-height: 0;
@@ -257,4 +276,24 @@ html[data-preview="1"] .app-shell {
 	color: var(--quiet);
 	font-size: var(--text-caption);
 	line-height: 1.6;
+}
+
+html.appearance-pending body {
+	visibility: hidden;
+	animation: appearance-rescue 1ms linear 1200ms forwards;
+}
+
+@keyframes appearance-rescue {
+	to {
+		visibility: visible;
+	}
+}
+
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+	scroll-behavior: auto !important;
+	animation-duration: var(--dur-fast) !important;
+	animation-iteration-count: 1 !important;
+	transition-duration: var(--dur-fast) !important;
 }

@@ -118,6 +118,10 @@ export function chatCompletionsUrl(config: ModelConfigView): string {
   return `${config.baseUrl}/chat/completions`;
 }
 
+export function modelsUrl(config: ModelConfigView): string {
+  return `${config.baseUrl}/models`;
+}
+
 const IMAGE_MIME_TYPES: readonly ModelImageMimeType[] = ["image/png", "image/jpeg", "image/webp"];
 
 export function parseModelImage(raw: unknown): ModelImageInput {

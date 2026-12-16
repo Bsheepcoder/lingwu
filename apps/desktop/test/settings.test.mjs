@@ -320,3 +320,24 @@ test("皮肤与纹理只收白名单值", () => {
   assert.equal(isPatternPref("stars"), false);
   assert.equal(isPatternPref(null), false);
 });
+
+test("生命周期观察器偏好按节点落盘并读回", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    const store = new SettingsStore(file);
+    await store.load();
+    store.setLifecycleObserver("observe", { enabled: false });
+    store.setLifecycleObserver("model", { detail: "summary" });
+    store.setLifecycleObserver("act", { enabled: "bad", detail: "unknown" });
+    await store.flush();
+
+    const reopened = new SettingsStore(file);
+    const all = await reopened.load();
+    assert.equal(all.lifecycleObservers?.observe?.enabled, false);
+    assert.equal(all.lifecycleObservers?.observe?.detail, "full");
+    assert.equal(all.lifecycleObservers?.model?.enabled, true);
+    assert.equal(all.lifecycleObservers?.model?.detail, "summary");
+    assert.equal(all.lifecycleObservers?.act?.enabled, true);
+    assert.equal(all.lifecycleObservers?.act?.detail, "full");
+  });
+});

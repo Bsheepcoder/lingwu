@@ -1,0 +1,531 @@
+/*
+ * 官方主题体验层：颜色之外，主题还控制空间的排列、材质、形态和运动。
+ * 业务结构不在这里改变；同一元素、同一操作，在六套主题里有不同的表达。
+ */
+
+.card:hover {
+	box-shadow: var(--card-shadow-hover);
+}
+
+:root .primary-nav-label,
+:root .badge {
+	letter-spacing: var(--label-tracking);
+	text-transform: var(--label-transform);
+}
+
+/* Native：系统工具。导航克制，表面有实体感，反馈短而扎实。 */
+:root[data-theme="native"] .app-shell {
+	background-image: linear-gradient(
+		180deg,
+		color-mix(in srgb, var(--surface) 62%, var(--bg)),
+		var(--bg) 42%
+	);
+}
+
+:root[data-theme="native"] .primary-nav {
+	padding: 3px;
+	border: var(--hairline-width) solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--surface);
+}
+
+:root[data-theme="native"] .primary-nav-item[aria-current="page"] {
+	border-color: var(--line-strong);
+	background: var(--panel);
+	box-shadow: var(--card-shadow);
+}
+
+:root[data-theme="native"] .button {
+	box-shadow: inset 0 1px 0 color-mix(in srgb, var(--panel) 62%, transparent);
+}
+
+:root[data-theme="native"] .card {
+	box-shadow: var(--card-shadow);
+}
+
+/* Lumen：空间玻璃。导航成为悬浮控制岛，表面有厚度，浮层从景深中出现。 */
+:root[data-theme="glass"] .app-shell {
+	background-image:
+		radial-gradient(
+			ellipse at 18% 8%,
+			color-mix(in srgb, var(--primary) 13%, transparent),
+			transparent 43%
+		),
+		radial-gradient(
+			ellipse at 90% 95%,
+			color-mix(in srgb, var(--panel-3) 55%, transparent),
+			transparent 45%
+		);
+}
+
+:root[data-theme="glass"] .primary-nav {
+	gap: var(--space-1);
+	margin: var(--space-2) 0 var(--space-4);
+	padding: 6px;
+	border: var(--hairline-width) solid color-mix(in srgb, var(--line-strong) 72%, transparent);
+	border-radius: var(--radius-lg);
+	background: color-mix(in srgb, var(--panel) 58%, transparent);
+	box-shadow:
+		inset 0 1px 0 color-mix(in srgb, var(--panel) 60%, transparent),
+		0 18px 50px color-mix(in srgb, var(--bg) 70%, transparent);
+	backdrop-filter: blur(var(--material-blur)) saturate(135%);
+}
+
+:root[data-theme="glass"] .primary-nav-item {
+	border-radius: var(--radius-md);
+}
+
+:root[data-theme="glass"] .primary-nav-item:hover {
+	transform: translateY(var(--hover-lift));
+	background: color-mix(in srgb, var(--panel) 52%, transparent);
+}
+
+:root[data-theme="glass"] .primary-nav-item[aria-current="page"] {
+	border-color: color-mix(in srgb, var(--primary) 34%, transparent);
+	background: color-mix(in srgb, var(--primary) 17%, var(--panel));
+	box-shadow: inset 0 1px 0 color-mix(in srgb, var(--panel) 42%, transparent);
+}
+
+:root[data-theme="glass"] .card {
+	border-color: color-mix(in srgb, var(--line-strong) 74%, transparent);
+	background: color-mix(in srgb, var(--panel) 76%, transparent);
+	box-shadow: var(--card-shadow);
+	backdrop-filter: blur(var(--material-blur)) saturate(128%);
+}
+
+:root[data-theme="glass"] .card:hover {
+	transform: translateY(var(--hover-lift));
+}
+
+:root[data-theme="glass"] .app-update-layer {
+	backdrop-filter: blur(9px);
+}
+
+:root[data-theme="glass"] .app-update-dialog {
+	background: color-mix(in srgb, var(--dialog-bg) 84%, transparent);
+	backdrop-filter: blur(24px) saturate(140%);
+	box-shadow: var(--dialog-shadow);
+}
+
+:root[data-theme="glass"] .toast {
+	background: color-mix(in srgb, var(--panel) 76%, transparent);
+	backdrop-filter: blur(16px);
+}
+
+/* Studio：平面编辑。导航像一条细刻度线，卡片不漂浮，内容与线条对齐。 */
+:root[data-theme="studio"] .app-shell {
+	background-image: none;
+}
+
+:root[data-theme="studio"] .primary-nav {
+	gap: 0;
+	padding: 0;
+	border: 0;
+	border-bottom: var(--hairline-width) solid var(--line-strong);
+	border-radius: var(--radius-xs);
+	background: transparent;
+}
+
+:root[data-theme="studio"] .primary-nav-item {
+	height: 38px;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	border-radius: var(--radius-xs);
+	background: transparent;
+	font-size: var(--text-body);
+}
+
+:root[data-theme="studio"] .primary-nav-item:hover {
+	border-color: transparent;
+	border-bottom-color: var(--line-strong);
+	background: transparent;
+	transform: none;
+}
+
+:root[data-theme="studio"] .primary-nav-item[aria-current="page"] {
+	border-color: transparent;
+	border-bottom-color: var(--primary);
+	background: transparent;
+	color: var(--fg);
+	box-shadow: none;
+}
+
+:root[data-theme="studio"] .primary-nav-label {
+	font-size: var(--text-caption);
+	font-weight: 700;
+}
+
+:root[data-theme="studio"] .page-header {
+	padding-top: var(--space-3);
+	border-bottom: var(--hairline-width) solid var(--line);
+}
+
+:root[data-theme="studio"] .page-title {
+	line-height: 1.05;
+}
+
+:root[data-theme="studio"] .card {
+	background: var(--panel);
+	box-shadow: none;
+}
+
+:root[data-theme="studio"] .button {
+	box-shadow: none;
+}
+
+:root[data-theme="studio"] .button:hover {
+	background: var(--fg);
+	color: var(--panel);
+}
+
+:root[data-theme="studio"] .badge {
+	border-radius: var(--radius-xs);
+}
+
+/* Habitat：柔和生活。导航是连续胶囊，卡片与弹窗有大曲面和柔软的漫反射阴影。 */
+:root[data-theme="organic"] .app-shell {
+	background-image:
+		radial-gradient(
+			ellipse at 8% 4%,
+			color-mix(in srgb, var(--primary) 10%, transparent),
+			transparent 38%
+		),
+		linear-gradient(
+			155deg,
+			color-mix(in srgb, var(--surface) 70%, var(--bg)),
+			var(--bg)
+		);
+}
+
+:root[data-theme="organic"] .primary-nav {
+	gap: 5px;
+	padding: 6px;
+	border: var(--hairline-width) solid var(--line);
+	border-radius: var(--radius-full);
+	background: color-mix(in srgb, var(--panel-2) 76%, var(--panel));
+}
+
+:root[data-theme="organic"] .primary-nav-item {
+	border-radius: var(--radius-full);
+}
+
+:root[data-theme="organic"] .primary-nav-item[aria-current="page"] {
+	border-color: transparent;
+	background: var(--panel);
+	box-shadow: var(--card-shadow);
+}
+
+:root[data-theme="organic"] .card {
+	border-color: color-mix(in srgb, var(--line) 72%, transparent);
+	border-radius: var(--radius-md);
+	background-image: linear-gradient(
+		145deg,
+		color-mix(in srgb, var(--panel) 94%, var(--primary-weak)),
+		var(--panel) 38%
+	);
+	box-shadow: var(--card-shadow);
+}
+
+:root[data-theme="organic"] .card:hover {
+	transform: translateY(var(--hover-lift)) rotate(-0.15deg);
+	box-shadow: var(--card-shadow-hover);
+}
+
+:root[data-theme="organic"] .button {
+	padding-right: var(--space-4);
+	padding-left: var(--space-4);
+}
+
+:root[data-theme="organic"] .dialog,
+:root[data-theme="organic"] .app-update-dialog {
+	border-radius: var(--dialog-radius);
+}
+
+:root[data-theme="organic"] .segmented {
+	border-radius: var(--radius-full);
+}
+
+/* Atelier：夜间编辑台。导航收成左侧窄轨，主内容获得聚光，标题切换为编辑排版。 */
+:root[data-theme="atelier"] .app-shell {
+	background-image:
+		radial-gradient(
+			ellipse at 74% 12%,
+			color-mix(in srgb, var(--primary) 8%, transparent),
+			transparent 40%
+		),
+		linear-gradient(180deg, var(--surface), var(--bg) 40%);
+}
+
+:root[data-theme="atelier"] .workbench {
+	display: grid;
+	grid-template-columns: 58px minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
+	column-gap: var(--space-4);
+}
+
+:root[data-theme="atelier"] .primary-nav {
+	grid-row: 1;
+	grid-column: 1;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: repeat(6, 54px);
+	align-content: start;
+	gap: var(--space-1);
+	margin: 0;
+	padding: var(--space-2);
+	border: var(--hairline-width) solid var(--line);
+	border-radius: var(--radius-md);
+	background: color-mix(in srgb, var(--surface) 86%, transparent);
+	box-shadow: var(--card-shadow);
+}
+
+:root[data-theme="atelier"] .primary-nav-item {
+	flex-direction: column;
+	gap: 3px;
+	width: 100%;
+	height: 52px;
+	padding: var(--space-1);
+	border-radius: var(--nav-item-radius);
+	font-size: var(--text-caption);
+}
+
+:root[data-theme="atelier"] .primary-nav-item[aria-current="page"] {
+	border-color: color-mix(in srgb, var(--primary) 34%, transparent);
+	background: linear-gradient(
+		135deg,
+		color-mix(in srgb, var(--primary) 18%, var(--panel)),
+		var(--panel-2)
+	);
+	box-shadow: inset 2px 0 0 var(--primary);
+}
+
+:root[data-theme="atelier"] .view-root {
+	grid-row: 1;
+	grid-column: 2;
+	min-width: 0;
+}
+
+:root[data-theme="atelier"] .page-title {
+	font-size: var(--text-title);
+	font-style: italic;
+}
+
+:root[data-theme="atelier"] .card {
+	border-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
+	box-shadow: var(--card-shadow);
+}
+
+:root[data-theme="atelier"] .card:hover {
+	transform: translateY(var(--hover-lift));
+	box-shadow: var(--card-shadow-hover);
+}
+
+:root[data-theme="atelier"] .button.primary {
+	box-shadow: 0 8px 24px color-mix(in srgb, var(--primary) 19%, transparent);
+}
+
+/* Matrix：精密仪器。方格坐标、硬边、方形状态读数与清晰的数据标签。 */
+:root[data-theme="lab"] .app-shell {
+	background-color: var(--bg);
+	background-image:
+		linear-gradient(var(--line) var(--hairline-width), transparent var(--hairline-width)),
+		linear-gradient(90deg, var(--line) var(--hairline-width), transparent var(--hairline-width));
+	background-size: 24px 24px;
+}
+
+:root[data-theme="lab"] .primary-nav {
+	gap: var(--space-1);
+	padding: 0;
+	border: 0;
+	background: transparent;
+}
+
+:root[data-theme="lab"] .primary-nav-item {
+	height: 34px;
+	border: var(--hairline-width) solid var(--line);
+	border-radius: var(--nav-item-radius);
+	background: color-mix(in srgb, var(--panel) 88%, transparent);
+	font-family: var(--mono);
+	font-size: var(--text-caption);
+}
+
+:root[data-theme="lab"] .primary-nav-item:hover {
+	border-color: var(--line-strong);
+	background: var(--panel-2);
+	transform: none;
+}
+
+:root[data-theme="lab"] .primary-nav-item[aria-current="page"] {
+	border-color: var(--primary);
+	background: var(--primary-weak);
+	box-shadow: inset 0 -2px 0 var(--primary);
+}
+
+:root[data-theme="lab"] .page-title {
+	font-size: var(--text-title);
+	text-transform: uppercase;
+}
+
+:root[data-theme="lab"] .card {
+	position: relative;
+	border-color: var(--line-strong);
+	background-color: color-mix(in srgb, var(--panel) 94%, transparent);
+	background-image: none;
+	box-shadow: none;
+}
+
+:root[data-theme="lab"] .card::before,
+:root[data-theme="lab"] .card::after {
+	position: absolute;
+	width: 7px;
+	height: 7px;
+	border-color: var(--primary);
+	pointer-events: none;
+	content: "";
+}
+
+:root[data-theme="lab"] .card::before {
+	top: -1px;
+	left: -1px;
+	border-top: 1px solid var(--primary);
+	border-left: 1px solid var(--primary);
+}
+
+:root[data-theme="lab"] .card::after {
+	right: -1px;
+	bottom: -1px;
+	border-right: 1px solid var(--primary);
+	border-bottom: 1px solid var(--primary);
+}
+
+:root[data-theme="lab"] .button {
+	text-transform: uppercase;
+}
+
+:root[data-theme="lab"] .badge {
+	border: var(--hairline-width) solid var(--line-strong);
+	border-radius: var(--radius-xs);
+	background: transparent;
+	font-family: var(--mono);
+}
+
+:root[data-theme="lab"] .segmented {
+	border-radius: var(--button-radius);
+	background: color-mix(in srgb, var(--panel-2) 82%, transparent);
+}
+
+/* 主题卡里的缩略图使用同一套结构规则，而不是给每个主题画静态图片。 */
+.theme-mini[data-theme="glass"] {
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: 24px minmax(0, 1fr);
+	padding: 5px;
+	background-image: radial-gradient(
+		circle at 30% 10%,
+		color-mix(in srgb, var(--primary) 20%, transparent),
+		transparent 52%
+	);
+}
+
+.theme-mini[data-theme="glass"] .theme-mini-nav {
+	flex-direction: row;
+	align-items: center;
+	gap: 7px;
+	padding: 4px 7px;
+	border-right: 0;
+	border-bottom: var(--hairline-width) solid var(--line);
+	border-radius: var(--radius-md);
+	background: color-mix(in srgb, var(--panel) 62%, transparent);
+}
+
+.theme-mini[data-theme="glass"] .theme-mini-nav-line {
+	width: 14px;
+}
+
+.theme-mini[data-theme="glass"] .theme-mini-card {
+	border-color: color-mix(in srgb, var(--line-strong) 80%, transparent);
+	background: color-mix(in srgb, var(--panel) 74%, transparent);
+	box-shadow: var(--card-shadow);
+}
+
+.theme-mini[data-theme="studio"] {
+	grid-template-columns: 26px minmax(0, 1fr);
+	background: var(--panel);
+	box-shadow: none;
+}
+
+.theme-mini[data-theme="studio"] .theme-mini-nav {
+	padding: 8px 5px;
+	border-right-color: var(--line-strong);
+	background: transparent;
+}
+
+.theme-mini[data-theme="studio"] .theme-mini-card {
+	border-width: 0 0 1px;
+	background: transparent;
+}
+
+.theme-mini[data-theme="organic"] {
+	grid-template-columns: 34px minmax(0, 1fr);
+	padding: 3px;
+	background: linear-gradient(
+		150deg,
+		color-mix(in srgb, var(--primary) 12%, var(--bg)),
+		var(--bg)
+	);
+}
+
+.theme-mini[data-theme="organic"] .theme-mini-nav {
+	align-items: center;
+	border-right: 0;
+	border-radius: var(--radius-full);
+	background: color-mix(in srgb, var(--panel) 72%, transparent);
+}
+
+.theme-mini[data-theme="organic"] .theme-mini-card {
+	box-shadow: var(--card-shadow);
+}
+
+.theme-mini[data-theme="atelier"] {
+	grid-template-columns: 24px minmax(0, 1fr);
+	padding: 4px;
+	background-image: radial-gradient(
+		circle at 78% 12%,
+		color-mix(in srgb, var(--primary) 18%, transparent),
+		transparent 52%
+	);
+}
+
+.theme-mini[data-theme="atelier"] .theme-mini-nav {
+	border: var(--hairline-width) solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--surface);
+}
+
+.theme-mini[data-theme="atelier"] .theme-mini-card:first-child {
+	border-color: color-mix(in srgb, var(--primary) 36%, var(--line));
+	background: var(--panel-2);
+}
+
+.theme-mini[data-theme="lab"] {
+	background-image:
+		linear-gradient(var(--line) var(--hairline-width), transparent var(--hairline-width)),
+		linear-gradient(90deg, var(--line) var(--hairline-width), transparent var(--hairline-width));
+	background-size: 12px 12px;
+	box-shadow: none;
+}
+
+.theme-mini[data-theme="lab"] .theme-mini-nav,
+.theme-mini[data-theme="lab"] .theme-mini-card {
+	border-color: var(--line-strong);
+	border-radius: var(--radius-xs);
+	background: color-mix(in srgb, var(--panel) 94%, transparent);
+}
+
+.theme-mini[data-theme="lab"] .theme-mini-pill {
+	border-radius: var(--radius-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root .view:not([hidden]) {
+		animation: none;
+	}
+}

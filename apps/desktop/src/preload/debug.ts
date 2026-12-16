@@ -30,12 +30,20 @@ import type {
   AuthorizationView,
   ChatSendResult,
   ChatView,
+  IdentityCreateInput,
   IdentityPatch,
+  LifecycleObserverPreference,
+  LifecycleObserverStage,
+  McpServerInput,
+  McpServerPatch,
+  McpVerificationResult,
   CaptureObservationResult,
   ObservationView,
   ModelCapabilityKey,
   ModelConfigInput,
   ModelImageInput,
+  ModelListInput,
+  ModelListResult,
   PanelView,
   AppearancePatch,
   ThemePref,
@@ -67,6 +75,16 @@ const bridge: DebugBridge = {
   clearChat: () => ipcRenderer.invoke("chat:clear") as Promise<ChatView>,
   saveIdentity: (patch: IdentityPatch) =>
     ipcRenderer.invoke("identity:save", patch) as Promise<DebugStatus>,
+  createIdentity: (input?: IdentityCreateInput) =>
+    ipcRenderer.invoke("identity:create", input) as Promise<string>,
+  updateIdentityProfile: (identityId: string, patch: IdentityPatch) =>
+    ipcRenderer.invoke("identity:update", identityId, patch) as Promise<DebugStatus>,
+  deleteIdentityProfile: (identityId: string) =>
+    ipcRenderer.invoke("identity:delete", identityId) as Promise<DebugStatus>,
+  bindRoleIdentity: (roleId: string, identityId: string | null) =>
+    ipcRenderer.invoke("roles:bind-identity", roleId, identityId) as Promise<DebugStatus>,
+  bindRolePackage: (roleId: string, packageId: string) =>
+    ipcRenderer.invoke("roles:bind-package", roleId, packageId) as Promise<DebugStatus>,
   setProactive: (on: boolean) => ipcRenderer.invoke("settings:proactive", on) as Promise<DebugStatus>,
   setProactivePaused: (paused: boolean) =>
     ipcRenderer.invoke("proactive:pause", paused) as Promise<DebugStatus>,
@@ -115,6 +133,20 @@ const bridge: DebugBridge = {
   setPersona: (update) => ipcRenderer.invoke("persona:set", update) as Promise<DebugStatus>,
   bindPersona: (packageId: string, personaId: string | null) =>
     ipcRenderer.invoke("persona:bind", packageId, personaId) as Promise<DebugStatus>,
+  bindRolePersona: (roleId: string, personaId: string | null) =>
+    ipcRenderer.invoke("roles:bind-persona", roleId, personaId) as Promise<DebugStatus>,
+  setLifecycleObserver: (
+    stage: LifecycleObserverStage,
+    patch: Partial<LifecycleObserverPreference>,
+  ) => ipcRenderer.invoke("settings:lifecycle-observer", stage, patch) as Promise<DebugStatus>,
+  addMcpServer: (input: McpServerInput) =>
+    ipcRenderer.invoke("mcp:add", input) as Promise<DebugStatus>,
+  updateMcpServer: (id: string, patch: McpServerPatch) =>
+    ipcRenderer.invoke("mcp:update", id, patch) as Promise<DebugStatus>,
+  removeMcpServer: (id: string) =>
+    ipcRenderer.invoke("mcp:remove", id) as Promise<DebugStatus>,
+  verifyMcpServer: (id: string) =>
+    ipcRenderer.invoke("mcp:verify", id) as Promise<McpVerificationResult>,
   importPack: () => ipcRenderer.invoke("debug:import") as Promise<ImportResult>,
   importPackFromUrl: (url: string) =>
     ipcRenderer.invoke("import:url", url) as Promise<ImportResult>,
@@ -191,6 +223,10 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("model:credential-clear") as Promise<DebugStatus>,
   checkModelCapability: (capability: ModelCapabilityKey, image?: ModelImageInput) =>
     ipcRenderer.invoke("model:check", capability, image) as Promise<DebugStatus>,
+  testModelConnection: (image?: ModelImageInput) =>
+    ipcRenderer.invoke("model:connection", image) as Promise<DebugStatus>,
+  listModels: (input?: ModelListInput) =>
+    ipcRenderer.invoke("model:list-models", input) as Promise<ModelListResult>,
   minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),

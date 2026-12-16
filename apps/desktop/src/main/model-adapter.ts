@@ -16,11 +16,14 @@ import type {
   ModelCapabilityKey,
   ModelConfigView,
   ModelImageInput,
+  ModelListResult,
+  ModelUsage,
 } from "../shared/model";
 import {
   DEFAULT_MODEL_TIMEOUT_MS,
   MAX_MODEL_RESPONSE_BYTES,
   chatCompletionsUrl,
+  modelsUrl,
 } from "./model-target";
 import { OPENAI_COMPATIBLE_ADAPTER_ID } from "../shared/model";
 
@@ -42,9 +45,9 @@ export interface ModelFetchResponse {
 export type ModelFetch = (
   url: string,
   init: {
-    method: "POST";
+    method: "GET" | "POST";
     headers: Record<string, string>;
-    body: string;
+    body?: string;
     signal: AbortSignal;
     redirect: "error";
   },
@@ -71,12 +74,12 @@ export interface ModelFailure {
   message: string;
 }
 
-export type ModelProbeResult = { ok: true } | ModelFailure;
+export type ModelProbeResult = { ok: true; usage?: ModelUsage } | ModelFailure;
 export type ModelProposalResult =
-  | { ok: true; proposal: ModelProposal }
+  | { ok: true; proposal: ModelProposal; usage?: ModelUsage }
   | ModelFailure;
 
-export type ModelChatResult = { ok: true; text: string } | ModelFailure;
+export type ModelChatResult = { ok: true; text: string; usage?: ModelUsage } | ModelFailure;
 
 export interface ChatTurn {
   role: "system" | "user" | "assistant";
@@ -198,6 +201,34 @@ function probePrompt(kind: "structured" | "vision"): string {
   ].join(" ");
 }
 
+function parseUsage(value: unknown): ModelUsage | undefined {
+  if (!isRecord(value)) return undefined;
+  const promptTokens = Number(value.prompt_tokens);
+  const completionTokens = Number(value.completion_tokens);
+  const totalTokens = Number(value.total_tokens);
+  if (
+    !Number.isFinite(promptTokens) ||
+    !Number.isFinite(completionTokens) ||
+    !Number.isFinite(totalTokens) ||
+    promptTokens < 0 ||
+    completionTokens < 0 ||
+    totalTokens < 0
+  ) {
+    return undefined;
+  }
+  return {
+    promptTokens: Math.round(promptTokens),
+    completionTokens: Math.round(completionTokens),
+    totalTokens: Math.round(totalTokens || promptTokens + completionTokens),
+  };
+}
+
+function usageField(payload: unknown): { usage?: ModelUsage } {
+  if (!isRecord(payload)) return {};
+  const usage = parseUsage(payload.usage);
+  return usage ? { usage } : {};
+}
+
 /**
  * 固定协议适配器。调用方提供配置与凭据；适配器本身不读写任何文件。
  */
@@ -212,7 +243,7 @@ export class OpenAiCompatibleModelAdapter {
     target: ModelTarget,
     request: ChatRequest,
     externalSignal?: AbortSignal,
-  ): Promise<{ ok: true; content: string } | ModelFailure> {
+  ): Promise<{ ok: true; content: string; usage?: ModelUsage } | ModelFailure> {
     if (externalSignal?.aborted) {
       return failure("cancelled", "模型请求已取消");
     }
@@ -248,7 +279,7 @@ export class OpenAiCompatibleModelAdapter {
       if (content === undefined) {
         return failure("invalid_response", "模型响应不符合约定的 chat/completions 格式");
       }
-      return { ok: true, content };
+      return { ok: true, content, ...usageField(payload) };
     } catch {
       if (timedOut) return failure("timeout", "模型响应超时，请稍后再试");
       if (controller.signal.aborted) return failure("cancelled", "模型请求已取消");
@@ -311,13 +342,14 @@ export class OpenAiCompatibleModelAdapter {
 
     const result = await this.postChat(target, request);
     if (!result.ok) return result;
+    const usage = result.usage ? { usage: result.usage } : {};
     if (capability === "text") {
       return result.content.trim() === "LINGWU_OK"
-        ? { ok: true }
+        ? { ok: true, ...usage }
         : failure("invalid_response", "文本响应不符合约定，请确认模型可用");
     }
     return probeMatches(result.content, capability)
-      ? { ok: true }
+      ? { ok: true, ...usage }
       : failure("invalid_response", "模型未按约定返回结构化 JSON，请确认支持 response_format");
   }
 
@@ -340,7 +372,7 @@ export class OpenAiCompatibleModelAdapter {
     if (!result.ok) return result;
     const text = result.content.trim();
     if (!text) return failure("invalid_response", "模型返回了空内容");
-    return { ok: true, text };
+    return { ok: true, text, ...(result.usage ? { usage: result.usage } : {}) };
   }
 
   /** 观察摘要：把已经授权捕获的单窗口 PNG 交给视觉模型，只返回一句短描述。 */
@@ -379,7 +411,11 @@ export class OpenAiCompatibleModelAdapter {
     const text = result.content.replace(/\s+/g, " ").trim();
     if (!text) return failure("invalid_response", "视觉模型返回了空摘要");
     const chars = [...text];
-    return { ok: true, text: chars.length > 120 ? `${chars.slice(0, 119).join("")}…` : text };
+    return {
+      ok: true,
+      text: chars.length > 120 ? `${chars.slice(0, 119).join("")}…` : text,
+      ...(result.usage ? { usage: result.usage } : {}),
+    };
   }
 
   async propose(
@@ -408,7 +444,86 @@ export class OpenAiCompatibleModelAdapter {
     if (!proposal) {
       return failure("invalid_proposal", "模型方案未通过结构校验，本次不执行");
     }
-    return { ok: true, proposal };
+    return {
+      ok: true,
+      proposal,
+      ...(result.usage ? { usage: result.usage } : {}),
+    };
+  }
+
+  /** 读取 OpenAI-compatible `GET /models`；只返回去重后的模型名。 */
+  async listModels(target: ModelTarget): Promise<ModelListResult> {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutOf(this.timeoutMs));
+    try {
+      const response = await this.fetchImpl(modelsUrl(target.config), {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${target.credential}`,
+        },
+        signal: controller.signal,
+        redirect: "error",
+      });
+      if (!response.ok) {
+        const failed = classifyHttpError(response.status);
+        return { ok: false, models: [], message: failed.message };
+      }
+      const limited = await readLimitedText(response, this.maxResponseBytes);
+      if (limited === undefined) {
+        return { ok: false, models: [], message: "模型列表响应超过大小限制" };
+      }
+      const payload = parseStrictJson(limited);
+      const rawItems = Array.isArray(payload)
+        ? payload
+        : isRecord(payload) && Array.isArray(payload.data)
+          ? payload.data
+          : undefined;
+      if (!rawItems) {
+        return { ok: false, models: [], message: "模型列表不符合约定的 data 格式" };
+      }
+      const models: string[] = [];
+      const seen = new Set<string>();
+      for (const item of rawItems) {
+        const candidate =
+          typeof item === "string"
+            ? item
+            : isRecord(item) && typeof item.id === "string"
+              ? item.id
+              : "";
+        const clean = candidate.trim();
+        if (
+          !clean ||
+          clean.length > 200 ||
+          /[\u0000-\u001f\u007f]/.test(clean) ||
+          seen.has(clean)
+        ) {
+          continue;
+        }
+        seen.add(clean);
+        models.push(clean);
+        if (models.length >= 200) break;
+      }
+      if (models.length === 0) {
+        return { ok: false, models: [], message: "服务返回的模型列表为空" };
+      }
+      models.sort((a, b) => a.localeCompare(b));
+      return { ok: true, models };
+    } catch {
+      if (timedOut) {
+        return { ok: false, models: [], message: "获取模型列表超时，请稍后再试" };
+      }
+      if (controller.signal.aborted) {
+        return { ok: false, models: [], message: "获取模型列表已取消" };
+      }
+      return { ok: false, models: [], message: "无法连接模型服务；不会自动切换其他服务" };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

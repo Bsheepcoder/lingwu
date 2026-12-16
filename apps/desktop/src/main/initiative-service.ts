@@ -35,6 +35,41 @@ export interface ObservationSummarizer {
   ): Promise<{ ok: true; text: string } | { ok: false; code: string; message: string }>;
 }
 
+export type InitiativeLifecycleEvent =
+  | {
+      kind: "opportunity";
+      key: string;
+      factCount: number;
+      authorizationId?: string;
+    }
+  | {
+      kind: "decision";
+      round: 1 | 2;
+      decision: Decision["decision"];
+      reason: string;
+      actionId?: string;
+      score: number;
+      threshold: number;
+    }
+  | {
+      kind: "observe";
+      status: "running" | "success" | "failed";
+      authorizationId?: string;
+      target?: string;
+      summary?: string;
+      reason?: string;
+      observedAt?: number;
+      expiresAt?: number;
+      bytes?: number;
+    }
+  | {
+      kind: "action";
+      ok: boolean;
+      actionId?: string;
+      text?: string;
+      reason?: string;
+    };
+
 export interface InitiativeServiceDeps {
   presence: Pick<PresenceCoordinator, "presentInitiative">;
   getActor: () => InitiativeActor | undefined;
@@ -56,6 +91,8 @@ export interface InitiativeServiceDeps {
   /** 视觉能力门控：未通过时不消耗授权、不自动观察。 */
   canObserve?: () => boolean;
   onObservation?: (observation: WindowObservation) => void;
+  /** 给概览页的短期生命周期记录；不参与裁决。 */
+  onLifecycle?: (event: InitiativeLifecycleEvent) => void;
 }
 
 const DEFAULT_TEXT = "回来啦，先歇一会儿";
@@ -93,6 +130,14 @@ export class InitiativeService {
       cooldownMs: 30_000,
       bubbleDurationMs: 3_600,
     });
+  }
+
+  private emitLifecycle(event: InitiativeLifecycleEvent): void {
+    try {
+      this.deps.onLifecycle?.(event);
+    } catch {
+      /* 观察回调不能影响主动链路 */
+    }
   }
 
   /**
@@ -147,6 +192,15 @@ export class InitiativeService {
       action: "bubble.say",
       params: { text: normalizeText(text) },
     });
+    this.emitLifecycle({
+      kind: "decision",
+      round: 1,
+      decision: decided.decision,
+      reason: decided.reason,
+      ...(decided.actionId ? { actionId: decided.actionId } : {}),
+      score: decided.score,
+      threshold: decided.threshold,
+    });
 
     const summary: InitiativeFakeResult = {
       ok: false,
@@ -157,6 +211,12 @@ export class InitiativeService {
     if (decided.decision !== "act" || !decided.actionId) return summary;
 
     const applied = this.runtime.apply(decided);
+    this.emitLifecycle({
+      kind: "action",
+      ok: applied.ok,
+      ...(decided.actionId ? { actionId: decided.actionId } : {}),
+      ...(applied.reason ? { reason: applied.reason } : {}),
+    });
     return {
       ...summary,
       ok: applied.ok,
@@ -219,10 +279,25 @@ export class InitiativeService {
 
     const authorization = this.deps.getAvailableAuthorization?.();
     const opportunity = this.fixedOpportunity(actor, RETURN_KEY, now, authorization?.id);
+    this.emitLifecycle({
+      kind: "opportunity",
+      key: RETURN_KEY,
+      factCount: this.deps.getFacts?.().length ?? 0,
+      ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+    });
     const outcome = await this.propose(opportunity, undefined, undefined, {
       actions: RETURN_ACTIONS,
     });
     if (!outcome.ok) return { ok: false, reason: outcome.code };
+    this.emitLifecycle({
+      kind: "decision",
+      round: 1,
+      decision: outcome.decision.decision,
+      reason: outcome.decision.reason,
+      ...(outcome.decision.actionId ? { actionId: outcome.decision.actionId } : {}),
+      score: outcome.decision.score,
+      threshold: outcome.decision.threshold,
+    });
     if (outcome.decision.decision !== "act" || !outcome.decision.actionId) {
       this.runtime.noteNoAction(RETURN_KEY);
       return { ok: false, reason: outcome.decision.reason };
@@ -230,6 +305,12 @@ export class InitiativeService {
 
     if (outcome.decision.actionId !== "window.observe") {
       const applied = this.runtime.apply(outcome.decision);
+      this.emitLifecycle({
+        kind: "action",
+        ok: applied.ok,
+        ...(outcome.decision.actionId ? { actionId: outcome.decision.actionId } : {}),
+        ...(applied.reason ? { reason: applied.reason } : {}),
+      });
       return {
         ok: applied.ok,
         ...(applied.reason ? { reason: applied.reason } : {}),
@@ -242,18 +323,52 @@ export class InitiativeService {
       return { ok: false, reason: "observe_not_connected" };
     }
     if (this.deps.canObserve && !this.deps.canObserve()) {
+      this.emitLifecycle({
+        kind: "observe",
+        status: "failed",
+        reason: "vision_unavailable",
+        ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+      });
       this.runtime.noteNoAction(RETURN_KEY);
       return { ok: false, reason: "vision_unavailable" };
     }
 
+    this.emitLifecycle({
+      kind: "observe",
+      status: "running",
+      ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+    });
     const observed = await this.deps.observer.observe(outcome.decision);
     if (!observed.ok) {
+      this.emitLifecycle({
+        kind: "observe",
+        status: "failed",
+        reason: observed.reason,
+        ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+      });
       this.runtime.noteNoAction(RETURN_KEY);
       return { ok: false, reason: observed.reason };
     }
+    this.emitLifecycle({
+      kind: "observe",
+      status: "success",
+      target: observed.observation.target,
+      summary: observed.observation.summary,
+      observedAt: observed.observation.observedAt,
+      expiresAt: observed.observation.expiresAt,
+      bytes: observed.observation.image?.byteLength ?? 0,
+      ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+    });
     this.deps.onObservation?.(observed.observation);
     const image = observed.observation.image;
     if (!image || image.byteLength === 0) {
+      this.emitLifecycle({
+        kind: "observe",
+        status: "failed",
+        reason: "observe_empty",
+        target: observed.observation.target,
+        ...(authorization?.id ? { authorizationId: authorization.id } : {}),
+      });
       this.runtime.noteNoAction(RETURN_KEY);
       return { ok: false, reason: "observe_empty" };
     }
@@ -276,11 +391,26 @@ export class InitiativeService {
       this.runtime.noteNoAction(RETURN_KEY);
       return { ok: false, reason: second.code, summary: described.text };
     }
+    this.emitLifecycle({
+      kind: "decision",
+      round: 2,
+      decision: second.decision.decision,
+      reason: second.decision.reason,
+      ...(second.decision.actionId ? { actionId: second.decision.actionId } : {}),
+      score: second.decision.score,
+      threshold: second.decision.threshold,
+    });
     if (second.decision.decision !== "act" || !second.decision.actionId) {
       this.runtime.noteNoAction(RETURN_KEY);
       return { ok: false, reason: second.decision.reason, summary: described.text };
     }
     const applied = this.runtime.apply(second.decision);
+    this.emitLifecycle({
+      kind: "action",
+      ok: applied.ok,
+      ...(second.decision.actionId ? { actionId: second.decision.actionId } : {}),
+      ...(applied.reason ? { reason: applied.reason } : {}),
+    });
     return {
       ok: applied.ok,
       ...(applied.reason ? { reason: applied.reason } : {}),
@@ -297,12 +427,26 @@ export class InitiativeService {
     const actor = this.deps.getActor();
     if (!actor) return { ok: false, code: "stale", message: "没有当前角色实例" };
     const now = this.now();
+    this.emitLifecycle({
+      kind: "opportunity",
+      key: `${FAKE_KEY}:propose`,
+      factCount: this.deps.getFacts?.().length ?? 0,
+    });
     const outcome = await this.propose(
       this.fixedOpportunity(actor, `${FAKE_KEY}:propose`, now),
     );
     if (!outcome.ok) {
       return { ok: false, code: outcome.code, message: outcome.message };
     }
+    this.emitLifecycle({
+      kind: "decision",
+      round: 1,
+      decision: outcome.decision.decision,
+      reason: outcome.decision.reason,
+      ...(outcome.decision.actionId ? { actionId: outcome.decision.actionId } : {}),
+      score: outcome.decision.score,
+      threshold: outcome.decision.threshold,
+    });
     return {
       ok: true,
       decision: {

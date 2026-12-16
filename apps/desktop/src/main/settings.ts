@@ -17,6 +17,12 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { writeFileAtomic } from "./atomic-file";
+import {
+  DEFAULT_APPEARANCE,
+  migrateLegacyAppearance,
+  normalizeAppearance,
+  type AppearancePreferences,
+} from "../shared/appearance";
 import type {
   CharacterUpdateBehavior,
   GitHubSyncConfig,
@@ -25,6 +31,10 @@ import type {
   SkinPref,
   ThemePref,
   AgentSettings,
+  LifecycleObserverDetail,
+  LifecycleObserverPreference,
+  LifecycleObserverPreferences,
+  LifecycleObserverStage,
 } from "../shared/ipc";
 
 /** 100% 的基准：技术底线的测量口径（7.2 待机 CPU <2% 就是这个尺寸下量的）。 */
@@ -50,6 +60,12 @@ export function isPatternPref(v: unknown): v is PatternPref {
 }
 
 const UPDATE_BEHAVIORS: readonly CharacterUpdateBehavior[] = ["notify", "download", "auto"];
+const LIFECYCLE_OBSERVER_STAGES: readonly LifecycleObserverStage[] = [
+  "observe",
+  "model",
+  "decide",
+  "act",
+];
 
 export function isUpdateBehavior(v: unknown): v is CharacterUpdateBehavior {
   return typeof v === "string" && (UPDATE_BEHAVIORS as readonly string[]).includes(v);
@@ -153,6 +169,24 @@ function normalizeCharacterUpdateSources(v: unknown): Record<string, string> | u
   return Object.keys(out).length ? out : undefined;
 }
 
+function normalizeLifecycleObservers(v: unknown): LifecycleObserverPreferences | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const raw = v as Record<string, unknown>;
+  const out: LifecycleObserverPreferences = {};
+  for (const stage of LIFECYCLE_OBSERVER_STAGES) {
+    const item = raw[stage];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const pref = item as Record<string, unknown>;
+    const detail: LifecycleObserverDetail =
+      pref.detail === "summary" ? "summary" : "full";
+    out[stage] = {
+      enabled: pref.enabled !== false,
+      detail,
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * 滑条位置 → 最长边像素。
  *
@@ -165,6 +199,7 @@ export function scaleToEdge(pos: number): number {
 }
 
 const DEFAULTS: PanelSettings = {
+  appearance: DEFAULT_APPEARANCE,
   theme: "auto",
   skin: "jade",
   pattern: "none",
@@ -252,7 +287,16 @@ export class SettingsStore {
     }
 
     const deviceId = typeof raw.deviceId === "string" && raw.deviceId ? raw.deviceId : randomUUID();
+    const legacyAppearance = migrateLegacyAppearance(
+      isThemePref(raw.theme) ? raw.theme : DEFAULTS.theme,
+      isSkinPref(raw.skin) ? raw.skin : DEFAULTS.skin,
+      false,
+    );
     this.data = {
+      appearance:
+        raw.appearance && typeof raw.appearance === "object"
+          ? normalizeAppearance(raw.appearance as Partial<AppearancePreferences>)
+          : legacyAppearance,
       theme: isThemePref(raw.theme) ? raw.theme : DEFAULTS.theme,
       skin: isSkinPref(raw.skin) ? raw.skin : DEFAULTS.skin,
       pattern: isPatternPref(raw.pattern) ? raw.pattern : DEFAULTS.pattern,
@@ -271,6 +315,7 @@ export class SettingsStore {
       characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
       autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
       proactive: typeof raw.proactive === "boolean" ? raw.proactive : DEFAULTS.proactive,
+      lifecycleObservers: normalizeLifecycleObservers(raw.lifecycleObservers),
       sync: normalizeSyncConfig(raw.sync),
       agents: normalizeAgents(raw.agents),
       appAutoUpdate:
@@ -306,6 +351,33 @@ export class SettingsStore {
     if (isPatternPref(pattern)) this.data.pattern = pattern;
     this.schedule();
     return this.all();
+  }
+
+  setAppearance(patch: Partial<AppearancePreferences>): PanelSettings {
+    const previous = this.data.appearance;
+    const candidate: Partial<AppearancePreferences> = {
+      themeId: patch.themeId ?? previous.themeId,
+      mode: patch.mode ?? previous.mode,
+      accentId: patch.accentId ?? previous.accentId,
+      density: patch.density ?? previous.density,
+      motion: patch.motion ?? previous.motion,
+    };
+    const next = normalizeAppearance(candidate);
+    const changed =
+      next.themeId !== previous.themeId ||
+      next.mode !== previous.mode ||
+      next.accentId !== previous.accentId ||
+      next.density !== previous.density ||
+      next.motion !== previous.motion;
+    if (changed) {
+      this.data.appearance = next;
+      this.schedule();
+    }
+    return this.all();
+  }
+
+  restoreAppearance(previous: AppearancePreferences): void {
+    this.data.appearance = previous;
   }
 
   setScale(pos: number): PanelSettings {
@@ -373,6 +445,26 @@ export class SettingsStore {
   /** 启动后自动检查应用本体更新。 */
   setProactive(on: boolean): PanelSettings {
     this.data.proactive = on;
+    this.schedule();
+    return this.all();
+  }
+
+  setLifecycleObserver(
+    stage: LifecycleObserverStage,
+    patch: Partial<LifecycleObserverPreference>,
+  ): PanelSettings {
+    if (!LIFECYCLE_OBSERVER_STAGES.includes(stage)) return this.all();
+    const current = this.data.lifecycleObservers?.[stage] ?? {
+      enabled: true,
+      detail: "full" as const,
+    };
+    this.data.lifecycleObservers = {
+      ...(this.data.lifecycleObservers ?? {}),
+      [stage]: {
+        enabled: typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
+        detail: patch.detail === "summary" || patch.detail === "full" ? patch.detail : current.detail,
+      },
+    };
     this.schedule();
     return this.all();
   }

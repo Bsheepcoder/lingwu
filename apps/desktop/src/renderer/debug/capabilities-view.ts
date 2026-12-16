@@ -1,0 +1,1378 @@
+/**
+ * 能力视图：数字人靠什么看世界、如何决策、允许做什么。
+ *
+ * 四个分区保持同一套信息层级：信息源 → 能力与组件 → 生命周期授权 → MCP。
+ * 渲染层只展示声明与状态，不直接执行系统能力或 MCP 命令。
+ */
+
+import type {
+  AuthorizationView,
+  CapabilityOverview,
+  DebugStatus,
+  McpServerConfigView,
+  McpServerTransport,
+  McpVerificationResult,
+  ObservationView,
+  ProactiveStatus,
+  WindowSourceView,
+} from "../../shared/ipc";
+import {
+  badge,
+  button,
+  card,
+  divider,
+  h,
+  pageHeader,
+  segmented,
+  toggle,
+} from "./components";
+import type { ViewContext, ViewInstance } from "./views";
+
+type CapabilityTab = "info" | "capability" | "authorization" | "mcp";
+
+const sectionLabel = (text: string): HTMLElement =>
+  h("p", { class: "section-label", text });
+
+const help = (text: string): HTMLElement => h("p", { class: "model-help", text });
+
+const timeOf = (ts: number): string => {
+  const date = new Date(ts);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+};
+
+export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
+  let latestStatus: DebugStatus | undefined;
+  const el = h("section", {
+    class: "view view-capabilities",
+    dataset: { view: "capabilities" },
+  });
+  const header = pageHeader({
+    title: "能力",
+    note: "信息源 · Lumi 组件 · 生命周期授权 · MCP",
+  });
+  const body = h("div", { class: "view-scroll capability-body capability-v2" });
+  const roleBar = h("section", {
+    id: "cap-current-role",
+    class: "capability-role-bar",
+    ariaLabel: "当前数字人",
+  });
+  const roleMark = h("span", { class: "capability-role-mark", ariaHidden: "true" });
+  const roleCopy = h("div", { class: "capability-role-copy" });
+  const roleTitle = h("p", {
+    id: "cap-current-role-title",
+    class: "capability-role-title",
+    text: "尚未激活数字人",
+  });
+  const roleMeta = h("p", {
+    id: "cap-current-role-meta",
+    class: "capability-role-meta",
+    text: "先到「角色 → 数字人」选择一位；这里的信息与授权会随当前数字人切换。",
+  });
+  roleCopy.append(roleTitle, roleMeta);
+  roleBar.append(roleMark, roleCopy, badge("随数字人切换", "default"));
+
+  const applyRoleContext = (status: DebugStatus): void => {
+    const active = status.roleInstances?.find((item) => item.active);
+    roleBar.classList.toggle("active", Boolean(active));
+    if (!active) {
+      roleTitle.textContent = "尚未激活数字人";
+      roleMeta.textContent =
+        "先到「角色 → 数字人」选择一位；这里的信息与授权会随当前数字人切换。";
+      roleBar.removeAttribute("data-role-id");
+      return;
+    }
+    const name = active.identityName || active.packageName || "未命名数字人";
+    roleBar.dataset.roleId = active.roleId;
+    roleTitle.textContent = `当前数字人 · ${name}`;
+    roleMeta.textContent = `${active.packageName} · ${
+      active.personaName
+        ? `${active.personaName}${active.personaType ? ` · ${active.personaType}` : ""}`
+        : "未关联性格"
+    } · ${active.identityName ? `身份 ${active.identityName}` : "未定义身份"}`;
+  };
+
+  // ── 主动性总控 ────────────────────────────────────────
+
+  let proactivePaused = false;
+  const proactiveToggle = toggle({
+    id: "cap-proactive",
+    label: "允许角色主动行动",
+    onChange: (on) => {
+      proactiveToggle.el.disabled = true;
+      void ctx.bridge
+        .setProactive(on)
+        .then((status) => {
+          if (status.proactive) applyProactive(status.proactive);
+        })
+        .catch((error) => {
+          proactiveToggle.set(!on);
+          ctx.toast(
+            `切换主动性失败：${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          );
+        })
+        .finally(() => {
+          proactiveToggle.el.disabled = false;
+        });
+    },
+  });
+  const proactiveNote = h("p", {
+    id: "cap-proactive-note",
+    class: "model-help",
+    text: "默认关闭。开启后，数字人只会在确定性机会里尝试行动；硬条件、性格与授权仍会逐层裁决。",
+  });
+  const proactiveFeedback = h("p", {
+    id: "cap-proactive-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const proactivePause = button({
+    id: "cap-proactive-pause",
+    label: "暂停本次主动",
+    variant: "field",
+    onClick: () => {
+      if (proactiveToggle.el.disabled) return;
+      proactivePause.disabled = true;
+      void ctx.bridge
+        .setProactivePaused(!proactivePaused)
+        .then((status) => {
+          if (status.proactive) applyProactive(status.proactive);
+        })
+        .catch((error) => {
+          proactiveFeedback.textContent = `切换暂停失败：${error instanceof Error ? error.message : String(error)}`;
+          proactiveFeedback.className = "diagnostics-feedback error";
+          proactiveFeedback.hidden = false;
+        })
+        .finally(() => {
+          proactivePause.disabled = false;
+        });
+    },
+  });
+  const proactiveIgnore = button({
+    id: "cap-proactive-ignore",
+    label: "忽略这次",
+    variant: "field",
+    onClick: () => {
+      proactiveIgnore.disabled = true;
+      void ctx.bridge
+        .ignoreProactive()
+        .then((status) => {
+          if (status.proactive) applyProactive(status.proactive);
+          proactiveFeedback.textContent = "已忽略这次机会，稍后再试。";
+          proactiveFeedback.className = "diagnostics-feedback ok";
+          proactiveFeedback.hidden = false;
+        })
+        .catch((error) => {
+          proactiveFeedback.textContent = `忽略失败：${error instanceof Error ? error.message : String(error)}`;
+          proactiveFeedback.className = "diagnostics-feedback error";
+          proactiveFeedback.hidden = false;
+        })
+        .finally(() => {
+          proactiveIgnore.disabled = false;
+        });
+    },
+  });
+  const proactiveCard = card(
+    "settings-group capability-proactive-card",
+    h(
+      "div",
+      { class: "authorization-head" },
+      h(
+        "div",
+        {},
+        sectionLabel("主动性"),
+        help("数字人何时可以主动靠近、观察或开口。"),
+      ),
+      proactiveToggle.el,
+    ),
+    proactiveNote,
+    h("div", { class: "proactive-actions" }, proactivePause, proactiveIgnore),
+    proactiveFeedback,
+  );
+
+  const proactiveReasonText: Record<string, string> = {
+    accepted: "已通过",
+    below_threshold: "性格阈值没有通过",
+    proposal_declined: "模型这次选择不行动",
+    no_action: "模型这次选择不行动",
+    paused: "本次会话已暂停",
+    silent: "正在安静",
+    interacting: "你正在交互",
+    ignored: "刚被忽略",
+    cooldown: "还在冷却",
+    unauthorized: "没有可用的窗口授权",
+    unavailable: "能力暂时不可用",
+    stale: "这次机会已经过期",
+    vision_unavailable: "视觉能力未通过检查",
+    observe_not_connected: "观察链路未接通",
+    target_invalid: "授权窗口已关闭",
+    target_unknown: "暂时无法确认窗口",
+    provider_failed: "窗口画面获取失败",
+    ignored_by_user: "你刚刚忽略了这次",
+    timeout: "模型响应超时",
+    unavailable_model: "模型不可用",
+  };
+
+  const applyProactive = (proactive: ProactiveStatus): void => {
+    proactivePaused = proactive.paused;
+    proactiveToggle.set(proactive.enabled);
+    proactivePause.disabled = !proactive.enabled;
+    proactivePause.querySelector("span")!.textContent = proactive.paused
+      ? "恢复主动"
+      : "暂停本次主动";
+    proactiveIgnore.disabled = !proactive.enabled;
+    if (!proactive.enabled) {
+      proactiveNote.textContent = "已关闭：数字人不会主动观察或开口。";
+      return;
+    }
+    if (proactive.paused) {
+      proactiveNote.textContent = "本次会话已暂停：不会再主动；重启或恢复后重新开始。";
+      return;
+    }
+    if (!proactive.last) {
+      proactiveNote.textContent = "已开启：等待下一次“刚回来”的机会。";
+      return;
+    }
+    const at = timeOf(proactive.last.at);
+    const reason = proactiveReasonText[proactive.last.reason] ?? proactive.last.reason;
+    proactiveNote.textContent = proactive.last.ok
+      ? `已开启 · 上次 ${at} 主动执行了 ${proactive.last.actionId ?? "一个动作"}${proactive.last.summary ? `：${proactive.last.summary}` : "。"}`
+      : `已开启 · 上次 ${at} 没有行动：${reason}。`;
+  };
+
+  // ── 信息源 ─────────────────────────────────────────────
+
+  let capabilityState: CapabilityOverview | undefined;
+  let observationBusy = false;
+  const observationImage = h("img", {
+    class: "observation-image",
+    id: "cap-observation-image",
+  });
+  observationImage.alt = "生命周期观察到的已授权窗口";
+  observationImage.hidden = true;
+  const observationSummary = h("p", {
+    class: "setting-title",
+    id: "cap-observation-summary",
+  });
+  const observationMeta = h("p", {
+    class: "setting-sub",
+    id: "cap-observation-meta",
+  });
+  const observationEmpty = h("p", {
+    class: "model-help",
+    id: "cap-observation-empty",
+    text: "还没有生命周期观察记录。授权后，只有数字人在观察节点选择查看时才会产生画面。",
+  });
+  const observationFeedback = h("p", {
+    class: "diagnostics-feedback",
+    id: "cap-observation-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const observationCapture = button({
+    id: "cap-observation-capture",
+    label: "模拟观察节点",
+    variant: "field",
+    onClick: () => void captureObservation(),
+  });
+  observationCapture.hidden = !ctx.preview;
+  observationCapture.title = "仅浏览器 Demo 可见；正式应用由生命周期观察节点触发";
+  const observationCard = card(
+    "settings-group capability-observation-card",
+    h(
+      "div",
+      { class: "authorization-head" },
+      h(
+        "div",
+        {},
+        sectionLabel("最近一次观察"),
+        help("只在内存里保留到本次观察失效，不落盘、不进入日志或长期记忆。"),
+      ),
+      observationCapture,
+    ),
+    observationImage,
+    observationSummary,
+    observationMeta,
+    observationEmpty,
+    observationFeedback,
+  );
+
+  const sourceList = h("div", { id: "cap-sources", class: "source-list" });
+  const factsList = h("div", { class: "capability-list", id: "cap-facts" });
+  const infoPanel = h(
+    "div",
+    { class: "capability-panel", dataset: { capabilityPanel: "info" } },
+    observationCard,
+    card(
+      "settings-group",
+      h(
+        "div",
+        { class: "authorization-head" },
+        h(
+          "div",
+          {},
+          sectionLabel("信息源"),
+          help("系统数据默认提供；应用、网页、Agent 与窗口只读来源通过统一接口扩展。"),
+        ),
+      ),
+      sourceList,
+    ),
+    card(
+      "settings-group",
+      h(
+        "div",
+        { class: "authorization-head" },
+        h(
+          "div",
+          {},
+          sectionLabel("此刻有效的事实"),
+          help("每份事实都带来源与有效期；过期内容不会进入下一次模型判断。"),
+        ),
+      ),
+      divider(),
+      factsList,
+    ),
+  );
+
+  // ── 能力与 Lumi 内置组件 ───────────────────────────────
+
+  const componentList = h("div", { id: "cap-components", class: "component-grid" });
+  const actionsList = h("div", { class: "capability-list", id: "cap-actions" });
+  const windowNote = h("p", {
+    class: "model-help",
+    id: "cap-window-note",
+  });
+  const componentCount = h("span", {
+    id: "cap-components-count",
+    class: "capability-components-count",
+    text: "0 个",
+  });
+  const componentSummary = h("summary", {
+    class: "capability-components-summary",
+  });
+  const componentSummaryCopy = h("span", { class: "capability-components-copy" });
+  componentSummaryCopy.append(
+    h("span", { class: "capability-components-title", text: "Lumi 内置组件" }),
+    h("span", {
+      class: "capability-components-hint",
+      text: "灵坞本体如何把一次生命活动收束成可解释、可控制的链路",
+    }),
+  );
+  componentSummary.append(componentSummaryCopy, componentCount);
+  const componentDetails = h(
+    "details",
+    { id: "cap-components-details", class: "capability-components-details" },
+    componentSummary,
+    componentList,
+  );
+  const capabilityPanel = h(
+    "div",
+    { class: "capability-panel", dataset: { capabilityPanel: "capability" } },
+    card(
+      "settings-group",
+      h(
+        "div",
+        { class: "authorization-head" },
+        h(
+          "div",
+          {},
+          sectionLabel("可用动作"),
+          help("模型只能从已登记动作里提出方案，不能发明动作名或指定任意窗口。"),
+        ),
+      ),
+      divider(),
+      actionsList,
+      windowNote,
+    ),
+    card(
+      "settings-group capability-components-card",
+      componentDetails,
+    ),
+  );
+
+  // ── 生命周期授权 ───────────────────────────────────────
+
+  let windowItems: WindowSourceView[] = [];
+  let authorizationItems: AuthorizationView[] = [];
+  let selectedWindow: string | undefined;
+  let windowsLoaded = false;
+  let authBusy = false;
+  const capWindowSelect = h("select", {
+    id: "cap-window-target",
+    class: "text-input binding-select",
+    ariaLabel: "可观察窗口",
+  });
+  const capWindowRefresh = button({
+    id: "cap-window-refresh",
+    label: "刷新窗口",
+    variant: "field",
+    onClick: () => void refreshWindows(),
+  });
+  const capWindowGrant = button({
+    id: "cap-window-grant",
+    label: "授予一次",
+    variant: "primary",
+    disabled: true,
+    onClick: () => void grantSelectedWindow(),
+  });
+  const capAuthFeedback = h("p", {
+    id: "cap-authorization-feedback",
+    class: "diagnostics-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const capAuthList = h("div", {
+    class: "authorization-list",
+    id: "cap-authorization-list",
+  });
+  const authPanel = h(
+    "div",
+    { class: "capability-panel", dataset: { capabilityPanel: "authorization" } },
+    card(
+      "settings-group capability-auth-card",
+      h(
+        "div",
+        { class: "authorization-head" },
+        h(
+          "div",
+          {},
+          sectionLabel("当前数字人的生命周期授权"),
+          badge("随数字人切换", "default"),
+        ),
+      ),
+      h("div", { class: "capability-boundary-note" },
+        h("p", { class: "capability-boundary-title", text: "授权给生命周期，而不是给能力页按钮" }),
+        help(
+          "一次授权绑定当前数字人与一个目标窗口。数字人只有在观察节点选择查看时才会原子消耗；选择不观察、能力页打开或切换角色都不会消耗。未授权时观察能力保持关闭，不会退回整屏，也不会自动重试。",
+        ),
+      ),
+      divider(),
+      h(
+        "div",
+        { class: "window-picker" },
+        capWindowSelect,
+        capWindowRefresh,
+        capWindowGrant,
+      ),
+      capAuthFeedback,
+      divider(),
+      capAuthList,
+    ),
+  );
+
+  const authStatusText: Record<AuthorizationView["status"], string> = {
+    available: "已配置",
+    consumed: "已使用",
+    revoked: "已撤销",
+    expired: "已失效",
+  };
+  const authStatusTone: Record<
+    AuthorizationView["status"],
+    "accent" | "muted" | "warning"
+  > = {
+    available: "accent",
+    consumed: "muted",
+    revoked: "warning",
+    expired: "muted",
+  };
+  const setAuthFeedback = (text: string, tone?: "ok" | "error"): void => {
+    capAuthFeedback.textContent = text;
+    capAuthFeedback.classList.toggle("ok", tone === "ok");
+    capAuthFeedback.classList.toggle("error", tone === "error");
+    capAuthFeedback.hidden = !text;
+  };
+  const renderCapWindows = (): void => {
+    capWindowSelect.replaceChildren();
+    if (windowItems.length === 0) {
+      const empty = h("option", { text: "还没有可观察窗口" });
+      empty.value = "";
+      empty.disabled = true;
+      capWindowSelect.append(empty);
+      capWindowSelect.disabled = true;
+      selectedWindow = undefined;
+      capWindowGrant.disabled = true;
+      return;
+    }
+    capWindowSelect.disabled = false;
+    if (!selectedWindow || !windowItems.some((item) => item.id === selectedWindow)) {
+      selectedWindow = windowItems[0]!.id;
+    }
+    for (const item of windowItems) {
+      const option = h("option", { text: item.name });
+      option.value = item.id;
+      if (item.id === selectedWindow) option.selected = true;
+      capWindowSelect.append(option);
+    }
+    capWindowGrant.disabled = authBusy || !selectedWindow;
+  };
+  const renderCapAuthorizations = (): void => {
+    capAuthList.replaceChildren();
+    if (authorizationItems.length === 0) {
+      capAuthList.append(
+        h("div", { class: "capability-empty" },
+          h("p", { class: "setting-title", text: "当前数字人还没有授权" }),
+          help("选中一个窗口并授予一次机会。它只等待数字人在生命周期里调用。"),
+        ),
+      );
+      return;
+    }
+    for (const item of authorizationItems) {
+      const copy = h("div", { class: "authorization-copy" });
+      copy.append(
+        h("p", { class: "setting-title", text: item.targetName ?? "目标窗口（当前不可见）" }),
+        h("p", {
+          class: "setting-sub",
+          text:
+            item.status === "available"
+              ? `等待观察节点调用 · ${timeOf(item.issuedAt)} 配置 · ${timeOf(item.expiresAt)} 失效`
+              : item.status === "consumed"
+                ? "观察节点已调用并消耗这次机会"
+                : item.status === "revoked"
+                  ? "已由你撤销"
+                  : "窗口关闭或授权已过期",
+        }),
+      );
+      const actions = h("div", { class: "authorization-actions" });
+      actions.append(badge(authStatusText[item.status], authStatusTone[item.status]));
+      if (item.status === "available") {
+        actions.append(
+          button({
+            label: "撤销",
+            variant: "link",
+            onClick: () => void revokeCapAuthorization(item),
+          }),
+        );
+      }
+      const row = h("div", {
+        class: "authorization-row",
+        dataset: { status: item.status },
+      });
+      row.append(copy, actions);
+      capAuthList.append(row);
+    }
+  };
+  const refreshCapAuthorizations = async (): Promise<void> => {
+    try {
+      authorizationItems = await ctx.bridge.listAuthorizations();
+      renderCapAuthorizations();
+    } catch (error) {
+      setAuthFeedback(
+        `无法读取授权记录：${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    }
+  };
+  const refreshWindows = async (): Promise<void> => {
+    authBusy = true;
+    capWindowRefresh.disabled = true;
+    setAuthFeedback("");
+    try {
+      windowItems = await ctx.bridge.listWindows();
+      windowsLoaded = true;
+      renderCapWindows();
+      await refreshCapAuthorizations();
+      if (windowItems.length === 0) {
+        setAuthFeedback("没有读到可观察窗口；请确认系统屏幕录制权限。", "error");
+      }
+    } catch (error) {
+      setAuthFeedback(
+        `无法读取窗口列表：${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      authBusy = false;
+      capWindowRefresh.disabled = false;
+      renderCapWindows();
+    }
+  };
+  const grantSelectedWindow = async (): Promise<void> => {
+    if (!selectedWindow) return;
+    authBusy = true;
+    capWindowGrant.disabled = true;
+    setAuthFeedback("");
+    try {
+      const granted = await ctx.bridge.grantWindowAuthorization(selectedWindow);
+      const activeRole = latestStatus?.roleInstances?.find((item) => item.active);
+      const roleName = activeRole?.identityName || activeRole?.packageName;
+      setAuthFeedback(
+        `已为${roleName ? `「${roleName}」` : "当前数字人"}配置查看「${granted.targetName ?? granted.target}」的一次机会；等待生命周期观察节点调用。`,
+        "ok",
+      );
+      await refreshCapAuthorizations();
+    } catch (error) {
+      setAuthFeedback(`授予失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      authBusy = false;
+      renderCapWindows();
+    }
+  };
+  const revokeCapAuthorization = async (item: AuthorizationView): Promise<void> => {
+    authBusy = true;
+    try {
+      await ctx.bridge.revokeAuthorization(item.id);
+      setAuthFeedback("已撤销这次观察授权。", "ok");
+      await refreshCapAuthorizations();
+    } catch (error) {
+      setAuthFeedback(`撤销失败：${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      authBusy = false;
+    }
+  };
+  capWindowSelect.addEventListener("change", () => {
+    selectedWindow = capWindowSelect.value || undefined;
+    capWindowGrant.disabled = authBusy || !selectedWindow;
+  });
+  renderCapWindows();
+  renderCapAuthorizations();
+  void refreshCapAuthorizations();
+
+  // ── MCP 配置 ───────────────────────────────────────────
+
+  let mcpServers: McpServerConfigView[] = [];
+  let mcpListKey = "";
+  let editingMcpId: string | undefined;
+  let armedMcpId: string | undefined;
+  let armedMcpTimer: number | undefined;
+  const mcpRemoveButtons = new Map<string, HTMLButtonElement>();
+  const mcpVerifications = new Map<
+    string,
+    { endpoint: string; transport: McpServerTransport; result: McpVerificationResult }
+  >();
+  const mcpVerifying = new Set<string>();
+  let officialState: { name: string; status: "ready" | "unavailable" } = {
+    name: "lingwu-window",
+    status: "ready",
+  };
+  const officialMcpRow = h("div", { class: "capability-row" });
+  const mcpNameInput = h("input", {
+    id: "cap-mcp-name",
+    class: "text-input",
+    type: "text",
+    ariaLabel: "MCP 配置名称",
+  });
+  mcpNameInput.placeholder = "例如：本地文件索引";
+  const mcpTransportSelect = h("select", {
+    id: "cap-mcp-transport",
+    class: "text-input",
+    ariaLabel: "MCP 传输方式",
+  });
+  for (const transport of ["http", "stdio"] as McpServerTransport[]) {
+    const option = h("option", { text: transport === "http" ? "HTTP / HTTPS" : "stdio（仅登记）" });
+    option.value = transport;
+    mcpTransportSelect.append(option);
+  }
+  const mcpEndpointInput = h("input", {
+    id: "cap-mcp-endpoint",
+    class: "text-input",
+    type: "text",
+    ariaLabel: "MCP 地址或启动命令",
+  });
+  mcpEndpointInput.placeholder = "https://example.com/mcp";
+  const syncMcpEndpointHint = (): void => {
+    const stdio = mcpTransportSelect.value === "stdio";
+    mcpEndpointInput.placeholder = stdio
+      ? "node ./my-mcp-server.js"
+      : "https://example.com/mcp";
+  };
+  mcpTransportSelect.addEventListener("change", syncMcpEndpointHint);
+  syncMcpEndpointHint();
+  const mcpFeedback = h("p", {
+    class: "diagnostics-feedback",
+    id: "cap-mcp-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const mcpAddBtn = button({
+    id: "cap-mcp-add",
+    label: "添加配置",
+    variant: "primary",
+    onClick: () => void submitMcpConfiguration(),
+  });
+  const mcpAddLabel = mcpAddBtn.querySelector<HTMLSpanElement>("span");
+  if (!mcpAddLabel) throw new Error("缺 MCP 提交按钮文案");
+  const mcpCancelBtn = button({
+    id: "cap-mcp-cancel",
+    label: "取消编辑",
+    variant: "ghost",
+    onClick: () => resetMcpForm(),
+  });
+  mcpCancelBtn.hidden = true;
+  const mcpFormActions = h("div", { class: "mcp-form-actions" });
+  mcpFormActions.append(mcpAddBtn, mcpCancelBtn);
+  const mcpList = h("div", { id: "cap-mcp-list", class: "mcp-list" });
+
+  const setMcpFeedback = (text: string, tone?: "ok" | "error"): void => {
+    mcpFeedback.textContent = text;
+    mcpFeedback.classList.toggle("ok", tone === "ok");
+    mcpFeedback.classList.toggle("error", tone === "error");
+    mcpFeedback.hidden = !text;
+  };
+
+  function resetMcpForm(): void {
+    editingMcpId = undefined;
+    mcpNameInput.value = "";
+    mcpTransportSelect.value = "http";
+    mcpEndpointInput.value = "";
+    syncMcpEndpointHint();
+    mcpAddLabel!.textContent = "添加配置";
+    mcpCancelBtn.hidden = true;
+    mcpFormActions.classList.remove("editing");
+  }
+
+  function startEditingMcp(server: McpServerConfigView): void {
+    editingMcpId = server.id;
+    mcpNameInput.value = server.name;
+    mcpTransportSelect.value = server.transport;
+    mcpEndpointInput.value = server.endpoint;
+    syncMcpEndpointHint();
+    mcpAddLabel!.textContent = "保存修改";
+    mcpCancelBtn.hidden = false;
+    mcpFormActions.classList.add("editing");
+    setMcpFeedback(`正在编辑「${server.name}」；保存后需重新测试连通性。`);
+    mcpNameInput.focus();
+  }
+
+  async function submitMcpConfiguration(): Promise<void> {
+    if (mcpAddBtn.disabled) return;
+    const name = mcpNameInput.value.trim();
+    const transport = mcpTransportSelect.value as McpServerTransport;
+    const endpoint = mcpEndpointInput.value.trim();
+    if (!name || !endpoint) {
+      setMcpFeedback("请填写名称和地址或启动命令。", "error");
+      return;
+    }
+    mcpAddBtn.disabled = true;
+    setMcpFeedback("");
+    try {
+      const editingId = editingMcpId;
+      const next = editingId
+        ? await ctx.bridge.updateMcpServer(editingId, { name, transport, endpoint })
+        : await ctx.bridge.addMcpServer({ name, transport, endpoint });
+      if (editingId) mcpVerifications.delete(editingId);
+      if (next.capabilities) {
+        capabilityState = next.capabilities;
+        mcpListKey = "";
+        renderMcp(next.capabilities);
+      }
+      resetMcpForm();
+      setMcpFeedback(
+        transport === "stdio"
+          ? "配置已保存。stdio 当前仅登记，不启动命令，也不支持连通测试。"
+          : `${editingId ? "修改" : "配置"}已保存。可点击「连通测试」验证握手与只读能力发现；测试不会注册工具或执行动作。`,
+        "ok",
+      );
+    } catch (error) {
+      setMcpFeedback(
+        `${editingMcpId ? "保存修改" : "添加"}失败：${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      mcpAddBtn.disabled = false;
+    }
+  }
+
+  const applyMcpPatch = async (
+    server: McpServerConfigView,
+    patch: { enabled?: boolean },
+  ): Promise<void> => {
+    try {
+      const next = await ctx.bridge.updateMcpServer(server.id, patch);
+      if (patch.enabled === false) mcpVerifications.delete(server.id);
+      if (next.capabilities) {
+        capabilityState = next.capabilities;
+        mcpListKey = "";
+        renderMcp(next.capabilities);
+      }
+      setMcpFeedback(
+        patch.enabled
+          ? "已启用这份配置；可点击「连通测试」验证握手，测试通过也不会自动执行。"
+          : "已停用这份配置；它不会参与后续 MCP 连接。",
+        "ok",
+      );
+    } catch (error) {
+      setMcpFeedback(
+        `更新失败：${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    }
+  };
+  const setMcpRemoveLabel = (serverId: string, text: string): void => {
+    const control = mcpRemoveButtons.get(serverId);
+    if (!control) return;
+    const label = control.querySelector<HTMLSpanElement>("span");
+    if (label) label.textContent = text;
+    else control.textContent = text;
+  };
+  const resetMcpRemoveArm = (): void => {
+    if (armedMcpTimer !== undefined) {
+      window.clearTimeout(armedMcpTimer);
+      armedMcpTimer = undefined;
+    }
+    if (armedMcpId) setMcpRemoveLabel(armedMcpId, "移除");
+    armedMcpId = undefined;
+  };
+  const removeMcpConfiguration = async (server: McpServerConfigView): Promise<void> => {
+    if (armedMcpId !== server.id) {
+      resetMcpRemoveArm();
+      armedMcpId = server.id;
+      setMcpRemoveLabel(server.id, "再点一次移除");
+      armedMcpTimer = window.setTimeout(() => {
+        resetMcpRemoveArm();
+      }, 3200);
+      setMcpFeedback(`再点一次确认移除「${server.name}」；只删除本机登记。`);
+      return;
+    }
+    resetMcpRemoveArm();
+    try {
+      const next = await ctx.bridge.removeMcpServer(server.id);
+      mcpVerifications.delete(server.id);
+      if (next.capabilities) {
+        capabilityState = next.capabilities;
+        mcpListKey = "";
+        renderMcp(next.capabilities);
+      }
+      if (editingMcpId === server.id) resetMcpForm();
+      setMcpFeedback("已移除这份 MCP 配置。", "ok");
+    } catch (error) {
+      setMcpFeedback(
+        `移除失败：${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    }
+  };
+  const verifyMcpConfiguration = async (server: McpServerConfigView): Promise<void> => {
+    if (mcpVerifying.has(server.id)) return;
+    mcpVerifying.add(server.id);
+    mcpListKey = "";
+    if (capabilityState) renderMcp(capabilityState);
+    setMcpFeedback(`正在由主进程测试「${server.name}」的连通与协议握手…`);
+    try {
+      const result = await ctx.bridge.verifyMcpServer(server.id);
+      const current = mcpServers.find((item) => item.id === server.id);
+      if (
+        !current ||
+        current.endpoint !== server.endpoint ||
+        current.transport !== server.transport
+      ) {
+        return;
+      }
+      mcpVerifications.set(server.id, {
+        endpoint: server.endpoint,
+        transport: server.transport,
+        result,
+      });
+      setMcpFeedback(`「${server.name}」${result.message}`, result.ok ? "ok" : "error");
+    } catch (error) {
+      const current = mcpServers.find((item) => item.id === server.id);
+      if (
+        !current ||
+        current.endpoint !== server.endpoint ||
+        current.transport !== server.transport
+      ) {
+        return;
+      }
+      const failed: McpVerificationResult = {
+        ok: false,
+        code: "network",
+        message: `连通测试失败：${error instanceof Error ? error.message : String(error)}`,
+        checkedAt: Date.now(),
+      };
+      mcpVerifications.set(server.id, {
+        endpoint: server.endpoint,
+        transport: server.transport,
+        result: failed,
+      });
+      setMcpFeedback(`「${server.name}」${failed.message}`, "error");
+    } finally {
+      mcpVerifying.delete(server.id);
+      mcpListKey = "";
+      if (capabilityState) renderMcp(capabilityState);
+    }
+  };
+  const renderMcp = (cap: CapabilityOverview): void => {
+    officialState = cap.mcp.official;
+    mcpServers = cap.mcp.servers ?? [];
+    if (editingMcpId && !mcpServers.some((item) => item.id === editingMcpId)) resetMcpForm();
+    for (const [id, entry] of mcpVerifications) {
+      const current = mcpServers.find((item) => item.id === id);
+      if (
+        !current ||
+        current.endpoint !== entry.endpoint ||
+        current.transport !== entry.transport
+      ) {
+        mcpVerifications.delete(id);
+      }
+    }
+    officialMcpRow.replaceChildren(
+      h(
+        "div",
+        { class: "capability-copy" },
+        h("p", { class: "setting-title", text: "官方 · 本机窗口观察网关" }),
+        h(
+          "p",
+          {
+            class: "setting-sub",
+            text: `只暴露受限能力 window.observe，不向模型提供截图原工具。当前状态：${officialState.name}。`,
+          },
+        ),
+      ),
+      badge(officialState.status === "ready" ? "已接入" : "不可用", officialState.status === "ready" ? "accent" : "muted"),
+    );
+    const verifyKey = mcpServers
+      .map((item) => {
+        if (mcpVerifying.has(item.id)) return `${item.id}:run`;
+        const result = mcpVerifications.get(item.id)?.result;
+        return result
+          ? `${item.id}:${result.ok ? "ok" : "fail"}:${result.checkedAt}:${result.message}`
+          : `${item.id}:none`;
+      })
+      .join("|");
+    const nextKey = `${mcpServers
+      .map(
+        (item) =>
+          `${item.id}|${item.name}|${item.transport}|${item.endpoint}|${item.enabled ? 1 : 0}|${item.state}`,
+      )
+      .join("~")}~${verifyKey}`;
+    if (nextKey === mcpListKey) return;
+    resetMcpRemoveArm();
+    mcpListKey = nextKey;
+    mcpRemoveButtons.clear();
+    mcpList.replaceChildren();
+    if (mcpServers.length === 0) {
+      mcpList.append(
+        h(
+          "div",
+          { class: "capability-empty" },
+          h("p", { class: "setting-title", text: "还没有自定义 MCP 配置" }),
+          help("添加 HTTP(S) MCP 地址后可做连通测试与只读能力发现；stdio 仅登记，不执行命令。"),
+        ),
+      );
+      return;
+    }
+    for (const server of mcpServers) {
+      const row = h("article", {
+        class: `mcp-server-row${server.enabled ? "" : " disabled"}`,
+        dataset: { mcpId: server.id, state: server.state },
+      });
+      const copy = h("div", { class: "capability-copy" });
+      copy.append(
+        h("p", { class: "setting-title", text: server.name }),
+        h("p", {
+          class: "setting-sub",
+          text: `${server.transport.toUpperCase()} · ${server.endpoint}`,
+        }),
+      );
+      const verification = mcpVerifications.get(server.id)?.result;
+      if (mcpVerifying.has(server.id)) {
+        copy.append(
+          h("p", {
+            class: "mcp-verify-result pending",
+            dataset: { mcpResult: "pending" },
+            text: "正在由主进程测试握手与只读能力发现…",
+          }),
+        );
+      } else if (verification) {
+        copy.append(
+          h("p", {
+            class: `mcp-verify-result ${verification.ok ? "ok" : "error"}`,
+            dataset: { mcpResult: verification.ok ? "ok" : "error" },
+            text: verification.message,
+          }),
+        );
+      } else if (server.transport === "stdio") {
+        copy.append(
+          h("p", {
+            class: "mcp-verify-result muted",
+            dataset: { mcpResult: "stdio" },
+            text: "stdio 配置仅登记，不启动本机命令；当前只验证 HTTP(S) MCP。",
+          }),
+        );
+      }
+      const actions = h("div", { class: "mcp-server-actions" });
+      const removeBtn = button({
+        label: "移除",
+        variant: "link",
+        onClick: () => void removeMcpConfiguration(server),
+      });
+      mcpRemoveButtons.set(server.id, removeBtn);
+      const statusBadge = !server.enabled
+        ? badge("已停用", "muted")
+        : mcpVerifying.has(server.id)
+          ? badge("测试中", "default")
+          : verification?.ok
+            ? badge("握手通过", "accent")
+            : verification
+              ? badge("测试失败", "warning")
+              : badge("未连接", "warning");
+      actions.append(statusBadge);
+      if (server.transport === "http") {
+        const verifyBtn = button({
+          label: mcpVerifying.has(server.id) ? "测试中…" : "连通测试",
+          variant: "field",
+          onClick: () => void verifyMcpConfiguration(server),
+        });
+        verifyBtn.disabled = mcpVerifying.has(server.id) || !server.enabled;
+        if (!server.enabled) verifyBtn.title = "先启用配置再测试";
+        actions.append(verifyBtn);
+      }
+      actions.append(
+        button({
+          label: "编辑",
+          variant: "link",
+          onClick: () => startEditingMcp(server),
+        }),
+        button({
+          label: server.enabled ? "停用配置" : "启用配置",
+          variant: "field",
+          onClick: () => void applyMcpPatch(server, { enabled: !server.enabled }),
+        }),
+        removeBtn,
+      );
+      row.append(copy, actions);
+      mcpList.append(row);
+    }
+  };
+  const mcpPanel = h(
+    "div",
+    { class: "capability-panel", dataset: { capabilityPanel: "mcp" } },
+    card(
+      "settings-group",
+      h(
+        "div",
+        { class: "authorization-head" },
+        h(
+          "div",
+          {},
+          sectionLabel("官方 MCP 网关"),
+          help("内置能力也经由统一 MCP 层登记；客户端只能拿抽象后的受限能力。"),
+        ),
+      ),
+      officialMcpRow,
+    ),
+    card(
+      "settings-group",
+      h(
+        "div",
+        { class: "authorization-head" },
+        h(
+          "div",
+          {},
+          sectionLabel("自定义 MCP 配置"),
+          help("HTTP(S) 配置支持连通测试、协议握手与只读能力发现；stdio 仅登记，不执行启动命令。发现结果不会自动注册为动作。"),
+        ),
+      ),
+      h(
+        "div",
+        { class: "mcp-form" },
+        h(
+          "label",
+          { class: "mcp-field" },
+          h("span", { class: "observer-control-label", text: "名称" }),
+          mcpNameInput,
+        ),
+        h(
+          "label",
+          { class: "mcp-field" },
+          h("span", { class: "observer-control-label", text: "传输" }),
+          mcpTransportSelect,
+        ),
+        h(
+          "label",
+          { class: "mcp-field mcp-field-wide" },
+          h("span", { class: "observer-control-label", text: "地址 / 启动命令" }),
+          mcpEndpointInput,
+        ),
+        mcpFormActions,
+      ),
+      mcpFeedback,
+      divider(),
+      mcpList,
+      h("div", { class: "capability-boundary-note" },
+        h("p", { class: "capability-boundary-title", text: "边界说明" }),
+        help(
+          "连通测试由主进程 MCP 出口执行一次性握手与只读能力发现：不调用工具、不读取资源正文、不注册模型可用动作、不保存密钥；远程地址必须使用 HTTPS（本机 localhost 除外）。stdio 配置仅登记，不执行命令。第三方外部写操作仍关闭。",
+        ),
+      ),
+    ),
+  );
+
+  // ── 分区切换与刷新 ─────────────────────────────────────
+
+  const panels: Record<CapabilityTab, HTMLElement> = {
+    info: infoPanel,
+    capability: capabilityPanel,
+    authorization: authPanel,
+    mcp: mcpPanel,
+  };
+  const showPanel = (key: CapabilityTab): void => {
+    for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== key;
+    if (key === "authorization" && !windowsLoaded && !authBusy) void refreshWindows();
+  };
+  const tabs = segmented<CapabilityTab>({
+    value: "info",
+    ariaLabel: "能力分层",
+    options: [
+      { value: "info", label: "信息源" },
+      { value: "capability", label: "能力" },
+      { value: "authorization", label: "授权" },
+      { value: "mcp", label: "MCP" },
+    ],
+    onChange: showPanel,
+  });
+  showPanel("info");
+
+  body.append(
+    roleBar,
+    proactiveCard,
+    h("div", { class: "capability-tabs" }, tabs.el),
+    infoPanel,
+    capabilityPanel,
+    authPanel,
+    mcpPanel,
+  );
+  el.append(header.el, body);
+
+  const kindLabel: Record<string, string> = {
+    time: "时间",
+    idle: "空闲",
+    returned: "刚回来",
+    window: "窗口",
+    application: "应用",
+    web: "网页",
+    agent: "Agent",
+  };
+  const layerLabel: Record<string, string> = {
+    system: "系统数据",
+    lumi: "Lumi 内置",
+    mcp: "MCP 网关",
+    extension: "扩展接口",
+  };
+  const sourceStatus: Record<string, { text: string; tone: "accent" | "default" | "muted" | "warning" }> = {
+    active: { text: "默认提供", tone: "accent" },
+    ready: { text: "已接入", tone: "accent" },
+    extensible: { text: "开放接口", tone: "default" },
+  };
+
+  const renderSources = (cap: CapabilityOverview): void => {
+    sourceList.replaceChildren();
+    for (const category of ["default", "extension"] as const) {
+      const items = (cap.sources ?? []).filter((source) => source.category === category);
+      if (items.length === 0) continue;
+      const group = h("section", { class: "source-group" });
+      const groupHead = h("div", { class: "source-group-head" });
+      groupHead.append(
+        h("p", {
+          class: "source-group-title",
+          text: category === "default" ? "系统默认" : "可扩展来源",
+        }),
+        h("span", {
+          class: "source-group-count",
+          text: category === "default" ? "无需配置，始终只读" : "统一协议，按需接入",
+        }),
+      );
+      const grid = h("div", { class: "source-grid" });
+      for (const source of items) {
+        const status = sourceStatus[source.status] ?? { text: source.status, tone: "muted" };
+        const item = h("article", {
+          class: `source-card${source.category === "extension" ? " is-extension" : ""}`,
+          dataset: { sourceId: source.id, category: source.category, status: source.status },
+        });
+        const head = h("div", { class: "source-card-head" });
+        head.append(
+          h("p", { class: "source-card-name", text: source.name }),
+          badge(status.text, status.tone),
+        );
+        const provider = h("p", { class: "source-card-provider" });
+        provider.append(
+          h("span", { text: source.provider }),
+          h("span", { class: "source-dot", text: "·" }),
+          h("span", { text: layerLabel[source.layer] ?? source.layer }),
+        );
+        item.append(head, provider, h("p", { class: "source-card-desc", text: source.description }));
+        if (source.interfaceName) {
+          const iface = h("p", { class: "source-card-interface" });
+          iface.append(
+            h("span", { text: "扩展接口" }),
+            h("code", { text: source.interfaceName }),
+          );
+          item.append(iface);
+        }
+        item.append(
+          h("p", {
+            class: "source-card-detail",
+            text: `${source.detail}${source.requiresAuthorization ? " · 需要一次性授权" : " · 只读"}`,
+          }),
+        );
+        grid.append(item);
+      }
+      group.append(groupHead, grid);
+      sourceList.append(group);
+    }
+  };
+
+  const renderFacts = (cap: CapabilityOverview): void => {
+    factsList.replaceChildren();
+    if (cap.facts.length === 0) {
+      factsList.append(
+        h("div", { class: "capability-empty" },
+          h("p", { class: "setting-title", text: "此刻没有有效事实" }),
+          help("等待下一次观察器取得带来源与有效期的系统事实。"),
+        ),
+      );
+      return;
+    }
+    for (const fact of cap.facts) {
+      const row = h("div", { class: "capability-row" });
+      const copy = h("div", { class: "capability-copy" });
+      copy.append(
+        h("p", { class: "setting-title", text: fact.summary }),
+        h("p", {
+          class: "setting-sub",
+          text: `${fact.sourceName} · ${kindLabel[fact.kind] ?? fact.kind} · ${timeOf(fact.observedAt)} 取得 · ${timeOf(fact.expiresAt)} 失效`,
+        }),
+      );
+      row.append(copy, badge("有效", "accent"));
+      factsList.append(row);
+    }
+  };
+
+  const renderComponents = (cap: CapabilityOverview): void => {
+    componentList.replaceChildren();
+    componentCount.textContent = `${cap.components?.length ?? 0} 个`;
+    const stateText = { ready: "就绪", partial: "部分就绪", off: "关闭" };
+    const stateTone = { ready: "accent", partial: "warning", off: "muted" } as const;
+    for (const component of cap.components ?? []) {
+      const item = h("article", { class: "component-card", dataset: { component: component.id } });
+      const head = h("div", { class: "component-card-head" });
+      head.append(
+        h("span", { class: "component-card-index", text: component.id.slice(0, 2).toUpperCase() }),
+        badge(stateText[component.state], stateTone[component.state]),
+      );
+      item.append(
+        head,
+        h("p", { class: "component-card-name", text: component.name }),
+        h("p", { class: "component-card-role", text: component.role }),
+        h("p", { class: "component-card-desc", text: component.description }),
+        h("p", { class: "component-card-source", text: component.source }),
+      );
+      componentList.append(item);
+    }
+  };
+
+  const actionKindLabel: Record<string, string> = {
+    observe: "观察",
+    connect: "连接",
+    play: "表达",
+  };
+  const renderActions = (cap: CapabilityOverview): void => {
+    actionsList.replaceChildren();
+    for (const action of cap.actions) {
+      const row = h("div", { class: "capability-row" });
+      const copy = h("div", { class: "capability-copy" });
+      copy.append(
+        h("p", { class: "setting-title", text: action.label }),
+        h("p", { class: "setting-sub", text: action.description }),
+        h("p", {
+          class: "capability-meta-line",
+          text: `${action.id} · ${action.component} · ${actionKindLabel[action.kind] ?? action.kind}`,
+        }),
+      );
+      const tags = h("div", { class: "capability-tags" });
+      tags.append(badge(action.origin === "lumi" ? "Lumi 内置" : "MCP", "default"));
+      tags.append(
+        badge(action.available ? "可用" : "关闭", action.available ? "accent" : "muted"),
+      );
+      if (action.requiresAuthorization) tags.append(badge("生命周期授权", "warning"));
+      row.append(copy, tags);
+      actionsList.append(row);
+    }
+    windowNote.textContent = `当前数字人窗口授权：可用 ${cap.window.available} 次，已使用 ${cap.window.consumed} 次。观察只能由生命周期的观察节点发起，能力页不直接持有截图能力。`;
+  };
+
+  const renderObservation = (observation: ObservationView | undefined): void => {
+    if (!observation) {
+      observationImage.hidden = true;
+      observationSummary.textContent = "";
+      observationMeta.textContent = "";
+      observationEmpty.hidden = false;
+      return;
+    }
+    observationEmpty.hidden = true;
+    observationSummary.textContent = observation.targetName ?? "已授权窗口";
+    observationMeta.textContent = `${observation.summary} · ${timeOf(observation.observedAt)} 取得 · ${
+      observation.expiresAt <= Date.now() ? "已过期" : `${timeOf(observation.expiresAt)} 失效`
+    }`;
+    if (observation.imageDataUrl) {
+      observationImage.src = observation.imageDataUrl;
+      observationImage.hidden = false;
+    } else {
+      observationImage.hidden = true;
+    }
+  };
+
+  async function loadObservation(): Promise<void> {
+    try {
+      renderObservation(await ctx.bridge.getLatestObservation());
+    } catch {
+      renderObservation(undefined);
+    }
+  }
+
+  async function captureObservation(): Promise<void> {
+    if (observationBusy) return;
+    observationBusy = true;
+    observationCapture.disabled = true;
+    observationFeedback.hidden = true;
+    try {
+      const result = await ctx.bridge.captureWindowObservation();
+      if (result.ok && result.observation) {
+        renderObservation(result.observation);
+        observationFeedback.textContent =
+          "已按生命周期观察节点模拟一次；画面只保留在本次运行内存里。";
+        observationFeedback.className = "diagnostics-feedback ok";
+        observationFeedback.hidden = false;
+        const fresh = await ctx.bridge.getStatus();
+        if (fresh.capabilities) {
+          capabilityState = fresh.capabilities;
+          renderCapability(fresh.capabilities);
+        }
+      } else {
+        observationFeedback.textContent = result.message ?? "这次没有观察到窗口";
+        observationFeedback.className = "diagnostics-feedback error";
+        observationFeedback.hidden = false;
+      }
+    } catch (error) {
+      observationFeedback.textContent = `观察失败：${error instanceof Error ? error.message : String(error)}`;
+      observationFeedback.className = "diagnostics-feedback error";
+      observationFeedback.hidden = false;
+    } finally {
+      observationBusy = false;
+      observationCapture.disabled = (capabilityState?.window.available ?? 0) <= 0;
+    }
+  }
+
+  const renderCapability = (cap: CapabilityOverview): void => {
+    renderSources(cap);
+    renderComponents(cap);
+    renderFacts(cap);
+    renderActions(cap);
+    renderMcp(cap);
+  };
+
+  void loadObservation();
+
+  return {
+    el,
+    update(status: DebugStatus) {
+      latestStatus = status;
+      applyRoleContext(status);
+      if (status.proactive) applyProactive(status.proactive);
+      const cap = status.capabilities;
+      if (!cap) return;
+      capabilityState = cap;
+      renderCapability(cap);
+      observationCapture.disabled = cap.window.available <= 0 || observationBusy;
+    },
+  };
+}

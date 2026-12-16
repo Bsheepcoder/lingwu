@@ -113,6 +113,40 @@ test("能力检查拒绝 Markdown 包裹或额外字段", async () => {
   assert.equal(result.message.includes(SECRET), false);
 });
 
+test("模型列表走 GET /models、带 Bearer 且去重排序", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    return response(
+      JSON.stringify({
+        data: [{ id: "z-model" }, { id: "a-model" }, { id: "z-model" }, { id: "" }],
+      }),
+    );
+  };
+  const adapter = new OpenAiCompatibleModelAdapter(fetchImpl);
+  const result = await adapter.listModels(TARGET);
+  assert.deepEqual(result, { ok: true, models: ["a-model", "z-model"] });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://model.example.test/v1/models");
+  assert.equal(calls[0].init.method, "GET");
+  assert.equal(calls[0].init.headers.Authorization, `Bearer ${SECRET}`);
+  assert.equal(calls[0].init.redirect, "error");
+});
+
+test("文本与结构化响应会带回 usage，且不把凭据混进用量", async () => {
+  const fetchImpl = async () =>
+    response(
+      JSON.stringify({
+        choices: [{ message: { role: "assistant", content: "LINGWU_OK" } }],
+        usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+      }),
+    );
+  const adapter = new OpenAiCompatibleModelAdapter(fetchImpl);
+  const result = await adapter.complete([{ role: "user", content: "hi" }], TARGET);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.usage, { promptTokens: 12, completionTokens: 4, totalTokens: 16 });
+});
+
 test("方案请求使用性格上下文与严格 JSON 校验，不把凭据送入模型正文", async () => {
   const context = buildModelPromptContext({
     persona: createPersonaProfile("ENFP"),

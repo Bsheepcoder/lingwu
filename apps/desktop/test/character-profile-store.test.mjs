@@ -205,7 +205,7 @@ test("删除实例只影响自己：默认实例由同包下一个接手，其�
   });
 });
 
-test("v2 单实例文件载入后升级为 v3，id 与性格保持不变", async () => {
+test("v2 单实例文件载入后升级为 v4，id 与性格保持不变", async () => {
   await withTmp(async (dir) => {
     const file = path.join(dir, "character-profiles.json");
     await writeFile(
@@ -236,8 +236,10 @@ test("v2 单实例文件载入后升级为 v3，id 与性格保持不变", async
     assert.equal(store.getPersona("persona-old").profile.presetId, "INTJ");
 
     const persisted = JSON.parse(await readFile(file, "utf8"));
-    assert.equal(persisted.version, 3);
+    assert.equal(persisted.version, 4);
     assert.equal(persisted.characters[0].id, "role-old");
+    await store.updateIdentity("pack-a", { title: "迁移后的身份" });
+    assert.equal(store.identityForRole("role-old").title, "迁移后的身份");
   });
 });
 
@@ -289,7 +291,7 @@ test("v3 文件保留同一角色包的多个实例，默认取最早创建的�
   });
 });
 
-test("身份设定按角色实例保存，清空字段不会影响其他实例", async () => {
+test("身份配置独立保存，编辑和清空字段不会影响其他数字人", async () => {
   await withTmp(async (dir) => {
     const file = path.join(dir, "character-profiles.json");
     const store = new CharacterProfileStore(file);
@@ -302,21 +304,88 @@ test("身份设定按角色实例保存，清空字段不会影响其他实例",
       description: "住在右下角的鱼。",
       style: "简短、放松。",
     });
-    const updated = store.get("pack-a");
-    assert.equal(updated.identityName, "小助手");
-    assert.equal(updated.identityTitle, "桌面搭子");
-    assert.equal(updated.identityDescription, "住在右下角的鱼。");
-    assert.equal(updated.identityStyle, "简短、放松。");
-    assert.equal(store.getCharacterById(second.id).identityName, undefined, "新实例不继承身份");
+    const firstProfile = store.identityForRole(first.id);
+    const secondProfile = store.identityForRole(second.id);
+    assert.equal(firstProfile.name, "小助手");
+    assert.equal(firstProfile.title, "桌面搭子");
+    assert.equal(firstProfile.description, "住在右下角的鱼。");
+    assert.equal(firstProfile.style, "简短、放松。");
+    assert.notEqual(firstProfile.id, secondProfile.id, "新数字人拥有独立的默认身份");
+    assert.match(secondProfile.name, /^新身份/);
 
     const reopened = new CharacterProfileStore(file);
     await reopened.load();
-    assert.equal(reopened.get("pack-a").identityName, "小助手");
+    assert.equal(reopened.identityForRole(first.id).name, "小助手");
 
-    await reopened.updateIdentity("pack-a", { name: "", title: "" });
-    assert.equal(reopened.get("pack-a").identityName, undefined);
-    assert.equal(reopened.get("pack-a").identityTitle, undefined);
-    assert.equal(reopened.get("pack-a").identityDescription, "住在右下角的鱼。");
+    await reopened.updateIdentity("pack-a", { title: "" });
+    assert.equal(reopened.identityForRole(first.id).name, "小助手");
+    assert.equal(reopened.identityForRole(first.id).title, undefined);
+    assert.equal(reopened.identityForRole(first.id).description, "住在右下角的鱼。");
+    assert.match(reopened.identityForRole(second.id).name, /^新身份/);
     assert.equal(reopened.get("pack-a").id, first.id);
+  });
+});
+
+test("v3 内嵌身份迁移为独立身份配置，绑定关系保持", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "character-profiles.json");
+    await writeFile(
+      file,
+      JSON.stringify({
+        format: "lingwu-character-state",
+        version: 3,
+        characters: [
+          {
+            id: "role-old",
+            packageId: "pack-a",
+            createdAt: 100,
+            identityName: "老身份",
+            identityTitle: "旧标题",
+            identityDescription: "旧设定",
+            identityStyle: "旧语气",
+            identityUpdatedAt: 120,
+          },
+        ],
+        personas: [],
+      }),
+    );
+    const store = new CharacterProfileStore(file);
+    await store.load();
+    const role = store.getCharacterById("role-old");
+    const profile = store.identityForRole("role-old");
+    assert.ok(role.identityId);
+    assert.equal(profile.name, "老身份");
+    assert.equal(profile.title, "旧标题");
+    assert.equal(profile.description, "旧设定");
+    assert.equal(profile.style, "旧语气");
+    const persisted = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(persisted.version, 4);
+    assert.equal(persisted.identities.length, 1);
+  });
+});
+
+test("数字人可切换可复用身份，替换角色包保留性格与身份", async () => {
+  await withTmp(async (dir) => {
+    const store = new CharacterProfileStore(path.join(dir, "character-profiles.json"));
+    const first = await store.ensure("pack-a");
+    const second = await store.createCharacter("pack-a");
+    const shared = await store.createIdentityProfile({ name: "共享身份", style: "简短" });
+
+    await store.bindIdentityToCharacter(first.id, shared.id);
+    await store.bindIdentityToCharacter(second.id, shared.id);
+    assert.equal(store.identityForRole(first.id).id, shared.id);
+    assert.equal(store.identityForRole(second.id).id, shared.id);
+
+    const firstPersona = store.getCharacterById(first.id).personaId;
+    await store.bindPackageToCharacter(first.id, "pack-b");
+    const switched = store.getCharacterById(first.id);
+    assert.equal(switched.packageId, "pack-b");
+    assert.equal(switched.personaId, firstPersona);
+    assert.equal(switched.identityId, shared.id);
+
+    await store.deleteIdentityProfile(shared.id);
+    assert.equal(store.getCharacterById(first.id).identityId, undefined);
+    assert.equal(store.getCharacterById(second.id).identityId, undefined);
+    assert.ok(store.getCharacterById(first.id), "删除身份只解除关联，不删除数字人");
   });
 });

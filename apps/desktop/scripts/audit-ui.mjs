@@ -14,7 +14,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,17 @@ const electron = require("electron");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
-const work = path.join(root, ".ui-audit");
+const requestedTheme = process.argv.find((arg) => arg.startsWith("--theme="))?.split("=")[1];
+const themeConfig = {
+  native: ["cobalt", "system"],
+  glass: ["ether", "system"],
+  studio: ["ink", "light"],
+  organic: ["leaf", "system"],
+  atelier: ["amber", "dark"],
+  lab: ["acid", "dark"],
+};
+const selectedTheme = requestedTheme && themeConfig[requestedTheme] ? requestedTheme : undefined;
+const work = path.join(root, selectedTheme ? `.ui-audit-${selectedTheme}` : ".ui-audit");
 const userData = path.join(work, "userdata");
 const out = work;
 /** `--banner`：先把一个包塞进投递箱，让更新横幅真的显示出来再量。 */
@@ -51,6 +61,7 @@ const CSS_FILES = [
 	"stage.css",
 	"components.css",
 	"views.css",
+	"themes.css",
 ].map((name) =>
   path.join(root, "src", "renderer", "debug", name),
 );
@@ -73,7 +84,7 @@ function scanStyleDebt(css) {
       value: m.text.slice(m.text.indexOf(":") + 1, -1).trim(),
     }));
 
-  const allowedRadius = /^(var\(--radius-|999px$|50%$)/;
+  const allowedRadius = /^(var\(--(?:radius-|button-radius|input-radius|nav-item-radius|dialog-radius)|999px$|50%$)/;
   const allowedSize = /^var\(--text-/;
 
   return {
@@ -122,6 +133,23 @@ if (strict && debtTotal > 0) {
 
 await removeTestDir(work);
 await mkdir(userData, { recursive: true });
+if (selectedTheme) {
+  const [accentId, mode] = themeConfig[selectedTheme];
+  await writeFile(
+    path.join(userData, "settings.json"),
+    JSON.stringify({
+      appearance: {
+        version: 2,
+        themeId: selectedTheme,
+        mode,
+        accentId,
+        density: "comfortable",
+        motion: "standard",
+      },
+    }),
+    "utf8",
+  );
+}
 
 if (withBanner) {
   const src = path.join(root, "updates-out");

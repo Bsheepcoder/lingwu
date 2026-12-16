@@ -120,6 +120,19 @@ export class DevPanel {
     // 面板不应该被页面导航到别处：外部链接统一走 shell:open-external。
     this.win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     this.win.webContents.on("will-navigate", (e) => e.preventDefault());
+    this.win.webContents.on("will-prevent-unload", (event) => {
+      const owner = this.win;
+      if (!owner || owner.isDestroyed()) return;
+      const choice = dialog.showMessageBoxSync(owner, {
+        type: "warning",
+        buttons: ["继续退出", "留在此页"],
+        defaultId: 1,
+        cancelId: 1,
+        message: "有尚未保存的修改",
+        detail: "继续退出会丢失未保存的身份或性格名称修改。",
+      });
+      if (choice === 0) event.preventDefault();
+    });
     // 和桌宠窗同一个坑：`ready-to-show` 不保证会来。两条路都铺。
     this.win.once("ready-to-show", () => this.show());
     void this.win.loadFile(this.htmlPath);
@@ -154,9 +167,14 @@ export class DevPanel {
     return this.view;
   }
 
-  setView(view: PanelView): void {
+  setView(view: PanelView): Promise<void> {
     this.view = view;
-    void this.pushStatus();
+    return this.pushStatus();
+  }
+
+  /** UI 审计期间屏蔽鼠标命中，避免用户指针或其它自动化误点导航干扰测量。 */
+  isolatePointerForAudit(): void {
+    if (this.win && !this.win.isDestroyed()) this.win.setIgnoreMouseEvents(true);
   }
 
   setTreeCharacter(id: string): void {

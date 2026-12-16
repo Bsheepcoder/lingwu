@@ -104,6 +104,14 @@ export class StateHost {
     this.readSettings =
       options.settings ??
       (() => ({
+        appearance: {
+          version: 2,
+          themeId: "native",
+          mode: "system",
+          accentId: "cobalt",
+          density: "comfortable",
+          motion: "standard",
+        },
         theme: "auto",
         skin: "jade",
         pattern: "none",

@@ -51,6 +51,8 @@ import {
 } from "./character-store";
 import { DevPanel } from "./dev-panel";
 import { CharacterProfileStore } from "./character-profile-store";
+import { McpConfigStore } from "./mcp-config-store";
+import { verifyMcpServer } from "./mcp-verify";
 import { AppTray } from "./tray";
 import { PetWindow } from "./pet-window";
 import { PerceptionService } from "./perception";
@@ -76,6 +78,8 @@ import {
 } from "./media-protocol";
 import { StateHost } from "./state-host";
 import { InitiativeService } from "./initiative-service";
+import type { InitiativeLifecycleEvent } from "./initiative-service";
+import { LifecycleStore } from "./lifecycle-store";
 import { SystemFacts } from "./system-facts";
 import { modelProposalSource } from "./model-proposal-source";
 import { ChatService, type ChatActor } from "./chat-service";
@@ -119,7 +123,15 @@ import type {
   ChatSendResult,
   ChatView,
   IdentityPatch,
+  IdentityProfileView,
   IdentityView,
+  LifecycleObserverPreference,
+  LifecycleObserverStage,
+  LifecycleObserverView,
+  LifecycleStatus,
+  McpServerInput,
+  McpServerPatch,
+  McpVerificationResult,
   ObservationView,
   ProactiveStatus,
   RoleInstanceView,
@@ -363,6 +375,7 @@ function boot(): void {
       );
     },
   );
+  const mcpConfig = new McpConfigStore(path.join(userData, "mcp-servers.json"));
   const settingsWriteError = (): string | undefined => {
     const error = settings.getWriteError();
     return error ? redactText(error.message || String(error)) : undefined;
@@ -527,6 +540,7 @@ function boot(): void {
     if (!role?.personaId) return undefined;
     const persona = characterProfiles.getPersona(role.personaId);
     if (!persona) return undefined;
+    const identity = characterProfiles.identityForRole(role.id);
     return {
       characterId: role.id,
       personaId: persona.id,
@@ -537,10 +551,10 @@ function boot(): void {
       personaType: personaType(persona.profile),
       facts: systemFacts.snapshot().map((fact) => fact.summary),
       identity: {
-        ...(role.identityName ? { name: role.identityName } : {}),
-        ...(role.identityTitle ? { title: role.identityTitle } : {}),
-        ...(role.identityDescription ? { description: role.identityDescription } : {}),
-        ...(role.identityStyle ? { style: role.identityStyle } : {}),
+        ...(identity ? { name: identity.name } : {}),
+        ...(identity?.title ? { title: identity.title } : {}),
+        ...(identity?.description ? { description: identity.description } : {}),
+        ...(identity?.style ? { style: identity.style } : {}),
       },
     };
   };
@@ -697,10 +711,20 @@ function boot(): void {
     net.fetch(url, init as unknown as RequestInit) as unknown as Promise<FetchResponse>;
   const modelFetch: ModelFetch = (url, init) =>
     net.fetch(url, init as unknown as RequestInit) as unknown as Promise<ModelFetchResponse>;
+  const lifecycle = new LifecycleStore();
+  const lifecycleActor = () => {
+    const actor = currentActor();
+    return actor
+      ? { id: actor.characterId, ...(actor.identity?.name ?? actor.name ? { name: actor.identity?.name ?? actor.name } : {}) }
+      : undefined;
+  };
   const model = new ModelService({
     configFile: path.join(userData, "model-config.json"),
     credentialFile: path.join(userData, "model-credential.bin"),
     fetchImpl: modelFetch,
+    onCall: (event) => {
+      lifecycle.recordModelCall(event, lifecycleActor(), event.model);
+    },
   });
 
   const initiatives = new InitiativeService({
@@ -729,10 +753,105 @@ function boot(): void {
         ...(observation.image ? { image: observation.image } : {}),
       };
     },
+    onLifecycle: (event) => {
+      recordInitiativeLifecycle(event);
+    },
     onFakeAction: (actionId) => {
       diagnostics.info("initiative-fake-action", { actionId });
     },
   });
+
+  function recordInitiativeLifecycle(event: InitiativeLifecycleEvent): void {
+    const actor = lifecycleActor();
+    if (event.kind === "opportunity") {
+      lifecycle.record(
+        {
+          stage: "observe",
+          status: "success",
+          title: "发现主动机会",
+          detail: `刚回到桌面 · ${event.factCount} 项有效事实${event.authorizationId ? " · 有一次窗口授权" : " · 没有窗口授权"}`,
+          ...(event.authorizationId ? { actionId: "window.observe" } : {}),
+        },
+        actor,
+      );
+      return;
+    }
+    if (event.kind === "decision") {
+      const act = event.decision === "act";
+      lifecycle.record(
+        {
+          stage: "decide",
+          status: act ? "success" : "skipped",
+          title: act ? `性格裁决 · 通过（第 ${event.round} 轮）` : `选择不行动（第 ${event.round} 轮）`,
+          detail: `${event.reason} · 倾向分 ${event.score.toFixed(2)} / 门槛 ${event.threshold.toFixed(2)}`,
+          ...(event.actionId ? { actionId: event.actionId } : {}),
+          reason: event.reason,
+        },
+        actor,
+      );
+      return;
+    }
+    if (event.kind === "observe") {
+      if (event.status === "running") {
+        lifecycle.record(
+          {
+            stage: "observe",
+            status: "running",
+            title: "开始观察已授权窗口",
+            detail: "校验窗口与一次性授权后，只截取目标窗口",
+            ...(event.authorizationId ? { actionId: "window.observe" } : {}),
+          },
+          actor,
+        );
+      } else if (event.status === "success" && event.target && event.observedAt && event.expiresAt) {
+        lifecycle.observe({
+          target: event.target,
+          summary: event.summary ?? "已取得窗口画面",
+          observedAt: event.observedAt,
+          expiresAt: event.expiresAt,
+          ...(event.bytes !== undefined ? { bytes: event.bytes } : {}),
+        });
+        lifecycle.record(
+          {
+            stage: "observe",
+            status: "success",
+            title: "观察到窗口画面",
+            detail: event.summary ?? "已取得画面摘要",
+            target: event.target,
+          },
+          actor,
+        );
+      } else {
+        lifecycle.record(
+          {
+            stage: "observe",
+            status: "failed",
+            title: "观察未完成",
+            detail: event.reason ?? "窗口或授权不可用",
+            ...(event.target ? { target: event.target } : {}),
+            reason: event.reason,
+          },
+          actor,
+        );
+      }
+      return;
+    }
+    lifecycle.record(
+      {
+        stage: "act",
+        status: event.ok ? "success" : "failed",
+        title: event.ok ? "行动已送达表现层" : "行动未执行",
+        detail: event.actionId
+          ? event.ok
+            ? `执行 ${event.actionId}`
+            : `${event.actionId} · ${event.reason ?? "已拦截"}`
+          : event.reason ?? "没有动作",
+        ...(event.actionId ? { actionId: event.actionId } : {}),
+        ...(event.reason ? { reason: event.reason } : {}),
+      },
+      actor,
+    );
+  }
 
   let lastProactive: ProactiveStatus["last"];
   let proactiveBusy = false;
@@ -779,6 +898,41 @@ function boot(): void {
         durationMs: 6_000,
       });
     },
+    onLifecycle: (event) => {
+      const actor = lifecycleActor();
+      if (event.kind === "user") {
+        lifecycle.record(
+          {
+            stage: "chat",
+            status: "success",
+            title: "收到你的消息",
+            detail: event.text,
+          },
+          actor,
+        );
+      } else if (event.kind === "reply") {
+        lifecycle.record(
+          {
+            stage: "act",
+            status: "success",
+            title: "角色回复并送上气泡",
+            detail: event.text,
+          },
+          actor,
+        );
+      } else {
+        lifecycle.record(
+          {
+            stage: "chat",
+            status: "failed",
+            title: "对话未完成",
+            detail: event.reason,
+            reason: event.reason,
+          },
+          actor,
+        );
+      }
+    },
   });
   const chatView = async (): Promise<ChatView> => {
     const actor = currentActor();
@@ -806,12 +960,13 @@ function boot(): void {
       .listCharacters()
       .map((role) => {
         const persona = role.personaId ? characterProfiles.getPersona(role.personaId) : undefined;
+        const identity = characterProfiles.identityForRole(role.id);
         return {
           roleId: role.id,
           packageId: role.packageId,
           packageName: names.get(role.packageId) ?? role.packageId,
           ...(persona ? { personaId: persona.id, personaName: persona.name, personaType: personaType(persona.profile) } : {}),
-          ...(role.identityName ? { identityName: role.identityName } : {}),
+          ...(identity ? { identityId: identity.id, identityName: identity.name } : {}),
           active: role.id === activeId,
           createdAt: role.createdAt,
         };
@@ -825,47 +980,303 @@ function boot(): void {
     const role = currentRole();
     if (!role) return undefined;
     const persona = role.personaId ? characterProfiles.getPersona(role.personaId) : undefined;
+    const identity = characterProfiles.identityForRole(role.id);
     return {
       roleId: role.id,
+      ...(identity ? { identityId: identity.id } : {}),
       packageId: role.packageId,
       characterName: view.name,
       ...(persona ? { personaName: persona.name, personaType: personaType(persona.profile) } : {}),
-      ...(role.identityName ? { name: role.identityName } : {}),
-      ...(role.identityTitle ? { title: role.identityTitle } : {}),
-      ...(role.identityDescription ? { description: role.identityDescription } : {}),
-      ...(role.identityStyle ? { style: role.identityStyle } : {}),
-      ...(role.identityUpdatedAt ? { updatedAt: role.identityUpdatedAt } : {}),
+      ...(identity ? { name: identity.name } : {}),
+      ...(identity?.title ? { title: identity.title } : {}),
+      ...(identity?.description ? { description: identity.description } : {}),
+      ...(identity?.style ? { style: identity.style } : {}),
+      ...(identity ? { updatedAt: identity.updatedAt } : {}),
     };
   };
+
+  const identityProfileViews = (): IdentityProfileView[] =>
+    characterProfiles.listIdentityProfiles().map((identity) => ({
+      id: identity.id,
+      name: identity.name,
+      ...(identity.title ? { title: identity.title } : {}),
+      ...(identity.description ? { description: identity.description } : {}),
+      ...(identity.style ? { style: identity.style } : {}),
+      createdAt: identity.createdAt,
+      updatedAt: identity.updatedAt,
+    }));
 
   const capabilityOverview = (): CapabilityOverview => {
     const role = currentRole();
     const authorizationsForRole = role ? authorizations.list(role.id) : [];
+    const availableAuthorizations = authorizationsForRole.filter(
+      (item) => item.status === "available",
+    ).length;
+    const consumedAuthorizations = authorizationsForRole.filter(
+      (item) => item.status === "consumed",
+    ).length;
+    const facts = systemFacts.snapshot();
+    const countFacts = (kind: "time" | "idle" | "returned") =>
+      facts.filter((fact) => fact.kind === kind).length;
+    const actionCopy: Record<
+      string,
+      { description: string; component: string; origin: "lumi" | "mcp" }
+    > = {
+      "bubble.say": {
+        description: "通过唯一表现协调器说一句话，不直接触碰其他应用。",
+        component: "表现协调器",
+        origin: "lumi",
+      },
+      "pet.approach": {
+        description: "让桌面角色靠近一些，仍受交互和静默状态约束。",
+        component: "表现协调器",
+        origin: "lumi",
+      },
+      "pet.retreat": {
+        description: "退回边缘，给用户留出空间。",
+        component: "表现协调器",
+        origin: "lumi",
+      },
+      "pet.play": {
+        description: "播放一段自主动作，不产生外部写入。",
+        component: "表现协调器",
+        origin: "lumi",
+      },
+      "window.observe": {
+        description: "只截取已授权目标窗口，生成短期观察摘要，不退回整屏。",
+        component: "窗口观察网关",
+        origin: "mcp",
+      },
+    };
+    const servers = mcpConfig.list();
     return {
-      facts: systemFacts.snapshot().map((fact) => ({
-        id: fact.id,
-        kind: fact.kind,
-        summary: fact.summary,
-        observedAt: fact.observedAt,
-        expiresAt: fact.expiresAt,
-      })),
-      actions: BUILTIN_ACTIONS.map((action) => ({
-        id: action.id,
-        label: action.label,
-        kind: action.kind,
-        requiresAuthorization: action.requiresAuthorization,
-        available: true,
-      })),
+      sources: [
+        {
+          id: "system.clock",
+          name: "系统时间",
+          kind: "system",
+          category: "default",
+          layer: "lumi",
+          provider: "Lumi 系统事实",
+          description: "当前本地时间与时段，由系统时钟生成，默认只读提供。",
+          status: "active",
+          detail: `${countFacts("time")} 条有效事实 · 随判断自动更新`,
+          requiresAuthorization: false,
+        },
+        {
+          id: "system.idle",
+          name: "空闲状态",
+          kind: "system",
+          category: "default",
+          layer: "lumi",
+          provider: "Lumi 系统事实",
+          description: "系统空闲时长；超过阈值才产生短期事实。",
+          status: "active",
+          detail: `${countFacts("idle")} 条有效事实 · 不保存输入内容`,
+          requiresAuthorization: false,
+        },
+        {
+          id: "system.returned",
+          name: "回到桌面",
+          kind: "system",
+          category: "default",
+          layer: "lumi",
+          provider: "Lumi 系统事实",
+          description: "解锁或恢复后产生“刚回来”的短暂机会。",
+          status: "active",
+          detail: `${countFacts("returned")} 条有效事实 · 到期自动消失`,
+          requiresAuthorization: false,
+        },
+        {
+          id: "window.observe",
+          name: "已授权窗口",
+          kind: "window",
+          category: "extension",
+          layer: "mcp",
+          provider: "本机窗口观察网关",
+          description: "只读取单次授权的目标窗口，画面不落盘，失败不退回整屏。",
+          status: "ready",
+          detail: `可用授权 ${availableAuthorizations} 次 · 仅生命周期观察节点调用`,
+          requiresAuthorization: true,
+          interfaceName: "window.observe",
+        },
+        {
+          id: "application.context",
+          name: "应用上下文",
+          kind: "application",
+          category: "extension",
+          layer: "extension",
+          provider: "开放扩展接口",
+          description: "通过只读事实扩展接入应用状态，不暴露原始工具或任意读取。",
+          status: "extensible",
+          detail: "扩展接口已开放 · 等待 MCP 来源接入",
+          requiresAuthorization: true,
+          interfaceName: "lingwu.source/1",
+        },
+        {
+          id: "web.page",
+          name: "网页内容",
+          kind: "web",
+          category: "extension",
+          layer: "extension",
+          provider: "开放扩展接口",
+          description: "用户授权的页面摘要以短期事实进入，不从后台静默抓取。",
+          status: "extensible",
+          detail: "扩展接口已开放 · 尚未接入",
+          requiresAuthorization: true,
+          interfaceName: "lingwu.source/1",
+        },
+        {
+          id: "agent.session",
+          name: "Agent 会话",
+          kind: "agent",
+          category: "extension",
+          layer: "extension",
+          provider: "Agent 接入插件",
+          description: "Agent 自己维护连接和证据来源，灵坞只接收统一状态事实。",
+          status: "extensible",
+          detail: "Agent 插件接口已存在 · 由各 Agent 接入",
+          requiresAuthorization: true,
+          interfaceName: "lingwu.agent-event/1",
+        },
+      ],
+      components: [
+        {
+          id: "presentation",
+          name: "表现协调器",
+          role: "唯一表现出口",
+          description: "统一调度气泡与动作；Agent 必达提示优先，主动表达不覆盖、不重复。",
+          source: "Lumi 内置组件",
+          state: "ready",
+        },
+        {
+          id: "decision",
+          name: "主动裁决器",
+          role: "决策守卫",
+          description: "先检查硬条件，再应用一次性格阈值，最后只产出一个行动或不行动结果。",
+          source: "Lumi 内置组件 · core 纯规则",
+          state: "ready",
+        },
+        {
+          id: "executor",
+          name: "动作执行器",
+          role: "能力执行",
+          description: "执行已登记动作；需要授权的动作必须在调用前通过一次性授权守卫。",
+          source: "Lumi 内置组件",
+          state: "ready",
+        },
+        {
+          id: "authorization",
+          name: "一次性授权守卫",
+          role: "权限门",
+          description: "授权绑定当前数字人与目标窗口，原子消耗；过期、撤销或窗口失效即拒绝。",
+          source: "Lumi 内置组件",
+          state: "ready",
+        },
+        {
+          id: "lifecycle",
+          name: "生命周期观察器",
+          role: "可解释性",
+          description: "记录观察、理解、裁决、行动的输入输出与 token；四个节点可分别配置。",
+          source: "Lumi 内置组件 · 本次运行内存",
+          state: "ready",
+        },
+      ],
+      facts: facts.map((fact) => {
+        const source =
+          fact.kind === "time"
+            ? { id: "system.clock", name: "系统时间" }
+            : fact.kind === "idle"
+              ? { id: "system.idle", name: "空闲状态" }
+              : { id: "system.returned", name: "回到桌面" };
+        return {
+          id: fact.id,
+          kind: fact.kind,
+          summary: fact.summary,
+          observedAt: fact.observedAt,
+          expiresAt: fact.expiresAt,
+          sourceId: source.id,
+          sourceName: source.name,
+        };
+      }),
+      actions: BUILTIN_ACTIONS.map((action) => {
+        const copy = actionCopy[action.id] ?? {
+          description: "已登记的 Lumi 动作。",
+          component: "动作执行器",
+          origin: "lumi" as const,
+        };
+        return {
+          id: action.id,
+          label: action.label,
+          kind: action.kind,
+          description: copy.description,
+          origin: copy.origin,
+          component: copy.component,
+          requiresAuthorization: action.requiresAuthorization,
+          available: true,
+        };
+      }),
       window: {
-        available: authorizationsForRole.filter((item) => item.status === "available").length,
-        consumed: authorizationsForRole.filter((item) => item.status === "consumed").length,
+        available: availableAuthorizations,
+        consumed: consumedAuthorizations,
         captureReady: true,
       },
       mcp: {
         official: { name: "本机窗口观察网关", status: "ready" },
-        thirdParty: false,
+        thirdParty: servers.length > 0,
+        customConfig: true,
+        servers,
       },
     };
+  };
+
+  const lifecycleStatus = async (): Promise<LifecycleStatus> => {
+    const base = lifecycle.status(settings.all().lifecycleObservers);
+    const modelStatus = await model.getStatus();
+    const role = currentRole();
+    const persona = role?.personaId ? characterProfiles.getPersona(role.personaId) : undefined;
+    const identity = role ? characterProfiles.identityForRole(role.id) : undefined;
+    const authorizationCount = role
+      ? authorizations.list(role.id).filter((item) => item.status === "available").length
+      : 0;
+    const modelCap = (key: "text" | "structured" | "vision"): string => {
+      const statusWord = modelStatus.capabilities[key].status;
+      return statusWord === "verified" ? "已验证" : statusWord === "failed" ? "未通过" : "未检查";
+    };
+    const observers: LifecycleObserverView[] = base.observers.map((observer) => {
+      switch (observer.stage) {
+        case "observe":
+          return {
+            ...observer,
+            source: `系统事实 ${systemFacts.snapshot().length} 条 + 可用授权 ${authorizationCount} 次`,
+            input: "有效事实、授权目标与有效期",
+          };
+        case "model":
+          return {
+            ...observer,
+            source: modelStatus.config?.model
+              ? `${modelStatus.config.model} · ${modelStatus.config.baseUrl}`
+              : "尚未配置用户模型",
+            input: `文本 ${modelCap("text")} · 结构化 ${modelCap("structured")} · 视觉 ${modelCap("vision")}`,
+          };
+        case "decide":
+          return {
+            ...observer,
+            source: persona
+              ? `${persona.name} · ${personaType(persona.profile)}`
+              : "未绑定性格",
+            input: `${identity ? `身份 ${identity.name} · ` : ""}模型方案、规则版本与硬条件`,
+          };
+        case "act":
+          return {
+            ...observer,
+            source: "Lumi 表现协调器 · Agent 必达提示优先",
+            input: `已登记动作 ${BUILTIN_ACTIONS.length} 个 · 可用授权 ${authorizationCount} 次`,
+          };
+      }
+      return observer;
+    });
+    return { ...base, observers };
   };
 
   /** 安装成功后，如果换的正是当前角色，直接把内存里的资源换掉，避免画面停在旧包。 */
@@ -1013,6 +1424,7 @@ function boot(): void {
     charactersRoot,
     getSettings: () => settings.all(),
     applySettings: (patch) => {
+      if (patch.appearance) settings.setAppearance(patch.appearance);
       if (patch.theme && isThemePref(patch.theme)) settings.setTheme(patch.theme);
       if (patch.skin && isSkinPref(patch.skin)) settings.setSkin(patch.skin);
       if (patch.pattern && isPatternPref(patch.pattern)) settings.setPattern(patch.pattern);
@@ -1172,8 +1584,10 @@ function boot(): void {
       model: await model.getStatus(),
       capabilities: capabilityOverview(),
       identity: identityView(),
+      identityProfiles: identityProfileViews(),
       proactive: proactiveStatus(),
       roleInstances: roleInstanceList(base.characters),
+      lifecycle: await lifecycleStatus(),
       perception: perception?.snapshot(),
       agents: agentState,
       appUpdate: appUpdate.status(),
@@ -1294,6 +1708,7 @@ function boot(): void {
 
     await settings.load();
     await characterProfiles.load();
+    await mcpConfig.load();
     await authorizations.load();
     await agentPluginLifecycle.init();
     await updates.init();
@@ -1399,8 +1814,10 @@ function boot(): void {
           model: await model.getStatus(),
           capabilities: capabilityOverview(),
           identity: identityView(),
+          identityProfiles: identityProfileViews(),
           proactive: proactiveStatus(),
           roleInstances: roleInstanceList(await listCharacters()),
+          lifecycle: await lifecycleStatus(),
         };
       },
     });
@@ -1630,6 +2047,18 @@ function boot(): void {
     };
     const result = await windowObserver.observe(decision);
     if (!result.ok) {
+      lifecycle.record(
+        {
+          stage: "observe",
+          status: "failed",
+          title: "手动观察未完成",
+          detail: result.message ?? result.reason,
+          target: authorization.target,
+          reason: result.reason,
+          actionId: "window.observe",
+        },
+        lifecycleActor(),
+      );
       return {
         ok: false,
         code: result.reason,
@@ -1643,6 +2072,24 @@ function boot(): void {
       expiresAt: result.observation.expiresAt,
       ...(result.observation.image ? { image: result.observation.image } : {}),
     };
+    lifecycle.observe({
+      target: result.observation.target,
+      summary: result.observation.summary,
+      observedAt: result.observation.observedAt,
+      expiresAt: result.observation.expiresAt,
+      ...(result.observation.image ? { bytes: result.observation.image.byteLength } : {}),
+    });
+    lifecycle.record(
+      {
+        stage: "observe",
+        status: "success",
+        title: "手动观察到窗口画面",
+        detail: result.observation.summary,
+        target: result.observation.target,
+        actionId: "window.observe",
+      },
+      lifecycleActor(),
+    );
     void panel?.pushStatus();
     return { ok: true, observation: observationView(latestObservation, await windowNames()) };
   });
@@ -1665,7 +2112,21 @@ function boot(): void {
       actionId: "window.observe",
       target,
     });
-    return authorizationView(authorization, await windowNames());
+    const names = await windowNames();
+    const view = authorizationView(authorization, names);
+    lifecycle.record(
+      {
+        stage: "observe",
+        status: "success",
+        title: "配置一次性窗口授权",
+        detail: `已允许观察「${view.targetName ?? target}」一次；角色选择不观察时不会消耗`,
+        target,
+        ...(view.targetName ? { targetName: view.targetName } : {}),
+        actionId: "window.observe",
+      },
+      lifecycleActor(),
+    );
+    return view;
   });
 
   ipcMain.handle("authorization:revoke", async (_e, raw: unknown): Promise<AuthorizationView | undefined> => {
@@ -1676,7 +2137,21 @@ function boot(): void {
     if (!current || current.characterId !== roleId) throw new Error("授权不属于当前角色");
     const revoked = await authorizations.revoke(id);
     if (!revoked) return undefined;
-    return authorizationView(revoked, await windowNames());
+    const names = await windowNames();
+    const view = authorizationView(revoked, names);
+    lifecycle.record(
+      {
+        stage: "observe",
+        status: "skipped",
+        title: "撤销窗口授权",
+        detail: `「${view.targetName ?? revoked.target}」不会再被观察`,
+        target: revoked.target,
+        ...(view.targetName ? { targetName: view.targetName } : {}),
+        actionId: "window.observe",
+      },
+      lifecycleActor(),
+    );
+    return view;
   });
 
   ipcMain.handle("debug:status", () => status());
@@ -1724,10 +2199,40 @@ function boot(): void {
   });
 
   ipcMain.handle("settings:appearance", async (_e, patch: unknown) => {
+    let appearanceBefore: ReturnType<typeof settings.all>["appearance"] | undefined;
     if (patch && typeof patch === "object" && !Array.isArray(patch)) {
-      const next = patch as { skin?: unknown; pattern?: unknown };
+      const next = patch as {
+        skin?: unknown;
+        pattern?: unknown;
+        themeId?: unknown;
+        mode?: unknown;
+        accentId?: unknown;
+        density?: unknown;
+        motion?: unknown;
+      };
       if (isSkinPref(next.skin)) settings.setSkin(next.skin);
       if (isPatternPref(next.pattern)) settings.setPattern(next.pattern);
+      if (
+        next.themeId !== undefined ||
+        next.mode !== undefined ||
+        next.accentId !== undefined ||
+        next.density !== undefined ||
+        next.motion !== undefined
+      ) {
+        appearanceBefore = settings.all().appearance;
+        settings.setAppearance({
+          themeId: next.themeId as never,
+          mode: next.mode as never,
+          accentId: typeof next.accentId === "string" ? next.accentId : undefined,
+          density: next.density as never,
+          motion: next.motion as never,
+        });
+        const changed = JSON.stringify(appearanceBefore) !== JSON.stringify(settings.all().appearance);
+        if (changed && !(await settings.flush())) {
+          settings.restoreAppearance(appearanceBefore);
+          panel?.toast("外观未保存，已保留原来的设置", "error");
+        }
+      }
     }
     await panel?.pushStatus();
     return status();
@@ -1794,6 +2299,86 @@ function boot(): void {
     if (typeof on === "boolean") settings.setProactive(on);
     await panel?.pushStatus();
     return status();
+  });
+
+  ipcMain.handle(
+    "settings:lifecycle-observer",
+    async (_e, stageRaw: unknown, patchRaw: unknown): Promise<DebugStatus> => {
+      const stages: readonly LifecycleObserverStage[] = ["observe", "model", "decide", "act"];
+      if (
+        typeof stageRaw !== "string" ||
+        !(stages as readonly string[]).includes(stageRaw)
+      ) {
+        throw new Error("生命周期节点不合法");
+      }
+      const stage = stageRaw as LifecycleObserverStage;
+      const raw =
+        patchRaw && typeof patchRaw === "object" && !Array.isArray(patchRaw)
+          ? (patchRaw as Record<string, unknown>)
+          : {};
+      const patch: {
+        enabled?: boolean;
+        detail?: "summary" | "full";
+      } = {};
+      if (typeof raw.enabled === "boolean") patch.enabled = raw.enabled;
+      if (raw.detail === "summary" || raw.detail === "full") patch.detail = raw.detail;
+      settings.setLifecycleObserver(stage, patch);
+      await panel?.pushStatus();
+      return status();
+    },
+  );
+
+  ipcMain.handle("mcp:add", async (_e, raw: unknown): Promise<DebugStatus> => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error("MCP 配置格式不合法");
+    }
+    const input = raw as Record<string, unknown>;
+    await mcpConfig.add({
+      name: typeof input.name === "string" ? input.name : "",
+      transport: input.transport === "stdio" ? "stdio" : "http",
+      endpoint: typeof input.endpoint === "string" ? input.endpoint : "",
+      ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
+    });
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle(
+    "mcp:update",
+    async (_e, idRaw: unknown, raw: unknown): Promise<DebugStatus> => {
+      const id = typeof idRaw === "string" ? idRaw.trim() : "";
+      if (!id) throw new Error("缺少 MCP 配置 id");
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("MCP 配置格式不合法");
+      }
+      const input = raw as Record<string, unknown>;
+      const patch: McpServerPatch = {};
+      if (typeof input.name === "string") patch.name = input.name;
+      if (input.transport === "http" || input.transport === "stdio") {
+        patch.transport = input.transport;
+      }
+      if (typeof input.endpoint === "string") patch.endpoint = input.endpoint;
+      if (typeof input.enabled === "boolean") patch.enabled = input.enabled;
+      await mcpConfig.update(id, patch);
+      await panel?.pushStatus();
+      return status();
+    },
+  );
+
+  ipcMain.handle("mcp:remove", async (_e, idRaw: unknown): Promise<DebugStatus> => {
+    const id = typeof idRaw === "string" ? idRaw.trim() : "";
+    if (!id) throw new Error("缺少 MCP 配置 id");
+    await mcpConfig.remove(id);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("mcp:verify", async (_e, idRaw: unknown): Promise<McpVerificationResult> => {
+    const id = typeof idRaw === "string" ? idRaw.trim() : "";
+    if (!id) throw new Error("缺少 MCP 配置 id");
+    const server = mcpConfig.list().find((item) => item.id === id);
+    if (!server) throw new Error("MCP 配置不存在");
+    return verifyMcpServer(server);
   });
 
   ipcMain.handle("proactive:pause", async (_e, paused: unknown): Promise<DebugStatus> => {
@@ -2184,6 +2769,16 @@ function boot(): void {
     settings.setActiveRoleId(role.id);
     await ensureCurrentRole();
     pet?.send({ type: "set-playback", playing: true });
+    const identity = characterProfiles.identityForRole(role.id);
+    lifecycle.record(
+      {
+        stage: "system",
+        status: "success",
+        title: "切换当前数字人",
+        detail: `${loaded.view.name}${identity ? ` · ${identity.name}` : ""}`,
+      },
+      { id: role.id, ...(identity ? { name: identity.name } : {}) },
+    );
     await panel?.pushStatus();
     return status();
   });
@@ -2199,6 +2794,97 @@ function boot(): void {
       settings.setActiveRoleId(undefined);
       await ensureCurrentRole();
     }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("roles:bind-package", async (_e, roleIdRaw: unknown, packageRaw: unknown) => {
+    const roleId = typeof roleIdRaw === "string" ? roleIdRaw.trim() : "";
+    const packageId = typeof packageRaw === "string" ? packageRaw.trim() : "";
+    const role = roleId ? characterProfiles.getCharacterById(roleId) : undefined;
+    if (!role) throw new Error("角色实例不存在");
+    const loaded = await loadById(packageId);
+    if (!loaded) throw new Error("角色包不存在或无法读取");
+    const wasActive = currentRole()?.id === role.id;
+    await characterProfiles.bindPackageToCharacter(role.id, packageId);
+    if (wasActive) {
+      host.setCharacter(loaded);
+      settings.setCharacterId(loaded.view.id);
+      await ensureCurrentRole();
+      pet?.send({ type: "set-playback", playing: true });
+    }
+    lifecycle.record(
+      {
+        stage: "system",
+        status: "success",
+        title: "切换数字人角色包",
+        detail: loaded.view.name,
+      },
+      lifecycleActor(),
+    );
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("identity:create", async (_e, raw: unknown): Promise<string> => {
+    const input = raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+    const patch: IdentityPatch = {};
+    for (const key of ["name", "title", "description", "style"] as const) {
+      if (typeof input[key] === "string") patch[key] = input[key];
+    }
+    if (!patch.name?.trim()) patch.name = "新身份";
+    const identity = await characterProfiles.createIdentityProfile(patch);
+    await panel?.pushStatus();
+    return identity.id;
+  });
+
+  ipcMain.handle("identity:update", async (_e, identityIdRaw: unknown, raw: unknown) => {
+    const identityId = typeof identityIdRaw === "string" ? identityIdRaw.trim() : "";
+    if (!identityId) throw new Error("缺少身份配置");
+    const input = raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+    const patch: IdentityPatch = {};
+    for (const key of ["name", "title", "description", "style"] as const) {
+      if (typeof input[key] === "string") patch[key] = input[key];
+    }
+    const identity = await characterProfiles.updateIdentityProfile(identityId, patch);
+    lifecycle.record(
+      {
+        stage: "system",
+        status: "success",
+        title: "更新身份配置",
+        detail: identity.name,
+      },
+      lifecycleActor(),
+    );
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("identity:delete", async (_e, identityIdRaw: unknown) => {
+    const identityId = typeof identityIdRaw === "string" ? identityIdRaw.trim() : "";
+    if (!identityId) throw new Error("缺少身份配置");
+    await characterProfiles.deleteIdentityProfile(identityId);
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("roles:bind-identity", async (_e, roleIdRaw: unknown, identityIdRaw: unknown) => {
+    const roleId = typeof roleIdRaw === "string" ? roleIdRaw.trim() : "";
+    if (!roleId) throw new Error("缺少数字人实例");
+    if (
+      identityIdRaw !== null &&
+      (typeof identityIdRaw !== "string" || !identityIdRaw.trim())
+    ) {
+      throw new Error("身份配置不合法");
+    }
+    await characterProfiles.bindIdentityToCharacter(
+      roleId,
+      identityIdRaw === null ? null : identityIdRaw.trim(),
+    );
     await panel?.pushStatus();
     return status();
   });
@@ -2244,6 +2930,19 @@ function boot(): void {
     }
     await characterProfiles.bindPersona(
       packageId,
+      personaId === null ? null : personaId.trim(),
+    );
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("roles:bind-persona", async (_e, roleId: unknown, personaId: unknown) => {
+    if (typeof roleId !== "string" || !roleId.trim()) throw new Error("缺少数字人实例");
+    if (personaId !== null && (typeof personaId !== "string" || !personaId.trim())) {
+      throw new Error("性格档案不合法");
+    }
+    await characterProfiles.bindPersonaToCharacter(
+      roleId.trim(),
       personaId === null ? null : personaId.trim(),
     );
     await panel?.pushStatus();
@@ -2404,6 +3103,15 @@ function boot(): void {
       if (typeof input[key] === "string") patch[key] = input[key];
     }
     await characterProfiles.updateIdentityForRole(role.id, patch);
+    lifecycle.record(
+      {
+        stage: "system",
+        status: "success",
+        title: "更新数字人身份",
+        detail: patch.name ? `身份名：${patch.name}` : "身份设定已保存",
+      },
+      lifecycleActor(),
+    );
     return status();
   });
 
@@ -2411,6 +3119,16 @@ function boot(): void {
     await model.checkCapability(capability, image);
     void panel?.pushStatus();
     return status();
+  });
+
+  ipcMain.handle("model:connection", async (_e, image: unknown) => {
+    await model.checkConnection(image);
+    void panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("model:list-models", async (_e, input: unknown) => {
+    return model.listModels(input);
   });
 
   ipcMain.handle("update:check", () =>
@@ -2748,9 +3466,27 @@ async function runUiAudit(opts: { outDir: string; panel: DevPanel | undefined })
   }
 
   const probe = await readFile(path.join(appRoot, "scripts", "ui-probe.js"), "utf8");
-  const views: PanelView[] = ["panel", "chat", "library", "tree", "identity", "plugins", "scenes", "capabilities", "settings"];
+  const views: PanelView[] = ["panel", "chat", "library", "tree", "plugins", "scenes", "capabilities", "settings"];
   const report: Record<string, unknown>[] = [];
+  const waitForActiveView = async (expected: PanelView, timeoutMs = 2000): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const active = await panel.evaluate(`document.body.dataset.view === ${JSON.stringify(expected)}`);
+      if (active) return true;
+      await wait(50);
+    }
+    return false;
+  };
+  const switchAuditView = async (view: PanelView): Promise<void> => {
+    await panel.setView(view);
+    if (await waitForActiveView(view)) return;
+    await panel.setView(view);
+    if (await waitForActiveView(view)) return;
+    const actual = await panel.evaluate(`document.body.dataset.view || ""`);
+    throw new Error(`切页失败：期望 ${view}，当前 ${String(actual)}`);
+  };
 
+  panel.isolatePointerForAudit();
   panel.open("panel");
   await wait(1000);
 
@@ -2762,7 +3498,7 @@ async function runUiAudit(opts: { outDir: string; panel: DevPanel | undefined })
   })()`);
 
   for (const view of views) {
-    panel.setView(view);
+    await switchAuditView(view);
     await wait(650);
     // 状态树默认是收起的：展开第一条分支，让详情区也进入测量。
     if (view === "tree") {
@@ -2779,8 +3515,24 @@ ${probe}
     report.push({ view, data });
   }
 
+  // 角色页的四个侧边栏 Tab 各自量一遍：身份、性格、角色包、数字人有不同布局。
+  await switchAuditView("library");
+  await wait(250);
+  for (const tab of ["packs", "personas", "identity", "digital-humans"]) {
+    await panel.evaluate(
+      `document.querySelector('[data-role-tab="${tab}"]')?.click(), true`,
+    );
+    await wait(250);
+    const data = await panel.evaluate(`(() => {
+${probe}
+})()`);
+    const png = await panel.capturePng();
+    if (png) await writeFile(path.join(opts.outDir, `library-${tab}.png`), png);
+    report.push({ view: `library/${tab}`, activeView: "library", data });
+  }
+
   // 新增的设置分类也要量：默认只落在首屏，模型页有独立输入、状态卡与能力按钮。
-  panel.setView("settings");
+  await switchAuditView("settings");
   await wait(250);
   await panel.evaluate(
     `document.querySelector('[data-settings-tab="model"]')?.click(), true`,

@@ -19,6 +19,7 @@ import type {
   DebugBridge,
   DebugStatus,
   ModelStatus,
+  McpVerificationResult,
   PanelView,
   PatternPref,
   PersonaUpdate,
@@ -27,6 +28,7 @@ import type {
   ThemePref,
   UnifiedState,
 } from "../../shared/ipc";
+import { migrateLegacyAppearance, normalizeAppearance } from "../../shared/appearance";
 import {
   PERSONA_DIMENSIONS,
   PERSONA_PRESETS,
@@ -302,6 +304,7 @@ function initialStatus(
 ): DebugStatus {
   const persona = createPersonaProfile("ENFP");
   const steady = createPersonaProfile("ISTJ");
+  const now = Date.now();
   return {
     view,
     state: "offline",
@@ -322,6 +325,7 @@ function initialStatus(
       actionId: ACTIONS.idle![0]!.id,
     },
     settings: {
+      appearance: migrateLegacyAppearance(theme, skin, true),
       theme,
       skin,
       pattern,
@@ -365,6 +369,399 @@ function initialStatus(
       { at: Date.now() - 900, from: "thinking", to: "idle", reason: "preview" },
     ],
     characters: [SUMMARY],
+    roleInstances: [
+      {
+        roleId: "preview-role",
+        packageId: SUMMARY.id,
+        packageName: SUMMARY.name,
+        personaId: "preview-persona-enfp",
+        personaName: "好奇联结",
+        personaType: "ENFP",
+        identityId: "preview-identity-xiaofei",
+        identityName: "小肥",
+        active: true,
+        createdAt: now - 86_400_000 * 3,
+      },
+      {
+        roleId: "preview-role-2",
+        packageId: SUMMARY.id,
+        packageName: SUMMARY.name,
+        personaId: "preview-persona-istj",
+        personaName: "稳当执行",
+        personaType: "ISTJ",
+        identityId: "preview-identity-wenwen",
+        identityName: "稳稳",
+        active: false,
+        createdAt: now - 3_600_000,
+      },
+    ],
+    identityProfiles: [
+      {
+        id: "preview-identity-xiaofei",
+        name: "小肥",
+        title: "桌面上的小邻居",
+        description: "住在桌面右下角，喜欢在我专注时安静陪着，也偶尔冒个泡。",
+        style: "温和、好奇、句子短一点，不催促。",
+        createdAt: now - 86_400_000 * 12,
+        updatedAt: now - 7_200_000,
+      },
+      {
+        id: "preview-identity-wenwen",
+        name: "稳稳",
+        title: "把小事收好的搭档",
+        description: "不急着给建议，先确认眼前的事情有没有被好好收住。",
+        style: "简洁、可靠，偶尔提醒休息。",
+        createdAt: now - 86_400_000 * 5,
+        updatedAt: now - 3_600_000,
+      },
+    ],
+    identity: {
+      roleId: "preview-role",
+      identityId: "preview-identity-xiaofei",
+      packageId: SUMMARY.id,
+      characterName: SUMMARY.name,
+      personaName: "好奇联结",
+      personaType: "ENFP",
+      name: "小肥",
+      title: "桌面上的小邻居",
+      description: "住在桌面右下角，喜欢在我专注时安静陪着，也偶尔冒个泡。",
+      style: "温和、好奇、句子短一点，不催促。",
+      updatedAt: now - 7_200_000,
+    },
+    capabilities: {
+      sources: [
+        {
+          id: "system.time",
+          name: "系统时间",
+          kind: "system",
+          category: "default",
+          layer: "lumi",
+          provider: "Lumi 系统观察",
+          description: "提供当前本地时间与日期，用于理解作息与时机。",
+          status: "active",
+          detail: "默认开启，只读，进程内直接读取",
+          requiresAuthorization: false,
+        },
+        {
+          id: "system.idle",
+          name: "空闲状态",
+          kind: "system",
+          category: "default",
+          layer: "lumi",
+          provider: "Lumi 系统观察",
+          description: "判断用户是否离开或刚回到桌面，不读取键盘输入。",
+          status: "active",
+          detail: "默认开启，只读，只提供空闲时长与返回事件",
+          requiresAuthorization: false,
+        },
+        {
+          id: "system.returned",
+          name: "回到桌面",
+          kind: "system",
+          category: "default",
+          layer: "lumi",
+          provider: "Lumi 系统观察",
+          description: "捕捉从离开到返回桌面的确定性机会。",
+          status: "active",
+          detail: "默认开启，只读，仅在本次会话内有效",
+          requiresAuthorization: false,
+        },
+        {
+          id: "window.authorized",
+          name: "已授权窗口",
+          kind: "window",
+          category: "extension",
+          layer: "mcp",
+          provider: "lingwu-window · 官方 MCP 网关",
+          description: "查看你绑定并授权的一次窗口画面，由生命周期观察节点调用。",
+          status: "ready",
+          detail: "已接入，只截指定窗口，不退回整屏",
+          requiresAuthorization: true,
+          interfaceName: "lumi.source.window@1",
+        },
+        {
+          id: "application.context",
+          name: "应用上下文",
+          kind: "application",
+          category: "extension",
+          layer: "extension",
+          provider: "只读来源扩展接口",
+          description: "未来可读取当前应用名称、文档标题等最小上下文。",
+          status: "extensible",
+          detail: "接口已预留，尚未接入具体应用适配器",
+          requiresAuthorization: true,
+          interfaceName: "lumi.source.application@1",
+        },
+        {
+          id: "web.page",
+          name: "网页内容",
+          kind: "web",
+          category: "extension",
+          layer: "extension",
+          provider: "只读来源扩展接口",
+          description: "未来可读取用户主动授权的页面摘要。",
+          status: "extensible",
+          detail: "接口已预留，浏览器来源不在当前版本开放",
+          requiresAuthorization: true,
+          interfaceName: "lumi.source.web@1",
+        },
+        {
+          id: "agent.sessions",
+          name: "Agent 会话",
+          kind: "agent",
+          category: "extension",
+          layer: "extension",
+          provider: "Agent 接入插件",
+          description: "读取已链接 Agent 的统一会话状态与关注焦点。",
+          status: "extensible",
+          detail: "由各 Agent 连接插件维护，其他 Agent 按同一事件模型接入",
+          requiresAuthorization: false,
+          interfaceName: "lumi.source.agent@1",
+        },
+      ],
+      components: [
+        {
+          id: "orchestrator",
+          name: "表现协调器",
+          role: "唯一表现出口",
+          description: "合并桌宠气泡、动作与面板展示，避免旧路径和主动链路重复发言。",
+          source: "Lumi 内置组件",
+          state: "ready",
+        },
+        {
+          id: "decision",
+          name: "主动裁决器",
+          role: "硬条件 + 性格一次裁决",
+          description: "先检查授权、有效期与能力，再按性格权重决定行动或明确不行动。",
+          source: "Lumi 内置组件",
+          state: "ready",
+        },
+        {
+          id: "executor",
+          name: "动作执行器",
+          role: "执行已登记动作",
+          description: "只执行通过裁决且已经登记的动作，不替模型创造能力。",
+          source: "Lumi 内置组件",
+          state: "ready",
+        },
+        {
+          id: "authorization",
+          name: "一次性授权守卫",
+          role: "绑定数字人与目标窗口",
+          description: "只在真正开始观察时原子消耗授权，撤销、失效或切换角色后拒绝旧结果。",
+          source: "Lumi 内置组件",
+          state: "ready",
+        },
+        {
+          id: "observers",
+          name: "生命周期观察器",
+          role: "记录而不改变结果",
+          description: "在观察、模型、裁决、行动四个节点解释输入输出；可关闭或只保留摘要。",
+          source: "Lumi 内置组件",
+          state: "ready",
+        },
+      ],
+      facts: [
+        {
+          id: "time",
+          kind: "time",
+          summary: "现在 14:32",
+          observedAt: now - 20_000,
+          expiresAt: now + 40_000,
+          sourceId: "system.time",
+          sourceName: "系统时间",
+        },
+        {
+          id: "idle",
+          kind: "idle",
+          summary: "用户已空闲 3 分钟",
+          observedAt: now - 10_000,
+          expiresAt: now + 50_000,
+          sourceId: "system.idle",
+          sourceName: "空闲状态",
+        },
+        {
+          id: "returned",
+          kind: "returned",
+          summary: "用户刚回到桌面",
+          observedAt: now - 5_000,
+          expiresAt: now + 55_000,
+          sourceId: "system.returned",
+          sourceName: "回到桌面",
+        },
+      ],
+      actions: [
+        {
+          id: "bubble.say",
+          label: "说一句话",
+          kind: "play",
+          description: "在桌宠气泡中说一句由模型提出的话。",
+          origin: "lumi",
+          component: "表现协调器",
+          requiresAuthorization: false,
+          available: true,
+        },
+        {
+          id: "pet.approach",
+          label: "靠近一点",
+          kind: "play",
+          description: "播放靠近动作，不抢占 Agent 必达提示。",
+          origin: "lumi",
+          component: "动作执行器",
+          requiresAuthorization: false,
+          available: true,
+        },
+        {
+          id: "window.observe",
+          label: "观察已授权窗口",
+          kind: "observe",
+          description: "由生命周期观察节点调用，只截取当前数字人已授权的目标窗口。",
+          origin: "mcp",
+          component: "一次性授权守卫",
+          requiresAuthorization: true,
+          available: true,
+        },
+      ],
+      window: { available: 1, consumed: 0, captureReady: true },
+      mcp: {
+        official: { name: "lingwu-window", status: "ready" },
+        thirdParty: false,
+        customConfig: true,
+        servers: [
+          {
+            id: "mcp-preview-files",
+            name: "本地文档索引",
+            transport: "stdio",
+            endpoint: "node ./mcp-docs.js",
+            enabled: false,
+            state: "disabled",
+            createdAt: now - 86_400_000,
+            updatedAt: now - 3_600_000,
+          },
+        ],
+      },
+    },
+    proactive: {
+      enabled: true,
+      paused: false,
+      last: {
+        at: now - 45_000,
+        ok: true,
+        actionId: "window.observe",
+        reason: "刚回到桌面，且对授权窗口有好奇心",
+        summary: "它刚刚想看看你在做什么",
+      },
+    },
+    lifecycle: {
+      events: [
+        {
+          id: "preview-event-4",
+          at: now - 4_000,
+          stage: "act",
+          status: "success",
+          title: "轻轻说了一句",
+          detail: "“看起来你刚忙完，要不要先喝口水？”",
+          actionId: "bubble.say",
+          model: "example-model",
+        },
+        {
+          id: "preview-event-3",
+          at: now - 6_000,
+          stage: "decide",
+          status: "success",
+          title: "性格裁决通过",
+          detail: "体察度 0.72 · 决定靠近，但不打断",
+          actorName: "小肥",
+        },
+        {
+          id: "preview-event-2",
+          at: now - 8_000,
+          stage: "model",
+          status: "success",
+          title: "理解当前情境",
+          detail: "观察到用户刚回到桌面，建议轻量互动",
+          model: "example-model",
+          usage: { promptTokens: 412, completionTokens: 48, totalTokens: 460 },
+        },
+        {
+          id: "preview-event-1",
+          at: now - 10_000,
+          stage: "observe",
+          status: "success",
+          title: "观察已授权窗口",
+          detail: "代码编辑器 · 正在编辑 README",
+          targetName: "README.md — VS Code",
+        },
+      ],
+      observers: [
+        {
+          stage: "observe",
+          label: "观察",
+          enabled: true,
+          detail: "full",
+          source: "系统事实 + 已授权窗口",
+          input: "当前事实、有效期与授权",
+          output: "短期观察摘要",
+          description: "看见机会与可用的上下文，不保存成长期记忆。",
+          eventCount: 1,
+          lastAt: now - 10_000,
+          lastStatus: "success",
+          configTarget: "capabilities",
+        },
+        {
+          stage: "model",
+          label: "理解",
+          enabled: true,
+          detail: "full",
+          source: "用户配置的模型",
+          input: "性格说明、有效事实与动作声明",
+          output: "受限方案与 token 用量",
+          description: "模型只能理解情境并提出方案，不能创造动作或改权限。",
+          eventCount: 2,
+          lastAt: now - 8_000,
+          lastStatus: "success",
+          configTarget: "model",
+        },
+        {
+          stage: "decide",
+          label: "裁决",
+          enabled: true,
+          detail: "full",
+          source: "性格规则 + 硬条件守卫",
+          input: "模型方案、性格权重、授权与时机",
+          output: "唯一的执行或不行动结果",
+          description: "先检查硬条件，再应用一次性格阈值，不重复计分。",
+          eventCount: 1,
+          lastAt: now - 6_000,
+          lastStatus: "success",
+          configTarget: "personas",
+        },
+        {
+          stage: "act",
+          label: "行动",
+          enabled: true,
+          detail: "full",
+          source: "Lumi 表现协调器 + 能力执行器",
+          input: "裁决结果与动作参数",
+          output: "气泡、动作或明确的静默",
+          description: "唯一协调出口负责展示，不覆盖 Agent 必达提示。",
+          eventCount: 1,
+          lastAt: now - 4_000,
+          lastStatus: "success",
+          configTarget: "capabilities",
+        },
+      ],
+      totals: { calls: 3, promptTokens: 1180, completionTokens: 126, totalTokens: 1306 },
+      observing: {
+        target: "window:preview",
+        targetName: "README.md — VS Code",
+        summary: "正在编辑 README，标签页还开着项目文档。",
+        observedAt: now - 10_000,
+        expiresAt: now + 110_000,
+        bytes: 48_210,
+      },
+      updatedAt: now,
+    },
     appVersion: "0.1.1",
     effectiveVersion: "0.1.1",
     characterUpdates: { enabled: true, behavior: "download", lastCheckAt: undefined, entries: [] },
@@ -457,6 +854,10 @@ export function createPreviewBridge(): PreviewBridge {
   const requestedTheme = params.get("theme");
   const requestedSkin = params.get("skin");
   const requestedPattern = params.get("pattern");
+  const requestedAppearance = params.get("appearance");
+  const requestedAccent = params.get("accent");
+  const requestedDensity = params.get("density");
+  const requestedMotion = params.get("motion");
   const view: PanelView =
     requestedView === "library" ||
     requestedView === "tree" ||
@@ -483,6 +884,15 @@ export function createPreviewBridge(): PreviewBridge {
       ? requestedPattern
       : "none";
   let status = initialStatus(view, theme, skin, pattern);
+  if (requestedAppearance) {
+    status.settings.appearance = normalizeAppearance({
+      ...status.settings.appearance,
+      themeId: requestedAppearance as never,
+      ...(requestedAccent ? { accentId: requestedAccent } : {}),
+      ...(requestedDensity === "compact" ? { density: "compact" as const } : {}),
+      ...(requestedMotion === "reduce" ? { motion: "reduce" as const } : {}),
+    });
+  }
   const statusListeners: ((s: DebugStatus) => void)[] = [];
   const toastListeners: ((t: { text: string; kind: "ok" | "error" }) => void)[] = [];
 
@@ -497,6 +907,20 @@ export function createPreviewBridge(): PreviewBridge {
     queueMicrotask(() => {
       for (const listener of toastListeners) listener({ text, kind });
     });
+  };
+  const activeRole = () =>
+    status.roleInstances?.find((role) => role.active) ?? status.roleInstances?.[0];
+  const activeRoleContext = () => {
+    const role = activeRole();
+    return {
+      characterName: role?.identityName || role?.packageName || SUMMARY.name,
+      packageName: role?.packageName || SUMMARY.name,
+      personaName: role?.personaName || "未关联性格",
+      personaType: role?.personaType || "—",
+      identityName: role?.identityName,
+      identityTitle: status.identity?.title,
+      info: ["当前时间", "窗口授权 1 次可用", "模型连通正常"],
+    };
   };
   const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -599,22 +1023,335 @@ export function createPreviewBridge(): PreviewBridge {
       return { ...found };
     },
     async getChat() {
-      return { messages: [...previewChatMessages], modelReady: false, personaName: "大肥鱼" };
-    },
-    async sendChat() {
       return {
-        ok: false,
-        code: "preview",
-        message: "预览模式不调用模型",
-        chat: { messages: [...previewChatMessages], modelReady: false, personaName: "大肥鱼" },
+        messages: [...previewChatMessages],
+        modelReady: true,
+        personaName: activeRoleContext().personaName,
+        context: activeRoleContext(),
+      };
+    },
+    async sendChat(text: string) {
+      const at = Date.now();
+      const context = activeRoleContext();
+      previewChatMessages = [
+        ...previewChatMessages,
+        { id: `preview-chat-user-${at}`, role: "user" as const, text, at },
+        {
+          id: `preview-chat-reply-${at}`,
+          role: "assistant" as const,
+          text:
+            context.identityName === "稳稳"
+              ? "收到。先把这一件小事收好，其他的我们一件件来。"
+              : "我在呢。刚才看到你在忙，就先用最轻的方式回你一句。",
+          at: at + 1,
+        },
+      ];
+      return {
+        ok: true,
+        chat: {
+          messages: [...previewChatMessages],
+          modelReady: true,
+          personaName: context.personaName,
+          context,
+        },
+        reply: previewChatMessages[previewChatMessages.length - 1],
       };
     },
     async clearChat() {
       previewChatMessages = [];
-      return { messages: [], modelReady: false, personaName: "大肥鱼" };
+      return {
+        messages: [],
+        modelReady: true,
+        personaName: activeRoleContext().personaName,
+        context: activeRoleContext(),
+      };
     },
-    async saveIdentity() {
+    async saveIdentity(patch) {
+      const role = activeRole();
+      const current = status.identity ?? {
+        roleId: role?.roleId ?? "preview-role",
+        packageId: role?.packageId ?? SUMMARY.id,
+        characterName: role?.packageName ?? SUMMARY.name,
+      };
+      const identityProfiles = status.identityProfiles ?? [];
+      const targetId = current.identityId ?? role?.identityId;
+      status = {
+        ...status,
+        identityProfiles: targetId
+          ? identityProfiles.map((profile) =>
+              profile.id === targetId
+                ? { ...profile, ...patch, updatedAt: Date.now() }
+                : profile,
+            )
+          : identityProfiles,
+        identity: {
+          ...current,
+          ...patch,
+          updatedAt: Date.now(),
+        },
+        roleInstances: status.roleInstances?.map((item) =>
+          item.roleId === current.roleId
+            ? { ...item, identityName: patch.name?.trim() || undefined }
+            : item,
+        ),
+      };
+      emit();
       return snapshot();
+    },
+    async createIdentity(input = {}) {
+      const id = `preview-identity-${Date.now()}`;
+      const now = Date.now();
+      const profile = {
+        id,
+        name: input.name?.trim() || "新身份",
+        title: input.title?.trim(),
+        description: input.description?.trim(),
+        style: input.style?.trim(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      status = {
+        ...status,
+        identityProfiles: [...(status.identityProfiles ?? []), profile],
+      };
+      emit();
+      return id;
+    },
+    async updateIdentityProfile(identityId, patch) {
+      const now = Date.now();
+      status = {
+        ...status,
+        identityProfiles: (status.identityProfiles ?? []).map((profile) =>
+          profile.id === identityId ? { ...profile, ...patch, updatedAt: now } : profile,
+        ),
+        roleInstances: status.roleInstances?.map((role) =>
+          role.identityId === identityId ? { ...role, identityName: patch.name ?? role.identityName } : role,
+        ),
+        identity:
+          status.identity?.identityId === identityId
+            ? { ...status.identity, ...patch, updatedAt: now }
+            : status.identity,
+      };
+      emit();
+      return snapshot();
+    },
+    async deleteIdentityProfile(identityId) {
+      status = {
+        ...status,
+        identityProfiles: (status.identityProfiles ?? []).filter((profile) => profile.id !== identityId),
+        roleInstances: status.roleInstances?.map((role) =>
+          role.identityId === identityId
+            ? { ...role, identityId: undefined, identityName: undefined }
+            : role,
+        ),
+        identity:
+          status.identity?.identityId === identityId
+            ? {
+                ...status.identity,
+                identityId: undefined,
+                name: undefined,
+                title: undefined,
+                description: undefined,
+                style: undefined,
+              }
+            : status.identity,
+      };
+      emit();
+      return snapshot();
+    },
+    async bindRoleIdentity(roleId, identityId) {
+      const profile = status.identityProfiles?.find((item) => item.id === identityId);
+      const roles = status.roleInstances?.map((role) =>
+        role.roleId === roleId
+          ? {
+              ...role,
+              identityId: identityId ?? undefined,
+              identityName: profile?.name,
+            }
+          : role,
+      );
+      const active = roles?.find((role) => role.active);
+      status = {
+        ...status,
+        roleInstances: roles,
+        identity:
+          active && status.identity
+            ? {
+                ...status.identity,
+                identityId: active.identityId,
+                name: profile?.name,
+                title: profile?.title,
+                description: profile?.description,
+                style: profile?.style,
+              }
+            : status.identity,
+      };
+      emit();
+      return snapshot();
+    },
+    async bindRolePackage(roleId, packageId) {
+      const packageName = status.characters.find((item) => item.id === packageId)?.name ?? packageId;
+      const roles = status.roleInstances?.map((role) =>
+        role.roleId === roleId ? { ...role, packageId, packageName } : role,
+      );
+      const active = roles?.find((role) => role.active);
+      status = {
+        ...status,
+        roleInstances: roles,
+        identity:
+          active && status.identity
+            ? { ...status.identity, packageId, characterName: packageName }
+            : status.identity,
+      };
+      emit();
+      return snapshot();
+    },
+    async setLifecycleObserver(stage, patch) {
+      const currentPreferences = status.settings.lifecycleObservers ?? {};
+      status = {
+        ...status,
+        settings: {
+          ...status.settings,
+          lifecycleObservers: {
+            ...currentPreferences,
+            [stage]: {
+              enabled: currentPreferences[stage]?.enabled ?? true,
+              detail: currentPreferences[stage]?.detail ?? "full",
+              ...patch,
+            },
+          },
+        },
+        lifecycle: status.lifecycle
+          ? {
+              ...status.lifecycle,
+              observers: status.lifecycle.observers.map((observer) =>
+                observer.stage === stage
+                  ? {
+                      ...observer,
+                      ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+                      ...(patch.detail !== undefined ? { detail: patch.detail } : {}),
+                    }
+                  : observer,
+              ),
+            }
+          : status.lifecycle,
+      };
+      emit();
+      return snapshot();
+    },
+    async addMcpServer(input) {
+      const cap = status.capabilities;
+      if (!cap) return snapshot();
+      const now = Date.now();
+      const server = {
+        id: `mcp-preview-${now}`,
+        name: input.name.trim(),
+        transport: input.transport,
+        endpoint: input.endpoint.trim(),
+        enabled: input.enabled ?? true,
+        state: input.enabled === false ? ("disabled" as const) : ("configured" as const),
+        createdAt: now,
+        updatedAt: now,
+      };
+      status = {
+        ...status,
+        capabilities: {
+          ...cap,
+          mcp: { ...cap.mcp, customConfig: true, servers: [server, ...cap.mcp.servers] },
+        },
+      };
+      emit();
+      return snapshot();
+    },
+    async updateMcpServer(id, patch) {
+      const cap = status.capabilities;
+      if (!cap) return snapshot();
+      status = {
+        ...status,
+        capabilities: {
+          ...cap,
+          mcp: {
+            ...cap.mcp,
+            servers: cap.mcp.servers.map((server) => {
+              if (server.id !== id) return server;
+              const enabled = patch.enabled ?? server.enabled;
+              return {
+                ...server,
+                ...patch,
+                enabled,
+                state: enabled ? ("configured" as const) : ("disabled" as const),
+                updatedAt: Date.now(),
+              };
+            }),
+          },
+        },
+      };
+      emit();
+      return snapshot();
+    },
+    async removeMcpServer(id) {
+      const cap = status.capabilities;
+      if (!cap) return snapshot();
+      status = {
+        ...status,
+        capabilities: {
+          ...cap,
+          mcp: { ...cap.mcp, servers: cap.mcp.servers.filter((server) => server.id !== id) },
+        },
+      };
+      emit();
+      return snapshot();
+    },
+    async verifyMcpServer(id): Promise<McpVerificationResult> {
+      const checkedAt = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      const cap = status.capabilities;
+      const server = cap?.mcp.servers.find((item) => item.id === id);
+      if (!server) {
+        return { ok: false, code: "invalid_endpoint", message: "MCP 配置不存在。", checkedAt };
+      }
+      if (server.transport === "stdio") {
+        return {
+          ok: false,
+          code: "stdio_not_runnable",
+          message: "当前版本只验证 HTTP(S) MCP；stdio 配置仅登记，不会启动本机命令。",
+          checkedAt,
+        };
+      }
+      let url: URL;
+      try {
+        url = new URL(server.endpoint);
+      } catch {
+        return { ok: false, code: "invalid_endpoint", message: "MCP 地址格式不正确。", checkedAt };
+      }
+      const loopback = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname.toLowerCase());
+      if (url.protocol === "http:" && !loopback) {
+        return {
+          ok: false,
+          code: "insecure_endpoint",
+          message: "远程 MCP 地址需要 HTTPS；只有本机 localhost 允许使用 http://。",
+          checkedAt,
+        };
+      }
+      if (/fail|invalid|不存在的域名/i.test(server.endpoint)) {
+        return {
+          ok: false,
+          code: "network",
+          message: "无法连接 MCP 服务，请检查地址、网络与证书。",
+          checkedAt,
+        };
+      }
+      return {
+        ok: true,
+        message: "握手成功；只读发现 3 个工具、2 个资源、1 个提示模板。发现结果不会自动注册，也不会进入模型上下文或执行。",
+        checkedAt,
+        protocolVersion: "2026-07-28",
+        serverName: `${server.name} · Demo`,
+        serverVersion: "1.0.0",
+        tools: 3,
+        resources: 2,
+        prompts: 1,
+      };
     },
     async setProactive(on: boolean) {
       status = {
@@ -639,13 +1376,66 @@ export function createPreviewBridge(): PreviewBridge {
     async stopWindowObservation() {
       return snapshot();
     },
-    async createRoleInstance() {
+    async createRoleInstance(packageId: string) {
+      const studio = status.personaStudio;
+      const persona = studio?.personas[0];
+      const identity = status.identityProfiles?.[0];
+      const roleId = `preview-role-${Date.now()}`;
+      const next = {
+        roleId,
+        packageId,
+        packageName: status.characters.find((c) => c.id === packageId)?.name ?? packageId,
+        personaId: persona?.id,
+        personaName: persona?.name,
+        personaType: persona?.type,
+        identityId: identity?.id,
+        identityName: identity?.name,
+        active: false,
+        createdAt: Date.now(),
+      };
+      status = {
+        ...status,
+        roleInstances: [...(status.roleInstances ?? []), next],
+      };
+      emit();
       return snapshot();
     },
-    async useRoleInstance() {
+    async useRoleInstance(roleId: string) {
+      const target = status.roleInstances?.find((role) => role.roleId === roleId);
+      if (target) {
+        status = {
+          ...status,
+          roleInstances: status.roleInstances?.map((role) => ({
+            ...role,
+            active: role.roleId === roleId,
+          })),
+          identity: {
+            ...(status.identity ?? {
+              roleId: target.roleId,
+              packageId: target.packageId,
+              characterName: target.packageName,
+            }),
+            roleId: target.roleId,
+            packageId: target.packageId,
+            characterName: target.packageName,
+            personaName: target.personaName,
+            personaType: target.personaType,
+            identityId: target.identityId,
+            name: target.identityName,
+            title: status.identityProfiles?.find((item) => item.id === target.identityId)?.title,
+          },
+        };
+        emit();
+      }
       return snapshot();
     },
-    async deleteRoleInstance() {
+    async deleteRoleInstance(roleId: string) {
+      const list = status.roleInstances ?? [];
+      if (list.length <= 1 || list.some((role) => role.roleId === roleId && role.active)) {
+        return snapshot();
+      }
+      status = { ...status, roleInstances: list.filter((role) => role.roleId !== roleId) };
+      emit();
       return snapshot();
     },
     async getLatestObservation() {
@@ -671,7 +1461,18 @@ export function createPreviewBridge(): PreviewBridge {
       return snapshot();
     },
     async setAppearance(patch: AppearancePatch): Promise<DebugStatus> {
-      status = { ...status, settings: { ...status.settings, ...patch } };
+      const legacy = { ...status.settings };
+      if (patch.skin) legacy.skin = patch.skin;
+      if (patch.pattern) legacy.pattern = patch.pattern;
+      const appearance = normalizeAppearance({
+        ...legacy.appearance,
+        ...(patch.themeId ? { themeId: patch.themeId } : {}),
+        ...(patch.mode ? { mode: patch.mode } : {}),
+        ...(patch.accentId ? { accentId: patch.accentId } : {}),
+        ...(patch.density ? { density: patch.density } : {}),
+        ...(patch.motion ? { motion: patch.motion } : {}),
+      });
+      status = { ...status, settings: { ...legacy, appearance } };
       emit();
       return snapshot();
     },
@@ -963,6 +1764,90 @@ export function createPreviewBridge(): PreviewBridge {
         emit();
       }
       return snapshot();
+    },
+    async bindRolePersona(roleId: string, personaId: string | null): Promise<DebugStatus> {
+      const persona = status.personaStudio?.personas.find((item) => item.id === personaId);
+      const nextRoles = status.roleInstances?.map((role) =>
+        role.roleId === roleId
+          ? {
+              ...role,
+              personaId: personaId ?? undefined,
+              personaName: persona?.name,
+              personaType: persona?.type,
+            }
+          : role,
+      );
+      const active = nextRoles?.find((role) => role.active);
+      status = {
+        ...status,
+        roleInstances: nextRoles,
+        identity:
+          active && status.identity
+            ? {
+                ...status.identity,
+                personaName: active.personaName,
+                personaType: active.personaType,
+              }
+            : status.identity,
+      };
+      emit();
+      return snapshot();
+    },
+    async testModelConnection(image) {
+      const checkedAt = Date.now();
+      const model = status.model;
+      if (model) {
+        status = {
+          ...status,
+          model: {
+            ...model,
+            capabilities: {
+              text: { status: "verified", checkedAt },
+              structured: { status: "verified", checkedAt },
+              vision: image
+                ? { status: "verified", checkedAt }
+                : model.capabilities.vision,
+            },
+          },
+          lifecycle: status.lifecycle
+            ? {
+                ...status.lifecycle,
+                events: [
+                  {
+                    id: `preview-model-check-${checkedAt}`,
+                    at: checkedAt,
+                    stage: "model" as const,
+                    status: "success" as const,
+                    title: "模型连通测试通过",
+                    detail: image ? "文本、结构化与视觉均可用" : "文本与结构化可用",
+                    model: model.config?.model,
+                    usage: { promptTokens: 32, completionTokens: 12, totalTokens: 44 },
+                  },
+                  ...status.lifecycle.events,
+                ].slice(0, 80),
+                totals: {
+                  calls: status.lifecycle.totals.calls + 1,
+                  promptTokens: status.lifecycle.totals.promptTokens + 32,
+                  completionTokens: status.lifecycle.totals.completionTokens + 12,
+                  totalTokens: status.lifecycle.totals.totalTokens + 44,
+                },
+                updatedAt: checkedAt,
+              }
+            : status.lifecycle,
+        };
+      }
+      emit();
+      return snapshot();
+    },
+    async listModels(input) {
+      const baseUrl = input?.baseUrl ?? status.model?.config?.baseUrl ?? "";
+      if (!baseUrl.trim()) {
+        return { ok: false, models: [], message: "请先填写接口地址" };
+      }
+      return {
+        ok: true,
+        models: ["example-model", "gpt-4.1-mini", "qwen-plus", "deepseek-chat"],
+      };
     },
     async importPack() {
       await delay(260);

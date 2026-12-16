@@ -17,6 +17,8 @@ export interface ElAttrs {
   ariaLabel?: string;
   ariaChecked?: string;
   ariaPressed?: string;
+  ariaHidden?: string;
+  ariaLive?: string;
   hidden?: boolean;
   disabled?: boolean;
   dataset?: Record<string, string>;
@@ -39,6 +41,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   if (attrs.ariaLabel) el.setAttribute("aria-label", attrs.ariaLabel);
   if (attrs.ariaChecked !== undefined) el.setAttribute("aria-checked", attrs.ariaChecked);
   if (attrs.ariaPressed !== undefined) el.setAttribute("aria-pressed", attrs.ariaPressed);
+  if (attrs.ariaHidden !== undefined) el.setAttribute("aria-hidden", attrs.ariaHidden);
+  if (attrs.ariaLive !== undefined) el.setAttribute("aria-live", attrs.ariaLive);
   if (attrs.hidden) el.hidden = true;
   if (attrs.disabled) (el as HTMLButtonElement).disabled = true;
   for (const [key, value] of Object.entries(attrs.dataset ?? {})) el.dataset[key] = value;
@@ -68,6 +72,7 @@ export type IconName =
   | "scene"
   | "chat"
   | "capability"
+  | "user"
   | "plus"
   | "x"
   | "download"

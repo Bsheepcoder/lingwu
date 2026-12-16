@@ -441,3 +441,71 @@ test("观察摘要只在视觉能力通过后请求，并把图片作为 data UR
     assert.equal(JSON.stringify(last).includes(SECRET), false);
   });
 });
+
+test("统一连通测试一次检查文本与结构化，带图再检查视觉并记录用量", async () => {
+  await withTempDir(async (dir) => {
+    const calls = [];
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      return response({
+        ...JSON.parse(probeCompletion(body)),
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      });
+    };
+    const service = new ModelService({
+      configFile: path.join(dir, "model-config.json"),
+      credentialFile: path.join(dir, "model-credential.bin"),
+      fetchImpl,
+      now: () => 200_000,
+      onCall: (event) => calls.push(event),
+    });
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+
+    const plain = await service.checkConnection();
+    assert.equal(plain.capabilities.text.status, "verified");
+    assert.equal(plain.capabilities.structured.status, "verified");
+    assert.equal(plain.capabilities.vision.status, "unverified");
+    assert.equal(calls.length, 2);
+
+    const visual = await service.checkConnection({
+      mimeType: "image/png",
+      dataBase64: "AAAA",
+    });
+    assert.equal(visual.capabilities.vision.status, "verified");
+    assert.equal(calls.length, 5);
+    assert.ok(calls.every((event) => event.usage?.totalTokens === 15));
+    assert.ok(calls.every((event) => event.operation.startsWith("probe:")));
+  });
+});
+
+test("模型列表可使用临时地址与凭据，不改写已保存配置", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (url, init) => {
+      requests.push({ url, init });
+      return response(JSON.stringify({ data: [{ id: "beta" }, { id: "alpha" }] }));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+
+    const saved = await service.listModels();
+    assert.deepEqual(saved, { ok: true, models: ["alpha", "beta"] });
+    assert.equal(requests[0].url, `${BASE_URL}/models`);
+    assert.equal(requests[0].init.headers.Authorization, `Bearer ${SECRET}`);
+
+    const inline = await service.listModels({
+      baseUrl: "https://other.example.test/v1",
+      credential: "sk-temp-secret",
+    });
+    assert.equal(inline.ok, true);
+    assert.equal(requests[1].url, "https://other.example.test/v1/models");
+    assert.equal(requests[1].init.headers.Authorization, "Bearer sk-temp-secret");
+
+    const status = await service.getStatus();
+    assert.equal(status.config?.baseUrl, BASE_URL);
+    assert.equal(JSON.stringify(status).includes("sk-temp-secret"), false);
+    assert.equal(JSON.stringify(status).includes(SECRET), false);
+  });
+});
