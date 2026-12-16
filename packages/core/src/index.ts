@@ -9,3 +9,4 @@ export * from "./persona";
 export * from "./model-context";
 export * from "./initiative";
 export * from "./decision";
+export * from "./feed";

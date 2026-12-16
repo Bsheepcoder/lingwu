@@ -20,6 +20,11 @@ import type {
   DebugStatus,
   DiagnosticsExportResult,
   ExportResult,
+  FeedAddInput,
+  FeedAddResult,
+  FeedItemDetail,
+  FeedPickResult,
+  FeedReadClipboardResult,
   GitHubSyncConfig,
   GitHubSyncTestInput,
   GitHubSyncStatus,
@@ -170,6 +175,7 @@ const bridge: DebugBridge = {
   exportDiagnostics: () =>
     ipcRenderer.invoke("diagnostics:export") as Promise<DiagnosticsExportResult>,
   openExternal: (url: string) => ipcRenderer.send("shell:open-external", url),
+  openScreenSettings: () => ipcRenderer.send("system:open-screen-settings"),
   rollbackUpdate: () => ipcRenderer.invoke("update:rollback") as Promise<ApplyResult>,
   checkCharacterUpdates: () =>
     ipcRenderer.invoke("characters:check-updates") as Promise<CharacterUpdateStatus>,
@@ -244,6 +250,17 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("model:connection", image) as Promise<DebugStatus>,
   listModels: (input?: ModelListInput) =>
     ipcRenderer.invoke("model:list-models", input) as Promise<ModelListResult>,
+  addFeed: (input: FeedAddInput) =>
+    ipcRenderer.invoke("feed:add", input) as Promise<FeedAddResult>,
+  pickFeedFiles: () => ipcRenderer.invoke("feed:pick-files") as Promise<FeedPickResult>,
+  getFeedDetail: (id: string) =>
+    ipcRenderer.invoke("feed:detail", id) as Promise<FeedItemDetail | undefined>,
+  removeFeedItem: (id: string) =>
+    ipcRenderer.invoke("feed:remove", id) as Promise<DebugStatus>,
+  readFeedClipboard: () =>
+    ipcRenderer.invoke("feed:clipboard") as Promise<FeedReadClipboardResult>,
+  openFeedLink: (id: string) =>
+    ipcRenderer.invoke("feed:open-link", id) as Promise<boolean>,
   minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),

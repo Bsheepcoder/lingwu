@@ -251,3 +251,47 @@ test("错误信息不回显凭据，响应过大和超时都有固定失败原�
   const timedResult = await timed.probe("text", TARGET);
   assert.equal(timedResult.code, "timeout");
 });
+
+test("投喂整理只返回白名单字段，图片作为 image_url 附带且不泄露凭据", async () => {
+  const answer = JSON.stringify({
+    title: "一篇工具文章",
+    summary: "介绍在线画图工具。",
+    destination: "treasure",
+    category: "工具",
+    tags: ["画图"],
+    confidence: 0.9,
+  });
+  const { fetchImpl, calls } = captureFetch(() => Promise.resolve(response(completion(answer))));
+  const adapter = new OpenAiCompatibleModelAdapter(fetchImpl);
+  const image = { mimeType: "image/png", dataBase64: Buffer.from("fake-image").toString("base64") };
+
+  const result = await adapter.analyzeFeed(
+    { kind: "link", url: "https://example.com/tool", pageTitle: "工具文章" },
+    image,
+    TARGET,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.analysis.destination, "treasure");
+  assert.equal(result.analysis.category, "工具");
+  assert.deepEqual(result.analysis.tags, ["画图"]);
+  assert.equal(JSON.stringify(result.analysis).includes("confidence"), false);
+
+  assert.equal(calls.length, 1);
+  const body = calls[0].body;
+  assert.deepEqual(body.response_format, { type: "json_object" });
+  assert.equal(body.messages[0].content.includes("投喂整理助手"), true);
+  const parts = body.messages[1].content;
+  assert.ok(Array.isArray(parts));
+  assert.equal(parts[1].type, "image_url");
+  assert.equal(parts[1].image_url.url, `data:image/png;base64,${image.dataBase64}`);
+  assert.equal(JSON.stringify(body).includes(SECRET), false);
+
+  const bad = captureFetch(() => Promise.resolve(response(completion("not json"))));
+  const badResult = await new OpenAiCompatibleModelAdapter(bad.fetchImpl).analyzeFeed(
+    { kind: "text", text: "x" },
+    undefined,
+    TARGET,
+  );
+  assert.equal(badResult.ok, false);
+  assert.equal(badResult.code, "invalid_response");
+});

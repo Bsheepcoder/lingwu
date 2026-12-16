@@ -16,6 +16,28 @@ import type {
 import type { AgentIconDataUrl } from "./agent-icons";
 import type { PerceptionSnapshot, PlacementCommand } from "./perception";
 import type {
+  FeedAddInput,
+  FeedAddResult,
+  FeedItemDetail,
+  FeedPickResult,
+  FeedReadClipboardResult,
+  FeedStatus,
+} from "./feed";
+
+export type {
+  FeedAddInput,
+  FeedAddResult,
+  FeedItemDetail,
+  FeedItemView,
+  FeedPickResult,
+  FeedReadClipboardResult,
+  FeedSourceView,
+  FeedStatus,
+  FeedDestination,
+  FeedImageMime,
+  FeedKind,
+} from "./feed";
+import type {
   AppearanceDensity,
   AppearanceMode,
   AppearanceMotion,
@@ -305,6 +327,7 @@ export type PanelView =
   | "scenes"
   | "identity"
   | "capabilities"
+  | "feed"
   | "settings";
 
 /** 外观偏好。`auto` 跟随系统深浅。 */
@@ -1010,6 +1033,14 @@ export interface CaptureObservationResult {
   observation?: ObservationView;
 }
 
+export type ScreenPermissionView =
+  | "granted"
+  | "denied"
+  | "not-determined"
+  | "restricted"
+  | "not-required"
+  | "unknown";
+
 export interface CapabilityOverview {
   sources: InformationSourceView[];
   components: LumiComponentView[];
@@ -1017,8 +1048,14 @@ export interface CapabilityOverview {
   actions: CapabilityActionView[];
   window: {
     available: number;
+    /** 可用持续授权份数。 */
+    standing: number;
+    /** 可用一次性授权份数。 */
+    once: number;
     consumed: number;
     captureReady: boolean;
+    /** macOS 屏幕录制权限状态；其他平台为 not-required。 */
+    screenPermission: ScreenPermissionView;
   };
   mcp: {
     official: { name: string; status: "ready" | "unavailable" };
@@ -1220,6 +1257,8 @@ export interface DebugStatus extends HostStatus {
   roleInstances?: RoleInstanceView[];
   /** 当前数字人的短期生命周期事件与模型用量；只保留本次运行。 */
   lifecycle?: LifecycleStatus;
+  /** 当前数字人的小记事本与藏宝箱（摘要级列表）。 */
+  feed?: FeedStatus;
 }
 
 export interface DiagnosticsExportResult {
@@ -1409,6 +1448,8 @@ export interface DebugBridge {
   exportDiagnostics(): Promise<DiagnosticsExportResult>;
   /** 用系统浏览器打开一个 HTTPS 链接（GitHub 授权页）。 */
   openExternal(url: string): void;
+  /** 打开 macOS 的“屏幕录制”系统设置页；其他平台无操作。 */
+  openScreenSettings(): void;
   /** 检查所有已安装角色的远程更新。 */
   checkCharacterUpdates(): Promise<CharacterUpdateStatus>;
   /** 只检查一个角色自己配置的更新通道。 */
@@ -1503,6 +1544,18 @@ export interface DebugBridge {
   testModelConnection(image?: ModelImageInput): Promise<DebugStatus>;
   /** 读取服务端模型列表；未保存的地址/凭据只用于本次请求。 */
   listModels(input?: ModelListInput): Promise<ModelListResult>;
+  /** 投喂一条文字 / 链接 / 文件 / 图片给当前数字人，先经 AI 整理再归类保存。 */
+  addFeed(input: FeedAddInput): Promise<FeedAddResult>;
+  /** 打开系统文件选择器，逐个投喂选中的文件。 */
+  pickFeedFiles(): Promise<FeedPickResult>;
+  /** 读取某条投喂记录的完整内容（正文、链接或原图）。 */
+  getFeedDetail(id: string): Promise<FeedItemDetail | undefined>;
+  /** 从当前数字人的小记事本 / 藏宝箱删除一条记录。 */
+  removeFeedItem(id: string): Promise<DebugStatus>;
+  /** 读取系统剪贴板里的文字或图片，交给投喂区处理。 */
+  readFeedClipboard(): Promise<FeedReadClipboardResult>;
+  /** 用系统浏览器打开投喂记录里的链接（仅 http/https）。 */
+  openFeedLink(id: string): Promise<boolean>;
   minimizePanel(): void;
   closePanel(): void;
   quit(): void;

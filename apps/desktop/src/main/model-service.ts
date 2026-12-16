@@ -8,7 +8,7 @@
 
 import { readFile } from "node:fs/promises";
 
-import type { ModelPromptContext } from "@desktop-pet/core";
+import type { FeedAnalysis, FeedAnalysisContext, ModelPromptContext } from "@desktop-pet/core";
 
 import {
   MODEL_CAPABILITIES,
@@ -28,6 +28,7 @@ import {
   type ChatTurn,
   type ModelChatResult,
   type ModelFailure,
+  type ModelFeedAnalysisResult,
   type ModelFetch,
   type ModelProposalResult,
   type ModelProbeResult,
@@ -651,6 +652,67 @@ export class ModelService {
       return { ok: false, code: "cancelled", message: "模型配置已变更，本次摘要已丢弃" };
     }
     return result;
+  }
+
+  /**
+   * 投喂整理：文字/链接/文件要求文本能力已通过；图片要求视觉能力已通过。
+   * 未通过时返回 unavailable，由投喂存储层用本地规则兜底，不偷偷换供应商。
+   */
+  async analyzeFeed(
+    input: {
+      context: FeedAnalysisContext;
+      image?: { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string };
+    },
+    signal?: AbortSignal,
+  ): Promise<
+    | { ok: true; analysis: FeedAnalysis; model?: string }
+    | ModelFailure
+  > {
+    if (input.image) {
+      if (this.checks.vision?.status !== "verified") {
+        return {
+          ok: false,
+          code: "unavailable",
+          message: "视觉能力尚未通过检查，先按来源整理",
+        };
+      }
+    } else if (input.context.kind === "image") {
+      return {
+        ok: false,
+        code: "unavailable",
+        message: "这张图片格式暂不支持 AI 看图，先按来源整理",
+      };
+    } else if (this.checks.text?.status !== "verified") {
+      return {
+        ok: false,
+        code: "unavailable",
+        message: "文本能力尚未通过检查，先按来源整理",
+      };
+    }
+    const prepared = await this.snapshotTarget(false);
+    if (!prepared.ok) {
+      return { ok: false, code: "unavailable", message: prepared.message };
+    }
+    const result: ModelFeedAnalysisResult = await this.adapter.analyzeFeed(
+      input.context,
+      input.image,
+      { config: prepared.config, credential: prepared.credential },
+      signal,
+    );
+    this.noteCall("feed", result);
+    if (this.generation !== prepared.generation) {
+      return {
+        ok: false,
+        code: "cancelled",
+        message: "模型配置已变更，本次投喂整理结果已丢弃",
+      };
+    }
+    if (!result.ok) return copyFailure(result);
+    return {
+      ok: true,
+      analysis: result.analysis,
+      model: prepared.config.model,
+    };
   }
 
   /**

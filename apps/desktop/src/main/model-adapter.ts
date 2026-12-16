@@ -7,7 +7,11 @@
  */
 
 import {
+  buildFeedAnalysisPrompt,
+  parseFeedAnalysis,
   parseModelProposal,
+  type FeedAnalysis,
+  type FeedAnalysisContext,
   type ModelPromptContext,
   type ModelProposal,
 } from "@desktop-pet/core";
@@ -80,6 +84,10 @@ export type ModelProposalResult =
   | ModelFailure;
 
 export type ModelChatResult = { ok: true; text: string; usage?: ModelUsage } | ModelFailure;
+
+export type ModelFeedAnalysisResult =
+  | { ok: true; analysis: FeedAnalysis; usage?: ModelUsage }
+  | ModelFailure;
 
 export interface ChatTurn {
   role: "system" | "user" | "assistant";
@@ -414,6 +422,50 @@ export class OpenAiCompatibleModelAdapter {
     return {
       ok: true,
       text: chars.length > 120 ? `${chars.slice(0, 119).join("")}…` : text,
+      ...(result.usage ? { usage: result.usage } : {}),
+    };
+  }
+
+  /**
+   * 投喂整理：文字/链接/文件只发受限文本上下文；图片额外附一张授权用户主动
+   * 投喂的图。只返回白名单字段的严格 JSON，校验失败交给调用方做本地兜底。
+   */
+  async analyzeFeed(
+    context: FeedAnalysisContext,
+    image: { mimeType: string; dataBase64: string } | undefined,
+    target: ModelTarget,
+    signal?: AbortSignal,
+  ): Promise<ModelFeedAnalysisResult> {
+    const prompt = buildFeedAnalysisPrompt(context);
+    const userContent = image
+      ? [
+          { type: "text", text: prompt.user },
+          {
+            type: "image_url",
+            image_url: { url: `data:${image.mimeType};base64,${image.dataBase64}` },
+          },
+        ]
+      : prompt.user;
+    const request: ChatRequest = {
+      model: target.config.model,
+      messages: [
+        { role: "system", content: prompt.system },
+        { role: "user", content: userContent },
+      ],
+      stream: false,
+      max_tokens: 500,
+      response_format: { type: "json_object" },
+    };
+    const result = await this.postChat(target, request, signal);
+    if (!result.ok) return result;
+    const raw = parseStrictJson(result.content);
+    const analysis = raw === undefined ? undefined : parseFeedAnalysis(raw);
+    if (!analysis) {
+      return failure("invalid_response", "模型没有返回可用的投喂整理结果");
+    }
+    return {
+      ok: true,
+      analysis,
       ...(result.usage ? { usage: result.usage } : {}),
     };
   }

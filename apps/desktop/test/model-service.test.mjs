@@ -509,3 +509,54 @@ test("模型列表可使用临时地址与凭据，不改写已保存配置", as
     assert.equal(JSON.stringify(status).includes(SECRET), false);
   });
 });
+
+test("投喂整理按能力门控：文字需文本通过，图片另需视觉通过", async () => {
+  await withTempDir(async (dir) => {
+    const feedAnswer = JSON.stringify({
+      title: "一条记录",
+      summary: "记录摘要",
+      destination: "notebook",
+      category: "摘录",
+      tags: [],
+    });
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (String(body.messages?.[0]?.content ?? "").includes("投喂整理助手")) {
+        return response(completion(feedAnswer));
+      }
+      return response(probeCompletion(body));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+
+    const noCredential = await service.analyzeFeed({ context: { kind: "text", text: "你好" } });
+    assert.equal(noCredential.ok, false);
+    assert.equal(noCredential.code, "unavailable");
+
+    await service.setCredential(SECRET);
+    const unverified = await service.analyzeFeed({ context: { kind: "text", text: "你好" } });
+    assert.equal(unverified.ok, false);
+    assert.match(unverified.message, /文本能力尚未通过检查/);
+
+    await service.checkConnection();
+    const textResult = await service.analyzeFeed({ context: { kind: "text", text: "你好" } });
+    assert.equal(textResult.ok, true);
+    assert.equal(textResult.model, "model-a");
+    assert.equal(textResult.analysis.destination, "notebook");
+
+    const imageInput = {
+      context: { kind: "image", fileName: "a.png", mime: "image/png", sizeBytes: 10, hasImage: true },
+      image: { mimeType: "image/png", dataBase64: Buffer.from("img").toString("base64") },
+    };
+    const visionMissing = await service.analyzeFeed(imageInput);
+    assert.equal(visionMissing.ok, false);
+    assert.match(visionMissing.message, /视觉能力尚未通过检查/);
+
+    await service.checkConnection({
+      mimeType: "image/png",
+      dataBase64: Buffer.from("probe").toString("base64"),
+    });
+    const withVision = await service.analyzeFeed(imageInput);
+    assert.equal(withVision.ok, true);
+  });
+});

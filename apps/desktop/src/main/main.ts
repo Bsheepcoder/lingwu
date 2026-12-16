@@ -12,15 +12,18 @@ import {
   desktopCapturer,
   dialog,
   ipcMain,
+  nativeImage,
   net,
   Notification,
   powerMonitor,
   screen,
   session,
   shell,
+  systemPreferences,
   type MenuItemConstructorOptions,
 } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -92,6 +95,13 @@ import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { ModelService } from "./model-service";
 import type { ModelFetch, ModelFetchResponse } from "./model-adapter";
+import { FeedService, guessFeedMime } from "./feed-service";
+import { fetchFeedPageMeta, type FeedFetch, type FeedFetchResponse } from "./feed-link";
+import {
+  FEED_IMAGE_MIME_TYPES,
+  FEED_MAX_FILE_BYTES,
+  FEED_MAX_IMAGE_BYTES,
+} from "../shared/feed";
 import { createAgentHost } from "./agents";
 import { buildAgentPlugins } from "./agents/plugin-view";
 import { AgentPluginLifecycle } from "./agents/plugin-lifecycle";
@@ -143,6 +153,11 @@ import type {
   DebugStatus,
   DiagnosticsExportResult,
   ExportResult,
+  FeedAddResult,
+  FeedItemView,
+  FeedPickResult,
+  FeedReadClipboardResult,
+  FeedStatus,
   GitHubSyncConfig,
   GitHubSyncTestInput,
   ImportResult,
@@ -150,6 +165,7 @@ import type {
   AgentStatus,
   PersonaStudioStatus,
 } from "../shared/ipc";
+import type { ModelStatus } from "../shared/model";
 import { parseRepoAddress } from "../shared/repo-address";
 import {
   applyCharacterAppearanceHint,
@@ -787,6 +803,8 @@ function boot(): void {
     net.fetch(url, init as unknown as RequestInit) as unknown as Promise<FetchResponse>;
   const modelFetch: ModelFetch = (url, init) =>
     net.fetch(url, init as unknown as RequestInit) as unknown as Promise<ModelFetchResponse>;
+  const feedFetch: FeedFetch = (url, init) =>
+    net.fetch(url, init as unknown as RequestInit) as unknown as Promise<FeedFetchResponse>;
   const lifecycle = new LifecycleStore();
   const lifecycleActor = () => {
     const actor = currentActor();
@@ -802,6 +820,73 @@ function boot(): void {
       lifecycle.recordModelCall(event, lifecycleActor(), event.model);
     },
   });
+
+  /**
+   * 投喂：模型先整理，失败按来源兜底；文件/图片落 userData/feed-assets，
+   * 索引落 userData/feed.json。缩略图只在主进程用 nativeImage 生成。
+   */
+  const feed = new FeedService({
+    userData,
+    analyzer: {
+      analyze: async (input) => {
+        const result = await model.analyzeFeed(input);
+        if (result.ok) {
+          return {
+            ok: true,
+            analysis: result.analysis,
+            ...(result.model ? { model: result.model } : {}),
+          };
+        }
+        return { ok: false, message: result.message };
+      },
+    },
+    fetchPage: (url) => fetchFeedPageMeta(url, feedFetch),
+    thumbnail: (bytes, mime) => {
+      if (mime === "image/gif") return undefined;
+      try {
+        const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+        if (image.isEmpty()) return undefined;
+        const size = image.getSize();
+        if (!size.width || !size.height) return undefined;
+        const resized = size.width > 320 ? image.resize({ width: 320 }) : image;
+        const dataUrl = resized.toDataURL();
+        return dataUrl.length <= 300_000 ? dataUrl : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    onEvent: (event) => {
+      if (event.type === "error") {
+        diagnostics.warn("feed-store-error", {}, event.message);
+      } else if (event.type === "added") {
+        diagnostics.info("feed-added", {
+          kind: event.kind,
+          destination: event.destination,
+          analyzedBy: event.analyzedBy,
+        });
+      } else if (event.type === "removed") {
+        diagnostics.info("feed-removed", {
+          kind: event.kind,
+          destination: event.destination,
+        });
+      }
+    },
+  });
+
+  const feedStatus = async (modelStatus: ModelStatus): Promise<FeedStatus> => {
+    await feed.ready();
+    const role = currentRole();
+    const items = role ? feed.list(role.id) : [];
+    return {
+      ...(role ? { roleId: role.id } : {}),
+      notebook: items.filter((item) => item.destination === "notebook"),
+      treasure: items.filter((item) => item.destination === "treasure"),
+      aiReady: modelStatus.capabilities.text.status === "verified",
+      visionReady: modelStatus.capabilities.vision.status === "verified",
+      ...(modelStatus.config?.model ? { modelName: modelStatus.config.model } : {}),
+    };
+  };
+
 
   const initiatives = new InitiativeService({
     presence: { presentInitiative: (input) => host.presentInitiative(input) },
@@ -1126,12 +1211,29 @@ function boot(): void {
       updatedAt: identity.updatedAt,
     }));
 
+  const screenPermissionView = (): CapabilityOverview["window"]["screenPermission"] => {
+    if (process.platform !== "darwin") return "not-required";
+    try {
+      const status = systemPreferences.getMediaAccessStatus("screen");
+      return status === "granted" ||
+        status === "denied" ||
+        status === "not-determined" ||
+        status === "restricted"
+        ? status
+        : "unknown";
+    } catch {
+      return "unknown";
+    }
+  };
   const capabilityOverview = (): CapabilityOverview => {
     const role = currentRole();
     const authorizationsForRole = role ? authorizations.list(role.id) : [];
-    const availableAuthorizations = authorizationsForRole.filter(
-      (item) => item.status === "available",
+    const availableList = authorizationsForRole.filter((item) => item.status === "available");
+    const availableAuthorizations = availableList.length;
+    const standingAuthorizations = availableList.filter(
+      (item) => (item.usage ?? "once") === "standing",
     ).length;
+    const onceAuthorizations = availableAuthorizations - standingAuthorizations;
     const consumedAuthorizations = authorizationsForRole.filter(
       (item) => item.status === "consumed",
     ).length;
@@ -1169,6 +1271,7 @@ function boot(): void {
       },
     };
     const servers = mcpConfig.list();
+    const screenPermission = screenPermissionView();
     return {
       sources: [
         {
@@ -1214,9 +1317,11 @@ function boot(): void {
           category: "extension",
           layer: "mcp",
           provider: "本机窗口观察网关",
-          description: "只读取单次授权的目标窗口，画面不落盘，失败不退回整屏。",
+          description: "只读取已授权目标的画面，画面不落盘，失败不退回整屏。",
           status: "ready",
-          detail: `可用授权 ${availableAuthorizations} 次 · 仅生命周期观察节点调用`,
+          detail: `可用授权 ${availableAuthorizations} 份${
+            standingAuthorizations > 0 ? `（含持续 ${standingAuthorizations} 份）` : ""
+          } · 由主动观察触发`,
           requiresAuthorization: true,
           interfaceName: "window.observe",
         },
@@ -1338,8 +1443,11 @@ function boot(): void {
       }),
       window: {
         available: availableAuthorizations,
+        standing: standingAuthorizations,
+        once: onceAuthorizations,
         consumed: consumedAuthorizations,
-        captureReady: true,
+        captureReady: screenPermission === "granted" || screenPermission === "not-required",
+        screenPermission,
       },
       mcp: {
         official: { name: "本机窗口观察网关", status: "ready" },
@@ -1368,7 +1476,7 @@ function boot(): void {
         case "observe":
           return {
             ...observer,
-            source: `系统事实 ${systemFacts.snapshot().length} 条 + 可用授权 ${authorizationCount} 次`,
+            source: `系统事实 ${systemFacts.snapshot().length} 条 + 可用授权 ${authorizationCount} 份`,
             input: "有效事实、授权目标与有效期",
           };
         case "model":
@@ -1391,7 +1499,7 @@ function boot(): void {
           return {
             ...observer,
             source: "Lumi 表现协调器 · Agent 必达提示优先",
-            input: `已登记动作 ${BUILTIN_ACTIONS.length} 个 · 可用授权 ${authorizationCount} 次`,
+            input: `已登记动作 ${BUILTIN_ACTIONS.length} 个 · 可用授权 ${authorizationCount} 份`,
           };
       }
       return observer;
@@ -1720,6 +1828,7 @@ function boot(): void {
           personaStudio: personaStudioStatus(),
         };
     const agentState = await agentStateWithPlugins();
+    const modelStatus = await model.getStatus();
     return {
       ...base,
       appVersion: APP_VERSION,
@@ -1727,13 +1836,14 @@ function boot(): void {
       characterUpdates: characterUpdates.status(),
       personaStudio: personaStudioStatus(),
       sync: sync.getStatus(),
-      model: await model.getStatus(),
+      model: modelStatus,
       capabilities: capabilityOverview(),
       identity: identityView(),
       identityProfiles: identityProfileViews(),
       proactive: proactiveStatus(),
       roleInstances: roleInstanceList(base.characters),
       lifecycle: await lifecycleStatus(),
+      feed: await feedStatus(modelStatus),
       perception: perception?.snapshot(),
       agents: agentState,
       appUpdate: appUpdate.status(),
@@ -1956,19 +2066,21 @@ function boot(): void {
       // 否则面板收到的是“少一块”的状态（感知/Agent 视图会一直是空的）。
       statusExtra: async () => {
         const agentState = await agentStateWithPlugins();
+        const modelStatus = await model.getStatus();
         return {
           perception: perception?.snapshot(),
           agents: agentState,
           appUpdate: appUpdate.status(),
           personaStudio: personaStudioStatus(),
           settingsSaveError: settingsWriteError(),
-          model: await model.getStatus(),
+          model: modelStatus,
           capabilities: capabilityOverview(),
           identity: identityView(),
           identityProfiles: identityProfileViews(),
           proactive: proactiveStatus(),
           roleInstances: roleInstanceList(await listCharacters()),
           lifecycle: await lifecycleStatus(),
+          feed: await feedStatus(modelStatus),
         };
       },
     });
@@ -2185,7 +2297,7 @@ function boot(): void {
       return {
         ok: false,
         code: "no_authorization",
-        message: "没有可用授权，先在设置 → 模型里授予一次",
+        message: "没有可用授权，请先到「能力 → 授权」允许观察一次",
       };
     }
     const now = Date.now();
@@ -2312,6 +2424,8 @@ function boot(): void {
         },
         lifecycleActor(),
       );
+      // 授权变化后及时刷新能力页的来源/动作统计与概览。
+      await panel?.pushStatus();
       return view;
     },
   );
@@ -2338,7 +2452,176 @@ function boot(): void {
       },
       lifecycleActor(),
     );
+    await panel?.pushStatus();
     return view;
+  });
+
+  // ── IPC：投喂（小记事本 / 藏宝箱） ──────────────────────
+  ipcMain.handle("feed:add", async (_e, input: unknown): Promise<FeedAddResult> => {
+    try {
+      const roleId = await currentRoleId();
+      const result = await feed.add(roleId, input);
+      await panel?.pushStatus();
+      return result;
+    } catch (error) {
+      return {
+        ok: false,
+        message: redactText(error instanceof Error ? error.message : String(error)),
+      };
+    }
+  });
+
+  ipcMain.handle("feed:pick-files", async (): Promise<FeedPickResult> => {
+    try {
+      const picked = await dialog.showOpenDialog({
+        title: "投喂文件",
+        buttonLabel: "投喂",
+        properties: ["openFile", "multiSelections"],
+      });
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { ok: true, cancelled: true, added: [], failed: [] };
+      }
+      const roleId = await currentRoleId();
+      const added: FeedItemView[] = [];
+      const failed: { name: string; message: string }[] = [];
+      for (const filePath of picked.filePaths) {
+        const name = path.basename(filePath);
+        try {
+          const info = await stat(filePath);
+          if (!info.isFile()) {
+            failed.push({ name, message: "只能投喂文件" });
+            continue;
+          }
+          const guessed = guessFeedMime(name);
+          const isImage = Boolean(
+            guessed && (FEED_IMAGE_MIME_TYPES as readonly string[]).includes(guessed),
+          );
+          const limit = isImage ? FEED_MAX_IMAGE_BYTES : FEED_MAX_FILE_BYTES;
+          if (info.size > limit) {
+            failed.push({
+              name,
+              message: `文件太大，最多 ${Math.round(limit / (1024 * 1024))} MB`,
+            });
+            continue;
+          }
+          const bytes = await readFile(filePath);
+          const result = await feed.add(roleId, {
+            kind: isImage ? "image" : "file",
+            name,
+            ...(guessed ? { mime: guessed } : {}),
+            dataBase64: bytes.toString("base64"),
+          });
+          if (result.ok && result.item) added.push(result.item);
+          else failed.push({ name, message: result.message });
+        } catch {
+          failed.push({ name, message: "读取文件失败" });
+        }
+      }
+      await panel?.pushStatus();
+      if (added.length === 0 && failed.length > 0) {
+        return { ok: false, added, failed, message: "没有成功投喂的文件" };
+      }
+      return { ok: true, added, failed };
+    } catch (error) {
+      return {
+        ok: false,
+        added: [],
+        failed: [],
+        message: redactText(error instanceof Error ? error.message : String(error)),
+      };
+    }
+  });
+
+  ipcMain.handle("feed:detail", async (_e, rawId: unknown) => {
+    if (typeof rawId !== "string" || !rawId) return undefined;
+    try {
+      const roleId = await currentRoleId();
+      return await feed.detail(roleId, rawId);
+    } catch {
+      return undefined;
+    }
+  });
+
+  ipcMain.handle("feed:remove", async (_e, rawId: unknown): Promise<DebugStatus> => {
+    if (typeof rawId === "string" && rawId) {
+      try {
+        const roleId = await currentRoleId();
+        await feed.remove(roleId, rawId);
+      } catch (error) {
+        diagnostics.warn(
+          "feed-remove-failed",
+          {},
+          redactText(error instanceof Error ? error.message : String(error)),
+        );
+      }
+    }
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("feed:clipboard", async (): Promise<FeedReadClipboardResult> => {
+    try {
+      // Electron 45 的 clipboard 改为异步 ClipboardItem API：优先取图片 Blob，再取文字。
+      const items = await clipboard.read();
+      for (const item of items) {
+        const imageType = item.types.find((type) => type.startsWith("image/"));
+        if (!imageType) continue;
+        const payload = await item.getType(imageType);
+        const buffer =
+          payload && typeof payload === "object" && "arrayBuffer" in payload
+            ? await payload.arrayBuffer()
+            : undefined;
+        if (!buffer) continue;
+        let bytes = new Uint8Array(buffer);
+        let mime = imageType;
+        if (!(FEED_IMAGE_MIME_TYPES as readonly string[]).includes(mime)) {
+          // 剪贴板可能给出 TIFF 等格式，转成 PNG 后再进投喂校验。
+          try {
+            const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+            if (image.isEmpty()) continue;
+            bytes = new Uint8Array(image.toPNG());
+            mime = "image/png";
+          } catch {
+            continue;
+          }
+        }
+        if (bytes.byteLength > FEED_MAX_IMAGE_BYTES) {
+          return {
+            ok: false,
+            message: `剪贴板里的图片太大了，最多 ${Math.round(
+              FEED_MAX_IMAGE_BYTES / (1024 * 1024),
+            )} MB`,
+          };
+        }
+        if (bytes.byteLength > 0) {
+          return {
+            ok: true,
+            kind: "image",
+            name: "剪贴板图片",
+            mime,
+            dataBase64: Buffer.from(bytes).toString("base64"),
+          };
+        }
+      }
+      const text = await clipboard.readText();
+      if (typeof text === "string" && text.trim()) return { ok: true, kind: "text", text };
+      return { ok: false, message: "剪贴板里没有文字或图片" };
+    } catch {
+      return { ok: false, message: "读取剪贴板失败" };
+    }
+  });
+
+  ipcMain.handle("feed:open-link", async (_e, rawId: unknown): Promise<boolean> => {
+    if (typeof rawId !== "string" || !rawId) return false;
+    try {
+      const roleId = await currentRoleId();
+      const url = await feed.linkOf(roleId, rawId);
+      if (!url) return false;
+      await shell.openExternal(url);
+      return true;
+    } catch {
+      return false;
+    }
   });
 
   ipcMain.handle("debug:status", () => status());
@@ -3444,6 +3727,14 @@ function boot(): void {
     if (typeof url === "string" && /^https:\/\//i.test(url)) void shell.openExternal(url);
   });
 
+  // 固定跳转到 macOS 的“屏幕录制”隐私面板，不接受渲染层传入 URL。
+  ipcMain.on("system:open-screen-settings", () => {
+    if (process.platform !== "darwin") return;
+    void shell.openExternal(
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    );
+  });
+
   /**
    * 手动回滚到上一版。
    *
@@ -3531,6 +3822,7 @@ function boot(): void {
       : false;
     pet.popupMenu([
       { label: "打开面板…", click: () => panel?.open("panel") },
+      { label: "投喂给角色…", click: () => panel?.open("feed") },
       { label: "角色…", click: () => panel?.open("library") },
       {
         label: initiatives.isPaused() ? "恢复主动" : "暂停主动",
@@ -3631,6 +3923,7 @@ function boot(): void {
     const visible = settings.all().showPet;
     return [
       { label: "打开面板…", click: () => panel?.open("panel") },
+      { label: "投喂给角色…", click: () => panel?.open("feed") },
       { label: "角色…", click: () => panel?.open("library") },
       {
         label: visible ? "隐藏桌宠" : "显示桌宠",

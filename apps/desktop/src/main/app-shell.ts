@@ -33,6 +33,7 @@ export function isPanelView(v: unknown): v is PanelView {
     v === "scenes" ||
     v === "identity" ||
     v === "capabilities" ||
+    v === "feed" ||
     v === "settings"
   );
 }

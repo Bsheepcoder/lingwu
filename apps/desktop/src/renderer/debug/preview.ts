@@ -18,6 +18,12 @@ import type {
   CharacterSummary,
   DebugBridge,
   DebugStatus,
+  FeedAddInput,
+  FeedAddResult,
+  FeedItemDetail,
+  FeedItemView,
+  FeedPickResult,
+  FeedReadClipboardResult,
   ModelStatus,
   McpVerificationResult,
   PanelView,
@@ -618,12 +624,19 @@ function initialStatus(
           kind: "observe",
           description: "由生命周期观察节点调用，只截取当前数字人已授权的目标窗口。",
           origin: "mcp",
-          component: "一次性授权守卫",
+          component: "观察授权守卫",
           requiresAuthorization: true,
           available: true,
         },
       ],
-      window: { available: 1, consumed: 0, captureReady: true },
+      window: {
+        available: 1,
+        standing: 1,
+        once: 0,
+        consumed: 0,
+        captureReady: true,
+        screenPermission: "granted",
+      },
       mcp: {
         official: { name: "lingwu-window", status: "ready" },
         thirdParty: false,
@@ -815,6 +828,80 @@ function initialStatus(
       },
     },
     perception: PERCEPTION,
+    feed: {
+      roleId: "preview-role",
+      aiReady: true,
+      visionReady: false,
+      modelName: "example-model",
+      notebook: [
+        {
+          id: "feed-preview-1",
+          roleId: "preview-role",
+          kind: "text",
+          destination: "notebook",
+          category: "灵感",
+          title: "周末的小计划",
+          summary: "去河边走走，把没看完的书读完。",
+          tags: ["周末"],
+          source: {},
+          createdAt: now - 120_000,
+          analyzedBy: "ai",
+          analysisModel: "example-model",
+          hasContent: true,
+          hasAsset: false,
+        },
+        {
+          id: "feed-preview-2",
+          roleId: "preview-role",
+          kind: "link",
+          destination: "notebook",
+          category: "知识",
+          title: "如何整理读书笔记",
+          summary: "一篇讲卡片笔记法的文章。",
+          tags: ["读书", "笔记"],
+          source: { url: "https://example.com/notes" },
+          createdAt: now - 600_000,
+          analyzedBy: "ai",
+          analysisModel: "example-model",
+          hasContent: true,
+          hasAsset: false,
+        },
+      ],
+      treasure: [
+        {
+          id: "feed-preview-3",
+          roleId: "preview-role",
+          kind: "image",
+          destination: "treasure",
+          category: "图片",
+          title: "桌面截图",
+          summary: "图片 · PNG · 48 KB",
+          tags: ["截图"],
+          source: { name: "桌面截图.png", mime: "image/png", size: 48_210 },
+          createdAt: now - 300_000,
+          analyzedBy: "local",
+          analysisNote: "视觉能力尚未通过检查，先按来源整理",
+          hasContent: false,
+          hasAsset: true,
+        },
+        {
+          id: "feed-preview-4",
+          roleId: "preview-role",
+          kind: "link",
+          destination: "treasure",
+          category: "工具",
+          title: "在线配色工具",
+          summary: "一个可以生成配色方案的网页工具。",
+          tags: ["设计"],
+          source: { url: "https://example.com/colors" },
+          createdAt: now - 900_000,
+          analyzedBy: "ai",
+          analysisModel: "example-model",
+          hasContent: true,
+          hasAsset: false,
+        },
+      ],
+    },
     appUpdate: {
       enabled: true,
       currentVersion: "0.1.1",
@@ -864,6 +951,7 @@ export function createPreviewBridge(): PreviewBridge {
     requestedView === "tree" ||
     requestedView === "plugins" ||
     requestedView === "scenes" ||
+    requestedView === "feed" ||
     requestedView === "settings"
       ? requestedView
       : "panel";
@@ -951,6 +1039,7 @@ export function createPreviewBridge(): PreviewBridge {
   };
 
   let previewChatMessages: { id: string; role: "user" | "assistant"; text: string; at: number }[] = [];
+  let previewFeedSeq = 0;
 
   let previewAuthorizations: {
     id: string;
@@ -1946,6 +2035,9 @@ export function createPreviewBridge(): PreviewBridge {
     openExternal(): void {
       toast("预览模式：不会打开浏览器");
     },
+    openScreenSettings(): void {
+      toast("预览模式：不会打开系统设置");
+    },
     async checkCharacterUpdates() {
       toast("预览模式没有角色更新通道");
       return snapshot().characterUpdates;
@@ -2163,6 +2255,101 @@ export function createPreviewBridge(): PreviewBridge {
       toast("预览模式：已模拟能力检查通过");
       emit();
       return snapshot();
+    },
+    async addFeed(input: FeedAddInput): Promise<FeedAddResult> {
+      const feed = status.feed;
+      if (!feed) return { ok: false, message: "预览模式：还没有可用的收藏" };
+      const destination = input.kind === "text" ? "notebook" : "treasure";
+      const category =
+        destination === "notebook"
+          ? "摘录"
+          : input.kind === "image"
+            ? "图片"
+            : input.kind === "link"
+              ? "网页"
+              : "文件";
+      const name =
+        input.kind === "text"
+          ? input.text.trim().split(/\r?\n/)[0]?.slice(0, 24) || "一段文字"
+          : input.kind === "link"
+            ? input.url.replace(/^https?:\/\//, "").slice(0, 24) || "网页链接"
+            : input.name || (input.kind === "image" ? "一张图片" : "一个文件");
+      previewFeedSeq += 1;
+      const item: FeedItemView = {
+        id: `feed-preview-added-${previewFeedSeq}`,
+        roleId: feed.roleId ?? "preview-role",
+        kind: input.kind,
+        destination,
+        category,
+        title: name,
+        summary: "预览模式：已收进角色的收藏。",
+        tags: [],
+        source:
+          input.kind === "link"
+            ? { url: input.url }
+            : "name" in input && input.name
+              ? { name: input.name }
+              : {},
+        createdAt: Date.now(),
+        analyzedBy: "ai",
+        analysisModel: "example-model",
+        hasContent: input.kind !== "image",
+        hasAsset: input.kind === "image" || input.kind === "file",
+      };
+      status = {
+        ...status,
+        feed: {
+          ...feed,
+          notebook: destination === "notebook" ? [item, ...feed.notebook] : feed.notebook,
+          treasure: destination === "treasure" ? [item, ...feed.treasure] : feed.treasure,
+        },
+      };
+      emit();
+      return {
+        ok: true,
+        message: `已收进${destination === "notebook" ? "小记事本" : "藏宝箱"} · ${category}`,
+        item,
+        usedAi: true,
+      };
+    },
+    async pickFeedFiles(): Promise<FeedPickResult> {
+      toast("预览模式：不会打开文件选择器");
+      return { ok: true, cancelled: true, added: [], failed: [] };
+    },
+    async getFeedDetail(id: string): Promise<FeedItemDetail | undefined> {
+      const feed = status.feed;
+      const item = feed ? [...feed.notebook, ...feed.treasure].find((entry) => entry.id === id) : undefined;
+      if (!item) return undefined;
+      return {
+        ...item,
+        ...(item.kind === "text"
+          ? { content: "周末想去河边走走，把没看完的那本书读完，再整理一下书桌。" }
+          : item.source.url
+            ? { content: item.source.url }
+            : {}),
+      };
+    },
+    async removeFeedItem(id: string): Promise<DebugStatus> {
+      const feed = status.feed;
+      if (feed) {
+        status = {
+          ...status,
+          feed: {
+            ...feed,
+            notebook: feed.notebook.filter((item) => item.id !== id),
+            treasure: feed.treasure.filter((item) => item.id !== id),
+          },
+        };
+        emit();
+      }
+      return snapshot();
+    },
+    async readFeedClipboard(): Promise<FeedReadClipboardResult> {
+      return { ok: true, kind: "text", text: "预览模式剪贴板里的文字" };
+    },
+    async openFeedLink(): Promise<boolean> {
+      toast("预览模式：不会打开外部链接");
+      return true;
     },
     minimizePanel(): void {
       toast("预览模式：窗口不会最小化");

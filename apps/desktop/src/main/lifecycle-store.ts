@@ -118,6 +118,7 @@ const OPERATION_TITLE: Record<ModelCallEvent["operation"], string> = {
   chat: "模型 · 角色对话",
   propose: "模型 · 主动方案",
   describe: "模型 · 观察摘要",
+  feed: "模型 · 投喂整理",
   models: "模型 · 获取列表",
 };
 

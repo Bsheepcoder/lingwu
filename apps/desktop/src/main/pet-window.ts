@@ -13,6 +13,25 @@ import type { ContentAnchor, PetCommand, Rect, Size } from "../shared/ipc";
 
 const isMac = process.platform === "darwin";
 
+export interface PetWindowLayer {
+  alwaysOnTop: boolean;
+  level?: "screen-saver" | "floating";
+}
+
+/**
+ * 桌宠窗口层级策略。
+ *
+ * 平时用 screen-saver 层级压在全屏应用之上；打开桌面对话框打字时让位给输入法：
+ * macOS 候选窗是高于 floating 的系统浮层，Windows 的 IME 候选窗也会被 topmost
+ * 窗口遮住。因此打字期间 macOS 降到 floating（仍高于普通窗口），Windows 取消置顶；
+ * 关闭对话框后恢复。拆成纯函数便于单测。
+ */
+export function petWindowLayer(composerOpen: boolean, platform: NodeJS.Platform): PetWindowLayer {
+  if (!composerOpen) return { alwaysOnTop: true, level: "screen-saver" };
+  if (platform === "darwin") return { alwaysOnTop: true, level: "floating" };
+  return { alwaysOnTop: false };
+}
+
 /** 光标轮询：近处 50ms，远处 100ms。 */
 const POLL_NEAR_MS = 50;
 const POLL_FAR_MS = 100;
@@ -74,8 +93,7 @@ export class PetWindow {
       },
     });
 
-    // level 只在 macOS 生效（Windows 忽略该参数），因此无需分支
-    this.win.setAlwaysOnTop(true, "screen-saver");
+    this.applyWindowLayer();
 
     // 首次启动没有保存位置时，默认落在主屏右下角。文案说“住在桌面右下角”
     // 必须有代码保证，不能靠用户先拖一次。
@@ -125,6 +143,7 @@ export class PetWindow {
   private show(): void {
     if (!this.ready || !this.visible || this.shown || this.win.isDestroyed()) return;
     this.shown = true;
+    this.applyWindowLayer();
     // 隐藏期间命中框可能已经变了；先按穿透显示，再由 syncPassthrough 校正，
     // 避免重新出现时整块透明窗把鼠标吃掉。
     this.inside = false;
@@ -147,6 +166,7 @@ export class PetWindow {
       this.shown = false;
       this.dragOffset = undefined;
       this.composerOpen = false;
+      this.applyWindowLayer();
       this.stopPolling();
       // 隐藏期间不空转解码，也避免下次出现时菜单还停在上次的状态。
       this.send({ type: "set-playback", playing: false });
@@ -241,11 +261,22 @@ export class PetWindow {
     if (open) {
       if (isMac) this.win.setFocusable(true);
       this.win.setIgnoreMouseEvents(false);
+      // 先降层级再聚焦：输入法候选窗需要显示在对话窗之上，不能被 screen-saver 级盖住。
+      this.applyWindowLayer();
       this.win.focus();
       return;
     }
     this.syncPassthrough();
     if (isMac) this.win.setFocusable(false);
+    this.applyWindowLayer();
+  }
+
+  /** 按是否打开对话框切换置顶层级；level 只在 macOS 生效，Windows 用取消置顶让出 IME。 */
+  private applyWindowLayer(): void {
+    if (this.win.isDestroyed()) return;
+    const layer = petWindowLayer(this.composerOpen, process.platform);
+    if (layer.level) this.win.setAlwaysOnTop(layer.alwaysOnTop, layer.level);
+    else this.win.setAlwaysOnTop(layer.alwaysOnTop);
   }
 
   // ── 穿透 ────────────────────────────────────────────────

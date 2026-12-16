@@ -639,8 +639,57 @@ const initialStatus = {
       { id: "pet.approach", label: "靠近一点", kind: "connect", description: "靠近一点", origin: "lumi", component: "动作执行器", requiresAuthorization: false, available: true },
       { id: "window.observe", label: "看看已授权的窗口", kind: "observe", description: "观察已授权窗口", origin: "mcp", component: "一次性授权守卫", requiresAuthorization: true, available: true },
     ],
-    window: { available: 1, consumed: 0, captureReady: true },
+    window: {
+      available: 1,
+      standing: 1,
+      once: 0,
+      consumed: 0,
+      captureReady: true,
+      screenPermission: "granted",
+    },
     mcp: { official: { name: "本机窗口观察网关", status: "ready" }, thirdParty: false, customConfig: true, servers: [] },
+  },
+  feed: {
+    roleId: "role-dafiyu",
+    aiReady: true,
+    visionReady: false,
+    modelName: "example-model",
+    notebook: [
+      {
+        id: "feed-mock-1",
+        roleId: "role-dafiyu",
+        kind: "text",
+        destination: "notebook",
+        category: "灵感",
+        title: "周末的小计划",
+        summary: "去河边走走，把没看完的书读完。",
+        tags: ["周末"],
+        source: {},
+        createdAt: NOW - 120_000,
+        analyzedBy: "ai",
+        analysisModel: "example-model",
+        hasContent: true,
+        hasAsset: false,
+      },
+    ],
+    treasure: [
+      {
+        id: "feed-mock-2",
+        roleId: "role-dafiyu",
+        kind: "link",
+        destination: "treasure",
+        category: "工具",
+        title: "在线配色工具",
+        summary: "一个可以生成配色方案的网页工具。",
+        tags: ["设计"],
+        source: { url: "https://example.com/colors" },
+        createdAt: NOW - 300_000,
+        analyzedBy: "local",
+        analysisNote: "视觉能力尚未通过检查，先按来源整理",
+        hasContent: true,
+        hasAsset: false,
+      },
+    ],
   },
   appUpdate: {
     enabled: true,
@@ -705,6 +754,7 @@ const mockWindows = [
 ];
 let mockAuthorizations = [];
 let mockChatMessages = [];
+let feedAddedSeq = 0;
 let mockObservation;
 const MOCK_PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const activeRole = () => (status.roleInstances ?? []).find((item) => item.active);
@@ -1897,6 +1947,103 @@ const bridge = new Proxy({
     record("setAppAutoUpdate", [on]);
     return update({ settings: { appAutoUpdate: on }, appUpdate: { enabled: on } });
   },
+  async addFeed(input) {
+    record("addFeed", [input]);
+    const feed = status.feed;
+    const destination = input.kind === "text" ? "notebook" : "treasure";
+    const category =
+      destination === "notebook"
+        ? "摘录"
+        : input.kind === "link"
+          ? "网页"
+          : input.kind === "image"
+            ? "图片"
+            : "文件";
+    const title =
+      input.kind === "text"
+        ? input.text.trim().split(/\\r?\\n/)[0].slice(0, 24)
+        : input.kind === "link"
+          ? "示例链接"
+          : input.name || "未命名";
+    feedAddedSeq += 1;
+    const item = {
+      id: "feed-added-" + feedAddedSeq,
+      roleId: feed.roleId,
+      kind: input.kind,
+      destination,
+      category,
+      title,
+      summary: "AI 整理的结果",
+      tags: [],
+      source:
+        input.kind === "link"
+          ? { url: input.url }
+          : "name" in input && input.name
+            ? { name: input.name }
+            : {},
+      createdAt: Date.now() + feedAddedSeq,
+      analyzedBy: "ai",
+      analysisModel: "example-model",
+      hasContent: input.kind !== "image",
+      hasAsset: false,
+    };
+    status = {
+      ...status,
+      feed: {
+        ...feed,
+        [destination]: [item, ...feed[destination]],
+      },
+    };
+    emit();
+    return {
+      ok: true,
+      message: "已收进" + (destination === "notebook" ? "小记事本" : "藏宝箱") + " · " + category,
+      item: clone(item),
+      usedAi: true,
+    };
+  },
+  async pickFeedFiles() {
+    record("pickFeedFiles");
+    return { ok: true, cancelled: true, added: [], failed: [] };
+  },
+  async getFeedDetail(id) {
+    record("getFeedDetail", [id]);
+    const feed = status.feed;
+    const item = feed ? [...feed.notebook, ...feed.treasure].find((entry) => entry.id === id) : undefined;
+    if (!item) return undefined;
+    return {
+      ...clone(item),
+      ...(item.kind === "text"
+        ? { content: "一段详细正文" }
+        : item.source.url
+          ? { content: item.source.url }
+          : {}),
+    };
+  },
+  async removeFeedItem(id) {
+    record("removeFeedItem", [id]);
+    const feed = status.feed;
+    if (feed) {
+      status = {
+        ...status,
+        feed: {
+          ...feed,
+          notebook: feed.notebook.filter((entry) => entry.id !== id),
+          treasure: feed.treasure.filter((entry) => entry.id !== id),
+        },
+      };
+      emit();
+    }
+    return snapshot();
+  },
+  async readFeedClipboard() {
+    record("readFeedClipboard");
+    return { ok: true, kind: "text", text: "剪贴板里的一段话" };
+  },
+  async openFeedLink(id) {
+    record("openFeedLink", [id]);
+    return true;
+  },
   minimizePanel() {
     record("minimizePanel");
   },
@@ -2080,6 +2227,9 @@ try {
       toast: document.getElementById("toast")?.textContent,
       errors: window.__mock?.errors?.() ?? [],
       calls: window.__mock?.calls?.().slice(-5) ?? [],
+      feedFeedback: document.getElementById("feed-feedback")?.textContent,
+      feedList: document.getElementById("feed-list")?.textContent,
+      feedCounts: document.querySelector(".feed-counts")?.textContent,
     })`).catch(() => undefined);
     throw new Error(
       `等待超时：${expression}${context ? `；现场：${JSON.stringify(context)}` : ""}`,
@@ -2169,7 +2319,7 @@ try {
     assert.match(view.where, /x 1590/);
     assert.equal(view.now, "放大镜");
     assert.equal(view.bubble, "1");
-    assert.equal(view.navItems, 6);
+    assert.equal(view.navItems, 7);
     assert.equal(view.activeNav, "panel");
     assert.equal(view.legacyNav, 0, "首页不应继续保留重复的四宫格入口");
     assert.match(view.nextTitle, /角色正在响应/);
@@ -2328,6 +2478,14 @@ try {
       await evalJs(`document.getElementById("cap-current-role").textContent`),
       /当前数字人.*小助手.*大肥鱼.*好奇联结.*身份 小助手/,
     );
+    assert.match(
+      await evalJs(`document.getElementById("cap-screen-permission").textContent`),
+      /系统屏幕录制权限.*已允许/,
+    );
+    assert.equal(
+      await evalJs(`document.getElementById("cap-open-screen-settings").hidden`),
+      true,
+    );
 
     await evalJs(`document.getElementById("cap-window-refresh").click()`);
     await waitCall("listWindows");
@@ -2338,7 +2496,7 @@ try {
     await waitCall("grantWindowAuthorization");
     assert.deepEqual((await callsOf("grantWindowAuthorization")).slice(-1)[0].args[0], "window:1");
     await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("已配置")`);
-    assert.match(await evalJs(`document.getElementById("cap-authorization-list").textContent`), /编辑器/);
+    assert.match(await evalJs(`document.getElementById("cap-authorization-list").textContent`), /窗口 · 编辑器/);
 
     await evalJs(`document.querySelector("#cap-authorization-list .authorization-row button").click()`);
     await waitCall("revokeAuthorization");
@@ -2351,6 +2509,10 @@ try {
     await evalJs(`document.getElementById("cap-window-grant").click()`);
     await waitFor(`window.__mock.calls().filter((c) => c.method === "grantWindowAuthorization").at(-1).args[1]?.scope === "screen"`);
     await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("整屏")`);
+    assert.match(await evalJs(`document.getElementById("cap-window-grant").textContent`), /开启整屏授权/);
+    const authText = await evalJs(`document.getElementById("cap-authorization-list").textContent`);
+    assert.match(authText, /整屏（主显示器）/);
+    assert.equal(authText.includes("整屏（主显示器） · 整屏"), false);
   });
 
   await step("对话与能力：发一句、收到回复、查看信息源与能力清单", async () => {
@@ -2385,6 +2547,10 @@ try {
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
     await waitFor(`document.getElementById("cap-facts").textContent.includes("现在是上午")`);
     assert.match(await evalJs(`document.getElementById("cap-actions").textContent`), /window\.observe/);
+    await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === "能力清单").click()`);
+    await waitFor(`document.querySelector('.capability-panel[data-capability-panel="capability"]')?.hidden === false`);
+    assert.match(await evalJs(`document.getElementById("cap-actions").textContent`), /需完成看图测试/);
+    assert.match(await evalJs(`document.getElementById("cap-window-note").textContent`), /持续 1/);
     assert.equal(await evalJs(`document.getElementById("cap-components-details").open`), false);
     await evalJs(`document.querySelector("#cap-components-details summary").click()`);
     await waitFor(`document.getElementById("cap-components-details").open === true`);
@@ -2413,6 +2579,67 @@ try {
     await waitFor(`document.querySelector(".view-chat:not([hidden])")`);
     await waitFor(`document.getElementById("chat-context").textContent.includes("小助手")`);
 
+    await evalJs(`document.querySelector('[data-primary-nav="settings"]').click()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+  });
+
+  await step("投喂：文字进小记事本、链接进藏宝箱、查看详情与删除", async () => {
+    await evalJs(`document.querySelector('[data-primary-nav="feed"]').click()`);
+    await waitFor(`document.querySelector(".view-feed:not([hidden])")`);
+    await waitFor(`document.getElementById("feed-role-title").textContent.includes("小助手")`);
+    assert.match(await evalJs(`document.querySelector(".feed-counts").textContent`), /小记事本 1 · 藏宝箱 1/);
+    await waitFor(`document.getElementById("feed-list").textContent.includes("周末的小计划")`);
+
+    // 切到藏宝箱：按分类筛选、查看链接详情。
+    await evalJs(`Array.from(document.querySelectorAll(".view-feed .segmented-option")).find((el) => el.textContent.includes("藏宝箱")).click()`);
+    await waitFor(`document.getElementById("feed-list").textContent.includes("在线配色工具")`);
+    assert.match(await evalJs(`document.getElementById("feed-categories").textContent`), /工具/);
+    await evalJs(`Array.from(document.querySelectorAll(".feed-item .button")).find((el) => el.textContent.trim() === "查看").click()`);
+    await waitCall("getFeedDetail");
+    await waitFor(`document.querySelector(".feed-item-detail")?.textContent.includes("https://example.com/colors")`);
+
+    // 切回小记事本：投喂一段文字与一个链接。
+    await evalJs(`Array.from(document.querySelectorAll(".view-feed .segmented-option")).find((el) => el.textContent.includes("小记事本")).click()`);
+    await evalJs(`(() => {
+      const input = document.getElementById("feed-text");
+      input.value = "明天记得给植物浇水";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("feed-submit").click()`);
+    await waitCall("addFeed");
+    assert.equal((await callsOf("addFeed")).slice(-1)[0].args[0].kind, "text");
+    await waitFor(`document.getElementById("feed-list").textContent.includes("明天记得给植物浇水")`);
+    assert.match(await evalJs(`document.getElementById("feed-feedback").textContent`), /已收进小记事本/);
+
+    await evalJs(`(() => {
+      const input = document.getElementById("feed-text");
+      input.value = "https://example.org/tool";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("feed-submit").click()`);
+    await waitFor(`window.__mock.calls().filter((c) => c.method === "addFeed").length >= 2`);
+    assert.equal((await callsOf("addFeed")).slice(-1)[0].args[0].kind, "link");
+
+    // 粘贴剪贴板：文字填入输入框。
+    await evalJs(`document.getElementById("feed-clipboard").click()`);
+    await waitCall("readFeedClipboard");
+    await waitFor(`document.getElementById("feed-text").value === "剪贴板里的一段话"`);
+
+    // 删除需要二次确认，删完计数同步。
+    await evalJs(`(() => {
+      const item = [...document.querySelectorAll(".feed-item")].find((el) => el.textContent.includes("周末的小计划"));
+      [...item.querySelectorAll("button")].find((el) => el.textContent.trim() === "删除").click();
+    })()`);
+    await waitFor(`Array.from(document.querySelectorAll(".feed-item .button")).some((el) => el.textContent.trim() === "确认删除")`);
+    await evalJs(`(() => {
+      const item = [...document.querySelectorAll(".feed-item")].find((el) => el.textContent.includes("周末的小计划"));
+      [...item.querySelectorAll("button")].find((el) => el.textContent.trim() === "确认删除").click();
+    })()`);
+    await waitCall("removeFeedItem");
+    await waitFor(`!document.getElementById("feed-list").textContent.includes("周末的小计划")`);
+    assert.match(await evalJs(`document.querySelector(".feed-counts").textContent`), /小记事本 1/);
+
+    // 后续步骤从设置页继续。
     await evalJs(`document.querySelector('[data-primary-nav="settings"]').click()`);
     await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
   });

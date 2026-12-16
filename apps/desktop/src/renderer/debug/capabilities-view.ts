@@ -1,7 +1,7 @@
 /**
  * 能力视图：数字人靠什么看世界、如何决策、允许做什么。
  *
- * 四个分区保持同一套信息层级：信息源 → 能力与组件 → 生命周期授权 → MCP。
+ * 四个分区保持同一套信息层级：信息源 → 能力清单与组件 → 观察授权 → MCP。
  * 渲染层只展示声明与状态，不直接执行系统能力或 MCP 命令。
  */
 
@@ -35,9 +35,23 @@ const sectionLabel = (text: string): HTMLElement =>
 
 const help = (text: string): HTMLElement => h("p", { class: "model-help", text });
 
-const timeOf = (ts: number): string => {
+const pad2 = (value: number): string => String(value).padStart(2, "0");
+
+/**
+ * 跨天时补上日期：授权到期是 24 小时后，只显示 HH:MM 会像已经过期。
+ * 今天仍只显示时间，保持卡片紧凑。
+ */
+const dateTimeOf = (ts: number): string => {
   const date = new Date(ts);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const now = new Date();
+  const hm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  const dayStart = (value: Date): number =>
+    new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const days = Math.round((dayStart(date) - dayStart(now)) / 86_400_000);
+  if (days === 0) return hm;
+  if (days === 1) return `明天 ${hm}`;
+  if (days === -1) return `昨天 ${hm}`;
+  return `${date.getMonth() + 1}/${date.getDate()} ${hm}`;
 };
 
 export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
@@ -48,7 +62,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   });
   const header = pageHeader({
     title: "能力",
-    note: "信息源 · Lumi 组件 · 生命周期授权 · MCP",
+    note: "信息源 · 能力清单 · 观察授权 · MCP",
   });
   const body = h("div", { class: "view-scroll capability-body capability-v2" });
   const roleBar = h("section", {
@@ -116,10 +130,16 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         });
     },
   });
+  const proactiveStateBadge = badge("已关闭", "muted");
   const proactiveNote = h("p", {
     id: "cap-proactive-note",
     class: "model-help",
     text: "默认关闭。开启后，数字人只会在确定性机会里尝试行动；硬条件、性格与授权仍会逐层裁决。",
+  });
+  const proactiveReadiness = h("div", {
+    id: "cap-proactive-readiness",
+    class: "capability-readiness",
+    ariaLabel: "主动能力准备情况",
   });
   const proactiveFeedback = h("p", {
     id: "cap-proactive-feedback",
@@ -180,7 +200,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     ariaLabel: "定时主动观察间隔",
   });
   for (const [value, label] of [
-    ["0", "不定时（只靠刚回来）"],
+    ["0", "只在回来时（不定时）"],
     ["5", "每 5 分钟"],
     ["15", "每 15 分钟"],
     ["30", "每 30 分钟"],
@@ -208,11 +228,13 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         proactiveInterval.disabled = false;
       });
   });
-  const proactiveIntervalRow = h(
+  const proactiveControls = h(
     "div",
     { class: "proactive-actions" },
     h("span", { class: "setting-sub", text: "定时主动观察" }),
     proactiveInterval,
+    proactivePause,
+    proactiveIgnore,
   );
   const proactiveCard = card(
     "settings-group capability-proactive-card",
@@ -225,11 +247,11 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         sectionLabel("主动性"),
         help("数字人何时可以主动靠近、观察或开口。"),
       ),
-      proactiveToggle.el,
+      h("div", { class: "capability-proactive-control" }, proactiveStateBadge, proactiveToggle.el),
     ),
     proactiveNote,
-    h("div", { class: "proactive-actions" }, proactivePause, proactiveIgnore),
-    proactiveIntervalRow,
+    proactiveReadiness,
+    proactiveControls,
     proactiveFeedback,
   );
 
@@ -256,9 +278,58 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     unavailable_model: "模型不可用",
   };
 
+  const renderProactiveReadiness = (status: DebugStatus): void => {
+    proactiveReadiness.replaceChildren();
+    const model = status.model;
+    const modelCap = (key: "text" | "structured" | "vision") => model?.capabilities[key].status;
+    const modelReady =
+      Boolean(model?.configured) &&
+      modelCap("text") === "verified" &&
+      modelCap("structured") === "verified";
+    const modelLabel = !model?.configured
+      ? "模型未配置"
+      : modelReady
+        ? "模型就绪"
+        : modelCap("text") === "failed" || modelCap("structured") === "failed"
+          ? "模型未通过"
+          : "模型待测试";
+    proactiveReadiness.append(badge(modelLabel, modelReady ? "accent" : "warning"));
+
+    const visionStatus = modelCap("vision");
+    const visionReady = visionStatus === "verified";
+    proactiveReadiness.append(
+      badge(
+        visionReady ? "看图就绪" : visionStatus === "failed" ? "看图未通过" : "看图未测试",
+        visionReady ? "accent" : "warning",
+      ),
+    );
+
+    const win = status.capabilities?.window;
+    if (win) {
+      proactiveReadiness.append(
+        badge(
+          win.available > 0 ? `观察授权 ${win.available} 份` : "尚无观察授权",
+          win.available > 0 ? "accent" : "warning",
+        ),
+      );
+    }
+    const interval = status.proactive?.intervalMin ?? 0;
+    proactiveReadiness.append(
+      badge(interval > 0 ? `定时 ${interval} 分钟` : "只在回来时", "default"),
+    );
+  };
+
   const applyProactive = (proactive: ProactiveStatus): void => {
     proactivePaused = proactive.paused;
     proactiveToggle.set(proactive.enabled);
+    proactiveStateBadge.textContent = !proactive.enabled
+      ? "已关闭"
+      : proactive.paused
+        ? "已暂停"
+        : "已开启";
+    proactiveStateBadge.className = `badge ${
+      !proactive.enabled ? "muted" : proactive.paused ? "warning" : "accent"
+    }`;
     proactivePause.disabled = !proactive.enabled;
     proactivePause.querySelector("span")!.textContent = proactive.paused
       ? "恢复主动"
@@ -278,7 +349,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       proactiveNote.textContent = "已开启：等待下一次“刚回来”或定时观察的机会。";
       return;
     }
-    const at = timeOf(proactive.last.at);
+    const at = dateTimeOf(proactive.last.at);
     const reason = proactiveReasonText[proactive.last.reason] ?? proactive.last.reason;
     proactiveNote.textContent = proactive.last.ok
       ? `已开启 · 上次 ${at} 主动执行了 ${proactive.last.actionId ?? "一个动作"}${proactive.last.summary ? `：${proactive.last.summary}` : "。"}`
@@ -306,7 +377,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   const observationEmpty = h("p", {
     class: "model-help",
     id: "cap-observation-empty",
-    text: "还没有生命周期观察记录。授权后，只有数字人在观察节点选择查看时才会产生画面。",
+    text: "还没有观察记录。数字人主动选择观察并成功取得画面后，会在这里短暂显示。",
   });
   const observationFeedback = h("p", {
     class: "diagnostics-feedback",
@@ -347,7 +418,6 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   const infoPanel = h(
     "div",
     { class: "capability-panel", dataset: { capabilityPanel: "info" } },
-    observationCard,
     card(
       "settings-group",
       h(
@@ -357,7 +427,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
           "div",
           {},
           sectionLabel("信息源"),
-          help("系统数据默认提供；应用、网页、Agent 与窗口只读来源通过统一接口扩展。"),
+          help("系统默认提供时间、空闲与回来事实；窗口、应用、网页与 Agent 通过统一接口只读接入。"),
         ),
       ),
       sourceList,
@@ -377,6 +447,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       divider(),
       factsList,
     ),
+    observationCard,
   );
 
   // ── 能力与 Lumi 内置组件 ───────────────────────────────
@@ -400,7 +471,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     h("span", { class: "capability-components-title", text: "Lumi 内置组件" }),
     h("span", {
       class: "capability-components-hint",
-      text: "灵坞本体如何把一次生命活动收束成可解释、可控制的链路",
+      text: "决定一次行动如何被理解、裁决、执行与记录",
     }),
   );
   componentSummary.append(componentSummaryCopy, componentCount);
@@ -484,6 +555,50 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     class: "authorization-list",
     id: "cap-authorization-list",
   });
+  const capPermissionList = h("div", {
+    class: "capability-list capability-permission",
+    hidden: true,
+  });
+  const capPermissionBadge = badge("", "muted");
+  const capPermissionSub = h("p", { class: "setting-sub" });
+  const capOpenSettings = button({
+    id: "cap-open-screen-settings",
+    label: "打开系统设置",
+    variant: "field",
+    onClick: () => ctx.bridge.openScreenSettings(),
+  });
+  const capPermissionRow = h(
+    "div",
+    { id: "cap-screen-permission", class: "capability-row" },
+    h(
+      "div",
+      { class: "capability-copy" },
+      h("p", { class: "setting-title", text: "系统屏幕录制权限" }),
+      capPermissionSub,
+    ),
+    h("div", { class: "capability-tags" }, capPermissionBadge, capOpenSettings),
+  );
+  capPermissionList.append(capPermissionRow);
+
+  const capWindowEmptyCopy = h("p", { class: "capability-notice-copy" });
+  const capSwitchScreen = button({
+    id: "cap-switch-screen",
+    label: "改用整屏授权",
+    variant: "field",
+    onClick: () => {
+      capScopeSegmented.set("screen");
+      grantScope = "screen";
+      renderCapWindows();
+      setAuthFeedback("已切换到整屏授权；选择显示器后开启持续授权。", "ok");
+    },
+  });
+  const capWindowEmptyNotice = h(
+    "div",
+    { id: "cap-window-empty", class: "capability-notice", hidden: true },
+    capWindowEmptyCopy,
+    capSwitchScreen,
+  );
+
   const authPanel = h(
     "div",
     { class: "capability-panel", dataset: { capabilityPanel: "authorization" } },
@@ -495,16 +610,17 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         h(
           "div",
           {},
-          sectionLabel("当前数字人的生命周期授权"),
+          sectionLabel("当前数字人的观察授权"),
           badge("随数字人切换", "default"),
         ),
       ),
       h("div", { class: "capability-boundary-note" },
         h("p", { class: "capability-boundary-title", text: "开一次持续授权，角色就能反复看" }),
         help(
-          "授权绑定当前数字人。开启「指定窗口」只看那一个窗口；选「整屏」才允许截取整个屏幕。开启后在撤销前可反复观察，撤销立即生效；窗口关闭或授权过期会自动失效。",
+          "授权绑定当前数字人。「指定窗口」只看那一个窗口；「整屏」才允许截取整个屏幕。开启后在撤销前可反复观察，撤销立即生效；窗口关闭或授权过期会自动失效。",
         ),
       ),
+      capPermissionList,
       divider(),
       h("div", { class: "window-picker" }, capScopeSegmented.el),
       h(
@@ -514,6 +630,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         capWindowRefresh,
         capWindowGrant,
       ),
+      capWindowEmptyNotice,
       capAuthFeedback,
       divider(),
       capAuthList,
@@ -541,10 +658,16 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     capAuthFeedback.classList.toggle("error", tone === "error");
     capAuthFeedback.hidden = !text;
   };
+  const setGrantLabel = (text: string): void => {
+    const label = capWindowGrant.querySelector<HTMLSpanElement>("span");
+    if (label) label.textContent = text;
+  };
   const renderCapWindows = (): void => {
     capWindowSelect.replaceChildren();
+    capWindowEmptyNotice.hidden = true;
     if (grantScope === "screen") {
       // 整屏不依赖窗口列表：主屏一张，另给“所有屏幕”的合并选项。
+      setGrantLabel("开启整屏授权");
       capWindowSelect.disabled = false;
       capWindowRefresh.disabled = true;
       const primary = h("option", { text: "整屏（主显示器）" });
@@ -560,6 +683,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       capWindowGrant.disabled = authBusy;
       return;
     }
+    setGrantLabel("开启窗口授权");
     capWindowRefresh.disabled = authBusy;
     if (windowItems.length === 0) {
       const empty = h("option", { text: "还没有可观察窗口" });
@@ -569,6 +693,11 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       capWindowSelect.disabled = true;
       selectedWindow = undefined;
       capWindowGrant.disabled = true;
+      if (windowsLoaded) {
+        capWindowEmptyCopy.textContent =
+          "没有读到可观察窗口：可能尚未授予系统屏幕录制权限，或当前没有可见窗口。也可以先改用整屏授权。";
+        capWindowEmptyNotice.hidden = false;
+      }
       return;
     }
     capWindowSelect.disabled = false;
@@ -595,26 +724,26 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       return;
     }
     for (const item of authorizationItems) {
-      const standing = item.usage === "standing";
-      const scopeLabel = item.scope === "screen" ? "整屏" : "窗口";
+      const standing = (item.usage ?? "once") === "standing";
       const targetLabel =
         item.scope === "screen"
           ? item.target === "screen:all"
             ? "整屏（全部显示器）"
             : "整屏（主显示器）"
           : (item.targetName ?? "目标窗口（当前不可见）");
+      const title = item.scope === "screen" ? targetLabel : `窗口 · ${targetLabel}`;
       const copy = h("div", { class: "authorization-copy" });
       copy.append(
-        h("p", { class: "setting-title", text: `${targetLabel} · ${scopeLabel}` }),
+        h("p", { class: "setting-title", text: title }),
         h("p", {
           class: "setting-sub",
           text:
             item.status === "available"
               ? standing
-                ? `持续授权 · ${item.lastUsedAt ? `${timeOf(item.lastUsedAt)} 最近查看 · ` : ""}${timeOf(item.expiresAt)} 失效`
-                : `一次性机会 · ${timeOf(item.issuedAt)} 配置 · ${timeOf(item.expiresAt)} 失效`
+                ? `持续授权 · ${item.lastUsedAt ? `${dateTimeOf(item.lastUsedAt)} 最近查看 · ` : ""}${dateTimeOf(item.expiresAt)} 失效`
+                : `一次性授权 · ${dateTimeOf(item.expiresAt)} 失效`
               : item.status === "consumed"
-                ? "一次性机会已被使用"
+                ? "一次性授权已被使用"
                 : item.status === "revoked"
                   ? "已由你撤销"
                   : "窗口关闭或授权已过期",
@@ -660,7 +789,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       renderCapWindows();
       await refreshCapAuthorizations();
       if (windowItems.length === 0) {
-        setAuthFeedback("没有读到可观察窗口；请确认系统屏幕录制权限。", "error");
+        setAuthFeedback("没有读到可观察窗口；可检查系统屏幕录制权限，或改用整屏授权。", "error");
       }
     } catch (error) {
       setAuthFeedback(
@@ -686,7 +815,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       const activeRole = latestStatus?.roleInstances?.find((item) => item.active);
       const roleName = activeRole?.identityName || activeRole?.packageName;
       setAuthFeedback(
-        `已为${roleName ? `「${roleName}」` : "当前数字人"}开启${grantScope === "screen" ? "整屏" : `「${granted.targetName ?? granted.target}」`}的持续观察授权；撤销前可反复观察。`,
+        `已为${roleName ? `「${roleName}」` : "当前数字人"}开启${grantScope === "screen" ? "整屏" : `「${granted.targetName ?? granted.target}」`}的持续观察授权，${dateTimeOf(granted.expiresAt)} 失效；撤销立即生效。`,
         "ok",
       );
       await refreshCapAuthorizations();
@@ -1138,7 +1267,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
           help("内置能力也经由统一 MCP 层登记；客户端只能拿抽象后的受限能力。"),
         ),
       ),
-      officialMcpRow,
+      h("div", { class: "capability-list" }, officialMcpRow),
     ),
     card(
       "settings-group",
@@ -1204,7 +1333,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     ariaLabel: "能力分层",
     options: [
       { value: "info", label: "信息源" },
-      { value: "capability", label: "能力" },
+      { value: "capability", label: "能力清单" },
       { value: "authorization", label: "授权" },
       { value: "mcp", label: "MCP" },
     ],
@@ -1291,7 +1420,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         item.append(
           h("p", {
             class: "source-card-detail",
-            text: `${source.detail}${source.requiresAuthorization ? " · 需要一次性授权" : " · 只读"}`,
+            text: `${source.detail}${source.requiresAuthorization ? " · 需要观察授权" : " · 只读"}`,
           }),
         );
         grid.append(item);
@@ -1319,7 +1448,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         h("p", { class: "setting-title", text: fact.summary }),
         h("p", {
           class: "setting-sub",
-          text: `${fact.sourceName} · ${kindLabel[fact.kind] ?? fact.kind} · ${timeOf(fact.observedAt)} 取得 · ${timeOf(fact.expiresAt)} 失效`,
+          text: `${fact.sourceName} · ${kindLabel[fact.kind] ?? fact.kind} · ${dateTimeOf(fact.observedAt)} 取得 · ${dateTimeOf(fact.expiresAt)} 失效`,
         }),
       );
       row.append(copy, badge("有效", "accent"));
@@ -1370,14 +1499,29 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       );
       const tags = h("div", { class: "capability-tags" });
       tags.append(badge(action.origin === "lumi" ? "Lumi 内置" : "MCP", "default"));
-      tags.append(
-        badge(action.available ? "可用" : "关闭", action.available ? "accent" : "muted"),
-      );
-      if (action.requiresAuthorization) tags.append(badge("生命周期授权", "warning"));
+      if (action.id === "window.observe") {
+        const visionStatus = latestStatus?.model?.capabilities.vision.status;
+        if (visionStatus !== "verified") {
+          tags.append(
+            badge(visionStatus === "failed" ? "看图未通过" : "需完成看图测试", "warning"),
+          );
+        } else if (cap.window.available <= 0) {
+          tags.append(badge("待授权", "warning"));
+        } else {
+          tags.append(badge("可观察", "accent"));
+        }
+      } else {
+        tags.append(
+          badge(action.available ? "可用" : "关闭", action.available ? "accent" : "muted"),
+        );
+      }
+      if (action.requiresAuthorization) tags.append(badge("观察授权", "warning"));
       row.append(copy, tags);
       actionsList.append(row);
     }
-    windowNote.textContent = `当前数字人可用观察授权 ${cap.window.available} 份，已消耗 ${cap.window.consumed} 份。观察由生命周期观察节点或定时观察触发；能力页不直接持有截图。`;
+    const standing = cap.window.standing ?? 0;
+    const once = cap.window.once ?? Math.max(0, cap.window.available - standing);
+    windowNote.textContent = `当前数字人可用观察授权 ${cap.window.available} 份（持续 ${standing} · 一次性 ${once}），已消耗一次性授权 ${cap.window.consumed} 份。视觉测试通过且有可用授权时，数字人才能在主动观察中查看已允许的目标；能力页不直接持有截图。`;
   };
 
   const renderObservation = (observation: ObservationView | undefined): void => {
@@ -1390,8 +1534,8 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     }
     observationEmpty.hidden = true;
     observationSummary.textContent = observation.targetName ?? "已授权窗口";
-    observationMeta.textContent = `${observation.summary} · ${timeOf(observation.observedAt)} 取得 · ${
-      observation.expiresAt <= Date.now() ? "已过期" : `${timeOf(observation.expiresAt)} 失效`
+    observationMeta.textContent = `${observation.summary} · ${dateTimeOf(observation.observedAt)} 取得 · ${
+      observation.expiresAt <= Date.now() ? "已过期" : `${dateTimeOf(observation.expiresAt)} 失效`
     }`;
     if (observation.imageDataUrl) {
       observationImage.src = observation.imageDataUrl;
@@ -1442,11 +1586,39 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     }
   }
 
+  const screenPermissionCopy: Record<
+    string,
+    { text: string; tone: "accent" | "warning" | "muted" }
+  > = {
+    granted: { text: "已允许", tone: "accent" },
+    denied: { text: "未允许", tone: "warning" },
+    "not-determined": { text: "尚未允许", tone: "warning" },
+    restricted: { text: "受系统限制", tone: "warning" },
+    unknown: { text: "未知", tone: "muted" },
+  };
+  const renderScreenPermission = (cap: CapabilityOverview): void => {
+    const state = cap.window.screenPermission;
+    if (!state || state === "not-required") {
+      capPermissionList.hidden = true;
+      return;
+    }
+    const copy = screenPermissionCopy[state] ?? screenPermissionCopy.unknown!;
+    capPermissionList.hidden = false;
+    capPermissionBadge.textContent = copy.text;
+    capPermissionBadge.className = `badge ${copy.tone}`;
+    capPermissionSub.textContent =
+      state === "granted"
+        ? "已允许 Lumi 录制屏幕；若刚在系统设置中修改过，可能需要重新检测或重启应用。"
+        : "在系统设置 → 隐私与安全性 → 屏幕录制中允许 Lumi；开启后若仍无效，请退出并重新打开 Lumi。";
+    capOpenSettings.hidden = state === "granted";
+  };
+
   const renderCapability = (cap: CapabilityOverview): void => {
     renderSources(cap);
     renderComponents(cap);
     renderFacts(cap);
     renderActions(cap);
+    renderScreenPermission(cap);
     renderMcp(cap);
   };
 
@@ -1458,6 +1630,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       latestStatus = status;
       applyRoleContext(status);
       if (status.proactive) applyProactive(status.proactive);
+      renderProactiveReadiness(status);
       const cap = status.capabilities;
       if (!cap) return;
       capabilityState = cap;

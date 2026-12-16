@@ -98,6 +98,7 @@ export async function runUiAudit(opts: {
     "plugins",
     "scenes",
     "capabilities",
+    "feed",
     "settings",
   ];
   const report: Record<string, unknown>[] = [];
@@ -138,12 +139,49 @@ export async function runUiAudit(opts: {
       await panel.evaluate(`document.querySelector(".tree-branch-row")?.click(), true`);
       await wait(200);
     }
+    // 投喂页准备两条真实记录（文字 + 图片），让列表、缩略图与分类区进入测量。
+    if (view === "feed") {
+      try {
+        await panel.evaluate(`(async () => {
+          const bridge = window.debug;
+          await bridge.addFeed({ kind: "text", text: "审查用投喂：周末去河边走走，把没看完的书读完。" });
+          await bridge.addFeed({
+            kind: "image",
+            name: "审查截图.png",
+            mime: "image/png",
+            dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          });
+        })()`);
+        await wait(500);
+      } catch (error) {
+        console.warn("[ui-audit] 投喂样例数据准备失败", error);
+      }
+    }
     const data = await panel.evaluate(`(() => {
 ${probe}
 })()`);
     const png = await panel.capturePng();
     if (png) await writeFile(path.join(opts.outDir, `${view}.png`), png);
     report.push({ view, data });
+  }
+
+  // 能力页其余分区各自量一遍：能力清单、MCP（授权 Tab 会触发系统窗口列表，交给离线 mock 回归覆盖）。
+  await switchAuditView("capabilities");
+  await wait(250);
+  for (const [label, name] of [
+    ["能力清单", "capability"],
+    ["MCP", "mcp"],
+  ] as const) {
+    await panel.evaluate(
+      `Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === ${JSON.stringify(label)})?.click(), true`,
+    );
+    await wait(250);
+    const data = await panel.evaluate(`(() => {
+${probe}
+})()`);
+    const png = await panel.capturePng();
+    if (png) await writeFile(path.join(opts.outDir, `capabilities-${name}.png`), png);
+    report.push({ view: `capabilities/${name}`, activeView: "capabilities", data });
   }
 
   // 角色页的四个侧边栏 Tab 各自量一遍：身份、性格、角色包、数字人有不同布局。

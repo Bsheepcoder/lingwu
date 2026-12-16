@@ -22,6 +22,7 @@ import {
 } from "../../shared/appearance";
 import { getDebugBridge } from "./preview";
 import { createCapabilitiesViewV2 } from "./capabilities-view";
+import { createFeedView } from "./feed-view";
 import {
   createChatView,
   createEmptyView,
@@ -272,6 +273,7 @@ const viewFactories: Record<PanelView, () => ViewInstance> = {
   scenes: () => createScenesView(ctx),
   identity: () => createIdentityView(ctx),
   capabilities: () => createCapabilitiesViewV2(ctx),
+  feed: () => createFeedView(ctx),
   settings: () => createSettingsView(ctx),
 };
 const viewCache = new Map<PanelView, ViewInstance>();

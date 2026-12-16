@@ -71,6 +71,7 @@ export type IconName =
   | "repeat"
   | "scene"
   | "chat"
+  | "inbox"
   | "capability"
   | "user"
   | "plus"

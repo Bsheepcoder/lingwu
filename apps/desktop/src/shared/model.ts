@@ -50,6 +50,7 @@ export type ModelOperation =
   | "chat"
   | "propose"
   | "describe"
+  | "feed"
   | "models";
 
 export interface ModelCallEvent {
