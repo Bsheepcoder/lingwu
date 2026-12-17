@@ -100,10 +100,12 @@ const calls = [];
 const runtimeErrors = [];
 let commandListener;
 let closed = false;
+let lastSendInput;
 
 const record = (method, ...args) => {
   calls.push({ method, args: clone(args), at: Date.now() });
 };
+let mockSendInput;
 
 window.addEventListener("error", (event) => {
   runtimeErrors.push(String(event.error?.stack || event.error?.message || event.message));
@@ -123,7 +125,10 @@ const bridge = {
   hidePet() { record("hidePet"); },
   setComposerOpen(open) { record("setComposerOpen", open); },
   getChat: async () => clone(await ipcRenderer.invoke("mock-get-chat")),
-  sendChat: async (text) => clone(await ipcRenderer.invoke("mock-send-chat", text)),
+  sendChat: async (input) => {
+    lastSendInput = clone(input);
+    return clone(await ipcRenderer.invoke("mock-send-chat", input));
+  },
   onCommand(cb) {
     if (closed) throw new Error("onCommand cannot be called after close");
     commandListener = cb;
@@ -143,6 +148,7 @@ contextBridge.exposeInMainWorld("__petTest", {
     ipcRenderer.sendSync("mock-set-initial-character", character === undefined ? null : clone(character));
   },
   hasListener: () => Boolean(commandListener),
+  lastSendInput: () => lastSendInput,
   errors: () => clone(runtimeErrors),
 });
 `;
@@ -164,9 +170,12 @@ const mockChatView = () => ({
   messages: mockChatMessages.map((item) => ({ ...item })),
   modelReady: true,
   personaName: "模拟性格",
+  vision: { visionReady: true, authorizationReady: true, targetNames: ["编辑器"] },
 });
 ipcMain.handle("mock-get-chat", () => mockChatView());
-ipcMain.handle("mock-send-chat", (_event, text) => {
+ipcMain.handle("mock-send-chat", (_event, input) => {
+  const text = typeof input === "string" ? input : input.text;
+  const includeScreen = typeof input === "object" && input.includeScreen === true;
   const at = Date.now();
   mockChatMessages = [
     ...mockChatMessages,
@@ -177,6 +186,7 @@ ipcMain.handle("mock-send-chat", (_event, text) => {
     ok: true,
     chat: mockChatView(),
     reply: mockChatMessages[mockChatMessages.length - 1],
+    ...(includeScreen ? { includedScreen: true, screenTargetName: "编辑器" } : {}),
   };
 });
 
@@ -833,6 +843,17 @@ try {
     assert.equal(opened.name, "模拟性格");
     assert.match(opened.note, /逐字回复/);
     assert.equal(opened.empty, true);
+    assert.equal(
+      await evalJs(`document.getElementById("composer-vision-toggle").disabled`),
+      false,
+      "已授权且有视觉能力时，桌面对话框可启用看当前页面",
+    );
+    assert.match(
+      await evalJs(`document.getElementById("composer-vision-state").textContent`),
+      /编辑器/,
+    );
+    await evalJs(`document.getElementById("composer-vision-toggle").click()`);
+    await waitFor(`document.getElementById("composer-vision").dataset.on === "true"`);
 
     // 输入并发送：用户那条立刻上屏，回复逐字出现，最终落定全文。
     await evalJs(`(() => {
@@ -844,6 +865,14 @@ try {
     await waitFor(`document.querySelector(".composer-msg[data-role='user'] .composer-msg-bubble")?.textContent === "在吗"`);
     await waitFor(`document.getElementById("composer-log").textContent.includes("我在呢")`, 4000);
     await waitFor(`document.getElementById("composer-status").dataset.state === "idle"`, 4000);
+    assert.deepEqual(await evalJs(`window.__petTest.lastSendInput()`), {
+      text: "在吗",
+      includeScreen: true,
+    });
+    assert.equal(
+      await evalJs(`document.getElementById("composer-vision").dataset.on`),
+      "true",
+    );
     const messages = await evalJs(`[...document.querySelectorAll(".composer-msg")].map((row) => ({
       role: row.dataset.role,
       text: row.querySelector(".composer-msg-bubble").textContent,

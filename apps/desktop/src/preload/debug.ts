@@ -34,6 +34,7 @@ import type {
   WindowSourceView,
   AuthorizationView,
   ChatSendResult,
+  ChatSendInput,
   ChatView,
   IdentityCreateInput,
   IdentityPatch,
@@ -79,7 +80,8 @@ const bridge: DebugBridge = {
   revokeAuthorization: (id: string) =>
     ipcRenderer.invoke("authorization:revoke", id) as Promise<AuthorizationView | undefined>,
   getChat: () => ipcRenderer.invoke("chat:get") as Promise<ChatView>,
-  sendChat: (text: string) => ipcRenderer.invoke("chat:send", text) as Promise<ChatSendResult>,
+  sendChat: (input: string | ChatSendInput) =>
+    ipcRenderer.invoke("chat:send", input) as Promise<ChatSendResult>,
   clearChat: () => ipcRenderer.invoke("chat:clear") as Promise<ChatView>,
   saveIdentity: (patch: IdentityPatch) =>
     ipcRenderer.invoke("identity:save", patch) as Promise<DebugStatus>,
@@ -250,17 +252,18 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("model:connection", image) as Promise<DebugStatus>,
   listModels: (input?: ModelListInput) =>
     ipcRenderer.invoke("model:list-models", input) as Promise<ModelListResult>,
-  addFeed: (input: FeedAddInput) =>
-    ipcRenderer.invoke("feed:add", input) as Promise<FeedAddResult>,
-  pickFeedFiles: () => ipcRenderer.invoke("feed:pick-files") as Promise<FeedPickResult>,
-  getFeedDetail: (id: string) =>
-    ipcRenderer.invoke("feed:detail", id) as Promise<FeedItemDetail | undefined>,
-  removeFeedItem: (id: string) =>
-    ipcRenderer.invoke("feed:remove", id) as Promise<DebugStatus>,
-  readFeedClipboard: () =>
-    ipcRenderer.invoke("feed:clipboard") as Promise<FeedReadClipboardResult>,
-  openFeedLink: (id: string) =>
-    ipcRenderer.invoke("feed:open-link", id) as Promise<boolean>,
+  addFeed: (input: FeedAddInput, expectedRoleId?: string) =>
+    ipcRenderer.invoke("feed:add", input, expectedRoleId) as Promise<FeedAddResult>,
+  pickFeedFiles: (expectedRoleId?: string) =>
+    ipcRenderer.invoke("feed:pick-files", expectedRoleId) as Promise<FeedPickResult>,
+  getFeedDetail: (id: string, expectedRoleId?: string) =>
+    ipcRenderer.invoke("feed:detail", id, expectedRoleId) as Promise<FeedItemDetail | undefined>,
+  removeFeedItem: (id: string, expectedRoleId?: string) =>
+    ipcRenderer.invoke("feed:remove", id, expectedRoleId) as Promise<DebugStatus>,
+  readFeedClipboard: (expectedRoleId?: string) =>
+    ipcRenderer.invoke("feed:clipboard", expectedRoleId) as Promise<FeedReadClipboardResult>,
+  openFeedLink: (id: string, expectedRoleId?: string) =>
+    ipcRenderer.invoke("feed:open-link", id, expectedRoleId) as Promise<boolean>,
   minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),

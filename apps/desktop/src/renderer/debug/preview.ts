@@ -24,6 +24,7 @@ import type {
   FeedItemView,
   FeedPickResult,
   FeedReadClipboardResult,
+  FeedStatus,
   ModelStatus,
   McpVerificationResult,
   PanelView,
@@ -778,6 +779,7 @@ function initialStatus(
     },
     appVersion: "0.1.1",
     effectiveVersion: "0.1.1",
+    chatHttp: { port: 18741, protocol: "lingwu-chat-http/1" },
     characterUpdates: { enabled: true, behavior: "download", lastCheckAt: undefined, entries: [] },
     personaStudio: {
       personas: [
@@ -1040,7 +1042,21 @@ export function createPreviewBridge(): PreviewBridge {
 
   let previewChatMessages: { id: string; role: "user" | "assistant"; text: string; at: number }[] = [];
   let previewFeedSeq = 0;
-
+  const previewFeeds = new Map<string, FeedStatus>();
+  if (status.feed?.roleId) previewFeeds.set(status.feed.roleId, status.feed);
+  const previewFeedFor = (roleId: string): FeedStatus => previewFeeds.get(roleId) ?? {
+    roleId,
+    notebook: [],
+    treasure: [],
+    aiReady: status.feed?.aiReady ?? false,
+    visionReady: status.feed?.visionReady ?? false,
+    modelName: status.feed?.modelName,
+  };
+  const currentPreviewFeed = (expectedRoleId?: string): FeedStatus | undefined => {
+    const feed = status.feed;
+    if (!feed?.roleId || activeRole()?.roleId !== feed.roleId) return undefined;
+    return expectedRoleId === undefined || expectedRoleId === feed.roleId ? feed : undefined;
+  };
   let previewAuthorizations: {
     id: string;
     status: "available" | "consumed" | "revoked" | "expired";
@@ -1052,7 +1068,28 @@ export function createPreviewBridge(): PreviewBridge {
     usage: "once" | "standing";
     scope: "window" | "screen";
     lastUsedAt?: number;
+    roleId?: string;
   }[] = [];
+  const previewChatVision = () => {
+    const role = activeRole();
+    const authorizations = previewAuthorizations.filter(
+      (item) =>
+        item.status === "available" &&
+        item.actionId === "window.observe" &&
+        (!item.roleId || item.roleId === role?.roleId),
+    );
+    return {
+      visionReady: status.model?.capabilities.vision.status === "verified",
+      authorizationReady: authorizations.length > 0,
+      targetNames: authorizations.map((item) =>
+        item.scope === "screen"
+          ? item.target === "screen:all"
+            ? "整屏（自动取首块可捕获屏幕）"
+            : "整屏（主显示器）"
+          : item.targetName ?? "预览窗口",
+      ),
+    };
+  };
 
   const bridge: DebugBridge = {
     setState,
@@ -1110,6 +1147,7 @@ export function createPreviewBridge(): PreviewBridge {
         expiresAt: Date.now() + 24 * 60 * 60_000,
         usage: options?.usage === "once" ? ("once" as const) : ("standing" as const),
         scope: options?.scope === "screen" || target.startsWith("screen:") ? ("screen" as const) : ("window" as const),
+        roleId: activeRole()?.roleId,
       };
       previewAuthorizations = [item, ...previewAuthorizations];
       return item;
@@ -1121,14 +1159,25 @@ export function createPreviewBridge(): PreviewBridge {
       return { ...found };
     },
     async getChat() {
+      const screen = previewChatVision();
       return {
         messages: [...previewChatMessages],
         modelReady: true,
         personaName: activeRoleContext().personaName,
         context: activeRoleContext(),
+        vision: screen,
       };
     },
-    async sendChat(text: string) {
+    async sendChat(input: string | { text: string; includeScreen?: boolean }) {
+      const text = typeof input === "string" ? input : input.text;
+      const includeScreen = typeof input === "object" && input.includeScreen === true;
+      const screen = previewChatVision();
+      if (includeScreen && !screen.visionReady) {
+        return { ok: false, code: "vision_required", message: "预览模式需要先完成看图测试" };
+      }
+      if (includeScreen && !screen.authorizationReady) {
+        return { ok: false, code: "no_authorization", message: "预览模式没有可用的页面授权" };
+      }
       const at = Date.now();
       const context = activeRoleContext();
       previewChatMessages = [
@@ -1151,17 +1200,23 @@ export function createPreviewBridge(): PreviewBridge {
           modelReady: true,
           personaName: context.personaName,
           context,
+          vision: screen,
         },
         reply: previewChatMessages[previewChatMessages.length - 1],
+        ...(includeScreen
+          ? { includedScreen: true, screenTargetName: screen.targetNames[0] ?? "预览页面" }
+          : {}),
       };
     },
     async clearChat() {
       previewChatMessages = [];
+      const screen = previewChatVision();
       return {
         messages: [],
         modelReady: true,
         personaName: activeRoleContext().personaName,
         context: activeRoleContext(),
+        vision: screen,
       };
     },
     async saveIdentity(patch) {
@@ -1516,6 +1571,7 @@ export function createPreviewBridge(): PreviewBridge {
       if (target) {
         status = {
           ...status,
+          feed: previewFeedFor(roleId),
           roleInstances: status.roleInstances?.map((role) => ({
             ...role,
             active: role.roleId === roleId,
@@ -1546,6 +1602,7 @@ export function createPreviewBridge(): PreviewBridge {
         return snapshot();
       }
       status = { ...status, roleInstances: list.filter((role) => role.roleId !== roleId) };
+      previewFeeds.delete(roleId);
       emit();
       return snapshot();
     },
@@ -2256,9 +2313,9 @@ export function createPreviewBridge(): PreviewBridge {
       emit();
       return snapshot();
     },
-    async addFeed(input: FeedAddInput): Promise<FeedAddResult> {
-      const feed = status.feed;
-      if (!feed) return { ok: false, message: "预览模式：还没有可用的收藏" };
+    async addFeed(input: FeedAddInput, expectedRoleId?: string): Promise<FeedAddResult> {
+      const feed = currentPreviewFeed(expectedRoleId);
+      if (!feed?.roleId) return { ok: false, message: "预览模式：当前数字人的收藏不可用" };
       const destination = input.kind === "text" ? "notebook" : "treasure";
       const category =
         destination === "notebook"
@@ -2277,7 +2334,7 @@ export function createPreviewBridge(): PreviewBridge {
       previewFeedSeq += 1;
       const item: FeedItemView = {
         id: `feed-preview-added-${previewFeedSeq}`,
-        roleId: feed.roleId ?? "preview-role",
+        roleId: feed.roleId,
         kind: input.kind,
         destination,
         category,
@@ -2296,14 +2353,9 @@ export function createPreviewBridge(): PreviewBridge {
         hasContent: input.kind !== "image",
         hasAsset: input.kind === "image" || input.kind === "file",
       };
-      status = {
-        ...status,
-        feed: {
-          ...feed,
-          notebook: destination === "notebook" ? [item, ...feed.notebook] : feed.notebook,
-          treasure: destination === "treasure" ? [item, ...feed.treasure] : feed.treasure,
-        },
-      };
+      const nextFeed = { ...feed, [destination]: [item, ...feed[destination]] };
+      status = { ...status, feed: nextFeed };
+      previewFeeds.set(feed.roleId, nextFeed);
       emit();
       return {
         ok: true,
@@ -2312,12 +2364,15 @@ export function createPreviewBridge(): PreviewBridge {
         usedAi: true,
       };
     },
-    async pickFeedFiles(): Promise<FeedPickResult> {
+    async pickFeedFiles(expectedRoleId?: string): Promise<FeedPickResult> {
+      if (!currentPreviewFeed(expectedRoleId)) {
+        return { ok: false, added: [], failed: [], message: "当前数字人的收藏不可用" };
+      }
       toast("预览模式：不会打开文件选择器");
       return { ok: true, cancelled: true, added: [], failed: [] };
     },
-    async getFeedDetail(id: string): Promise<FeedItemDetail | undefined> {
-      const feed = status.feed;
+    async getFeedDetail(id: string, expectedRoleId?: string): Promise<FeedItemDetail | undefined> {
+      const feed = currentPreviewFeed(expectedRoleId);
       const item = feed ? [...feed.notebook, ...feed.treasure].find((entry) => entry.id === id) : undefined;
       if (!item) return undefined;
       return {
@@ -2329,25 +2384,29 @@ export function createPreviewBridge(): PreviewBridge {
             : {}),
       };
     },
-    async removeFeedItem(id: string): Promise<DebugStatus> {
-      const feed = status.feed;
-      if (feed) {
-        status = {
-          ...status,
-          feed: {
-            ...feed,
-            notebook: feed.notebook.filter((item) => item.id !== id),
-            treasure: feed.treasure.filter((item) => item.id !== id),
-          },
+    async removeFeedItem(id: string, expectedRoleId?: string): Promise<DebugStatus> {
+      const feed = currentPreviewFeed(expectedRoleId);
+      if (feed?.roleId) {
+        const nextFeed = {
+          ...feed,
+          notebook: feed.notebook.filter((item) => item.id !== id),
+          treasure: feed.treasure.filter((item) => item.id !== id),
         };
+        status = { ...status, feed: nextFeed };
+        previewFeeds.set(feed.roleId, nextFeed);
         emit();
       }
       return snapshot();
     },
-    async readFeedClipboard(): Promise<FeedReadClipboardResult> {
+    async readFeedClipboard(expectedRoleId?: string): Promise<FeedReadClipboardResult> {
+      if (!currentPreviewFeed(expectedRoleId)) return { ok: false, message: "当前数字人的收藏不可用" };
       return { ok: true, kind: "text", text: "预览模式剪贴板里的文字" };
     },
-    async openFeedLink(): Promise<boolean> {
+    async openFeedLink(id: string, expectedRoleId?: string): Promise<boolean> {
+      const feed = currentPreviewFeed(expectedRoleId);
+      if (!feed || ![...feed.notebook, ...feed.treasure].some((item) => item.id === id && item.kind === "link")) {
+        return false;
+      }
       toast("预览模式：不会打开外部链接");
       return true;
     },

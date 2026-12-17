@@ -33,6 +33,7 @@ import {
 import type { ViewContext, ViewInstance } from "./views";
 
 type FeedTab = "notebook" | "treasure";
+type FeedRole = { id: string; revision: number };
 
 const NOTEBOOK_ORDER = ["灵感", "待办", "摘录", "知识", "其他"];
 const TREASURE_ORDER = ["网页", "工具", "图片", "文件", "其他"];
@@ -142,17 +143,21 @@ function titleHintFromPlain(plain: string, url: string): string | undefined {
 }
 
 export function createFeedView(ctx: ViewContext): ViewInstance {
-  let latestStatus: DebugStatus | undefined;
   let feedData: FeedStatus | undefined;
+  let activeRoleId: string | undefined;
+  let roleRevision = 0;
   let activeTab: FeedTab = "notebook";
   let activeCategory = "全部";
   let busy = false;
-  let deleting = false;
+  let batchCancelRequested = false;
+  let deletingId: string | undefined;
+  let renderedFeedSignature = "";
+  const roleDrafts = new Map<string, string>();
+  let detailRequest = 0;
   let detailOpenId: string | undefined;
   let detailLoading = false;
   let detail: FeedItemDetail | undefined;
   let armedDeleteId: string | undefined;
-  let deleteTimer: number | undefined;
 
   const el = h("section", {
     class: "view view-feed",
@@ -177,12 +182,19 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     text: "先到「角色 → 数字人」选择一位；投喂的内容会记在它自己的小记事本与藏宝箱里。",
   });
   const roleCopy = h("div", { class: "capability-role-copy" }, roleTitle, roleMeta);
+  const roleSwitchBadge = badge("随数字人切换", "default");
+  const chooseRoleBtn = button({
+    label: "选择数字人",
+    variant: "field",
+    onClick: () => ctx.go("library", "digital-humans"),
+  });
   const roleBar = h(
     "section",
     { id: "feed-role-bar", class: "capability-role-bar", ariaLabel: "当前数字人" },
     roleMark,
     roleCopy,
-    badge("随数字人切换", "default"),
+    roleSwitchBadge,
+    chooseRoleBtn,
   );
 
   // ── 投喂区 ─────────────────────────────────────────────
@@ -200,6 +212,9 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
   );
 
   const dropzone = h("div", { id: "feed-dropzone", class: "feed-dropzone" });
+  dropzone.setAttribute("role", "region");
+  dropzone.setAttribute("aria-label", "文件与链接投放区");
+  dropzone.setAttribute("aria-disabled", "true");
   dropzone.append(
     icon("inbox", 24),
     h("p", {
@@ -246,12 +261,24 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     variant: "field",
     onClick: () => void pasteClipboard(),
   });
+  const cancelBatchBtn = button({
+    id: "feed-cancel-batch",
+    label: "停止剩余文件",
+    variant: "ghost",
+    onClick: () => {
+      batchCancelRequested = true;
+      cancelBatchBtn.disabled = true;
+      setFeedback("当前文件整理完成后将停止剩余文件。", undefined);
+    },
+  });
+  cancelBatchBtn.hidden = true;
   const actions = h(
     "div",
     { class: "feed-actions" },
     submitBtn,
     pickBtn,
     clipboardBtn,
+    cancelBatchBtn,
     h("span", {
       class: "feed-hint",
       text: `支持 PNG/JPEG/WebP/GIF · 图片≤${Math.round(FEED_MAX_IMAGE_BYTES / (1024 * 1024))}MB · 文件≤${Math.round(FEED_MAX_FILE_BYTES / (1024 * 1024))}MB`,
@@ -282,6 +309,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
   counts = h("span", { class: "feed-counts", text: "小记事本 0 · 藏宝箱 0" });
   const categoryRow = h("div", { id: "feed-categories", class: "feed-categories" });
   const listEl = h("div", { id: "feed-list", class: "feed-list" });
+  listEl.tabIndex = -1;
   const collectionCard = card(
     "settings-group feed-collection-card",
     h(
@@ -311,15 +339,35 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
 
   function setBusy(on: boolean): void {
     busy = on;
-    submitBtn.disabled = on;
-    pickBtn.disabled = on;
-    clipboardBtn.disabled = on;
+    const unavailable = on || !feedData?.roleId;
+    submitBtn.disabled = unavailable;
+    pickBtn.disabled = unavailable;
+    clipboardBtn.disabled = unavailable;
+    feedInput.disabled = unavailable;
+    dropzone.setAttribute("aria-disabled", String(unavailable));
   }
 
-  async function addOne(input: FeedAddInput): Promise<boolean> {
+  function requireRole(): FeedRole | undefined {
+    const id = feedData?.roleId;
+    if (id) return { id, revision: roleRevision };
+    if (activeRoleId) setFeedback("正在同步收藏，请稍候再试。", "error");
+    else {
+      setFeedback("请先选择一位数字人，再投喂内容。", "error");
+      chooseRoleBtn.focus();
+    }
+    return undefined;
+  }
+
+  function isCurrentRole(role: FeedRole): boolean {
+    return role.id === feedData?.roleId && role.revision === roleRevision;
+  }
+
+  async function addOne(input: FeedAddInput, role: FeedRole): Promise<boolean> {
+    if (!isCurrentRole(role)) return false;
     setFeedback("正在整理…", undefined);
     try {
-      const result = await ctx.bridge.addFeed(input);
+      const result = await ctx.bridge.addFeed(input, role.id);
+      if (!isCurrentRole(role)) return false;
       if (result.ok) {
         setFeedback(
           `${result.message}${result.item ? ` · ${result.item.title}` : ""}`,
@@ -330,13 +378,15 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
       setFeedback(result.message, "error");
       return false;
     } catch (error) {
-      setFeedback(error instanceof Error ? error.message : "投喂失败", "error");
+      if (isCurrentRole(role)) setFeedback(error instanceof Error ? error.message : "投喂失败", "error");
       return false;
     }
   }
 
   async function submitComposer(): Promise<void> {
     if (busy) return;
+    const role = requireRole();
+    if (!role) return;
     const raw = feedInput.value.trim();
     if (!raw) {
       ctx.toast("先输入或粘贴要投喂的内容", "error");
@@ -346,8 +396,8 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     const url = singleUrl(raw);
     setBusy(true);
     try {
-      const ok = await addOne(url ? { kind: "link", url } : { kind: "text", text: raw });
-      if (ok && feedInput.value.trim() === raw) feedInput.value = "";
+      const ok = await addOne(url ? { kind: "link", url } : { kind: "text", text: raw }, role);
+      if (ok && isCurrentRole(role) && feedInput.value.trim() === raw) feedInput.value = "";
     } finally {
       setBusy(false);
     }
@@ -358,11 +408,18 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
       ctx.toast("正在整理上一条，稍等一下", "error");
       return;
     }
+    const role = requireRole();
+    if (!role) return;
     setBusy(true);
+    batchCancelRequested = false;
+    cancelBatchBtn.hidden = files.length < 2;
+    cancelBatchBtn.disabled = false;
     let okCount = 0;
+    let completedCount = 0;
     const errors: string[] = [];
     try {
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        if (batchCancelRequested || !isCurrentRole(role)) break;
         const name = file.name || "未命名文件";
         const imageMime =
           (FEED_IMAGE_MIME_TYPES as readonly string[]).includes(file.type) && file.type
@@ -372,15 +429,18 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
         const limit = isImage ? FEED_MAX_IMAGE_BYTES : FEED_MAX_FILE_BYTES;
         if (file.size <= 0) {
           errors.push(`${name}：文件是空的`);
+          completedCount += 1;
           continue;
         }
         if (file.size > limit) {
           errors.push(`${name}：太大了，最多 ${Math.round(limit / (1024 * 1024))} MB`);
+          completedCount += 1;
           continue;
         }
-        setFeedback(`正在整理 ${name}…`, undefined);
+        setFeedback(`正在整理 ${index + 1}/${files.length}：${name}`, undefined);
         try {
           const bytes = new Uint8Array(await file.arrayBuffer());
+          if (batchCancelRequested || !isCurrentRole(role)) break;
           const input: FeedAddInput = isImage
             ? {
                 kind: "image",
@@ -394,27 +454,37 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
                 mime: file.type || "",
                 dataBase64: bytesToBase64(bytes),
               };
-          const result = await ctx.bridge.addFeed(input);
+          const result = await ctx.bridge.addFeed(input, role.id);
+          if (!isCurrentRole(role)) break;
           if (result.ok) {
             okCount += 1;
-            setFeedback(`${result.message} · ${name}`, "ok");
           } else {
             errors.push(`${name}：${result.message}`);
           }
         } catch {
           errors.push(`${name}：读取失败`);
         }
+        completedCount += 1;
       }
-      if (errors.length > 0) {
-        const prefix = okCount > 0 ? `已投喂 ${okCount} 个；` : "";
-        setFeedback(`${prefix}${errors.join("；")}`.slice(0, 320), okCount > 0 ? "ok" : "error");
+      if (!isCurrentRole(role)) return;
+      const stopped = batchCancelRequested && completedCount < files.length;
+      if (errors.length > 0 || stopped || okCount > 0) {
+        const prefix = stopped
+          ? `已停止，完成 ${completedCount}/${files.length} 个（成功 ${okCount} 个）`
+          : `已完成 ${completedCount}/${files.length} 个，成功 ${okCount} 个`;
+        const suffix = errors.length > 0 ? `；${errors.join("；")}` : "";
+        setFeedback(`${prefix}${suffix}`.slice(0, 320), okCount > 0 ? "ok" : "error");
       }
     } finally {
+      cancelBatchBtn.hidden = true;
+      batchCancelRequested = false;
       setBusy(false);
     }
   }
 
   async function handleDrop(dt: DataTransfer): Promise<void> {
+    const role = requireRole();
+    if (!role) return;
     const files = Array.from(dt.files ?? []);
     if (files.length > 0) {
       await feedFileList(files);
@@ -436,7 +506,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
       const titleHint = anchor.title ?? titleHintFromPlain(plain, url);
       setBusy(true);
       try {
-        await addOne({ kind: "link", url, ...(titleHint ? { titleHint } : {}) });
+        await addOne({ kind: "link", url, ...(titleHint ? { titleHint } : {}) }, role);
       } finally {
         setBusy(false);
       }
@@ -449,7 +519,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
       }
       setBusy(true);
       try {
-        await addOne({ kind: "text", text: plain });
+        await addOne({ kind: "text", text: plain }, role);
       } finally {
         setBusy(false);
       }
@@ -460,10 +530,12 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
 
   async function pickFiles(): Promise<void> {
     if (busy) return;
+    const role = requireRole();
+    if (!role) return;
     setBusy(true);
     try {
-      const result = await ctx.bridge.pickFeedFiles();
-      if (result.cancelled) return;
+      const result = await ctx.bridge.pickFeedFiles(role.id);
+      if (!isCurrentRole(role) || result.cancelled) return;
       if (result.failed.length > 0) {
         const prefix = result.added.length > 0 ? `已投喂 ${result.added.length} 个；` : "";
         const failText = result.failed.map((item) => `${item.name}：${item.message}`).join("；");
@@ -481,7 +553,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
         setFeedback(result.message, "error");
       }
     } catch (error) {
-      setFeedback(error instanceof Error ? error.message : "选择文件失败", "error");
+      if (isCurrentRole(role)) setFeedback(error instanceof Error ? error.message : "选择文件失败", "error");
     } finally {
       setBusy(false);
     }
@@ -489,9 +561,13 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
 
   async function pasteClipboard(): Promise<void> {
     if (busy) return;
+    const role = requireRole();
+    if (!role) return;
     setBusy(true);
+    let focusComposer = false;
     try {
-      const result = await ctx.bridge.readFeedClipboard();
+      const result = await ctx.bridge.readFeedClipboard(role.id);
+      if (!isCurrentRole(role)) return;
       if (!result.ok) {
         setFeedback(result.message ?? "剪贴板里没有文字或图片", "error");
         return;
@@ -502,75 +578,75 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
           name: result.name ?? "剪贴板图片",
           mime: result.mime,
           dataBase64: result.dataBase64,
-        });
+        }, role);
         return;
       }
       if (result.kind === "text" && result.text) {
         feedInput.value = result.text;
-        feedInput.focus();
+        focusComposer = true;
         setFeedback("已从剪贴板填入文字；确认后点「投喂」", undefined);
       }
     } catch (error) {
-      setFeedback(error instanceof Error ? error.message : "读取剪贴板失败", "error");
+      if (isCurrentRole(role)) setFeedback(error instanceof Error ? error.message : "读取剪贴板失败", "error");
     } finally {
       setBusy(false);
+      if (focusComposer && isCurrentRole(role) && !el.hidden) feedInput.focus();
     }
   }
 
   // ── 列表与详情 ─────────────────────────────────────────
-  async function toggleDetail(id: string): Promise<void> {
+  async function toggleDetail(item: FeedItemView): Promise<void> {
+    const role = requireRole();
+    if (!role || role.id !== item.roleId) return;
+    const id = item.id;
+    const request = ++detailRequest;
     if (detailOpenId === id) {
       detailOpenId = undefined;
       detail = undefined;
-      renderCollections();
+      detailLoading = false;
+      renderCollections(true);
       return;
     }
     detailOpenId = id;
     detail = undefined;
     detailLoading = true;
-    renderCollections();
-    try {
-      detail = await ctx.bridge.getFeedDetail(id);
-    } catch {
-      detail = undefined;
-    }
-    if (detailOpenId !== id) return;
+    renderCollections(true);
+    const result = await ctx.bridge.getFeedDetail(id, role.id).catch(() => undefined);
+    if (!isCurrentRole(role) || request !== detailRequest || detailOpenId !== id) return;
+    detail = result?.roleId === role.id && result.id === id ? result : undefined;
     detailLoading = false;
-    renderCollections();
+    renderCollections(true);
   }
 
-  function armOrDelete(id: string): void {
-    if (deleting) return;
+  function armOrDelete(item: FeedItemView): void {
+    if (deletingId) return;
+    const role = requireRole();
+    if (!role || role.id !== item.roleId) return;
+    const id = item.id;
     if (armedDeleteId !== id) {
       armedDeleteId = id;
-      if (deleteTimer !== undefined) window.clearTimeout(deleteTimer);
-      deleteTimer = window.setTimeout(() => {
-        if (armedDeleteId === id) {
-          armedDeleteId = undefined;
-          renderCollections();
-        }
-      }, 4_000);
-      renderCollections();
+      renderCollections(true);
       return;
     }
     armedDeleteId = undefined;
-    deleting = true;
+    deletingId = id;
+    renderCollections(true);
     void ctx.bridge
-      .removeFeedItem(id)
-      .then((status) => {
-        if (detailOpenId === id) {
-          detailOpenId = undefined;
-          detail = undefined;
-        }
-        if (status) update(status);
-        else renderCollections();
-      })
+      .removeFeedItem(id, role.id)
       .catch((error: unknown) => {
-        ctx.toast(error instanceof Error ? error.message : "删除失败", "error");
+        if (isCurrentRole(role)) ctx.toast(error instanceof Error ? error.message : "删除失败", "error");
       })
       .finally(() => {
-        deleting = false;
+        if (!isCurrentRole(role)) return;
+        deletingId = undefined;
+        renderCollections(true);
       });
+  }
+
+  function cancelDelete(id: string): void {
+    if (armedDeleteId !== id) return;
+    armedDeleteId = undefined;
+    renderCollections(true, `item:${id}:delete`);
   }
 
   function sourceLabel(item: FeedItemView): string {
@@ -634,25 +710,41 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
           label: "打开链接",
           variant: "ghost",
           onClick: () => {
-            void ctx.bridge.openFeedLink(item.id).then((opened) => {
-              if (!opened) ctx.toast("打不开这条链接", "error");
-            });
+            const role = requireRole();
+            if (!role || role.id !== item.roleId) return;
+            void ctx.bridge.openFeedLink(item.id, role.id)
+              .catch(() => false)
+              .then((opened) => {
+                if (!opened && isCurrentRole(role)) ctx.toast("打不开这条链接", "error");
+              });
           },
         }),
       );
     }
-    itemActions.append(
-      button({
-        label: detailOpenId === item.id ? "收起" : "查看",
+    const viewButton = button({
+      label: detailOpenId === item.id ? "收起" : "查看",
+      variant: "ghost",
+      onClick: () => void toggleDetail(item),
+    });
+    viewButton.dataset.feedFocusKey = `item:${item.id}:detail`;
+    itemActions.append(viewButton);
+    const deleteButton = button({
+        label: deletingId === item.id ? "删除中…" : armedDeleteId === item.id ? "确认删除" : "删除",
         variant: "ghost",
-        onClick: () => void toggleDetail(item.id),
-      }),
-      button({
-        label: armedDeleteId === item.id ? "确认删除" : "删除",
-        variant: "ghost",
-        onClick: () => armOrDelete(item.id),
-      }),
-    );
+        disabled: deletingId === item.id,
+        onClick: () => armOrDelete(item),
+      });
+    deleteButton.dataset.feedFocusKey = `item:${item.id}:delete`;
+    itemActions.append(deleteButton);
+    if (armedDeleteId === item.id) {
+      const cancelButton = button({
+        label: "取消删除",
+        variant: "field",
+        onClick: () => cancelDelete(item.id),
+      });
+      cancelButton.dataset.feedFocusKey = `item:${item.id}:cancel-delete`;
+      itemActions.append(cancelButton);
+    }
 
     wrap.append(top, meta, itemActions);
 
@@ -720,16 +812,30 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
         type: "button",
         ariaPressed: String(category === activeCategory),
       });
+      chip.dataset.feedFocusKey = `category:${category}`;
       chip.append(h("span", { text: category }), h("span", { class: "feed-category-count", text: String(count) }));
       chip.addEventListener("click", () => {
         activeCategory = category;
-        renderCollections();
+        renderCollections(true);
       });
       categoryRow.append(chip);
     }
   }
 
-  function renderCollections(): void {
+  function renderCollections(restoreFocus = false, focusOverride?: string): void {
+    const focusKey = restoreFocus
+      ? focusOverride ?? (document.activeElement as HTMLElement | null)?.dataset.feedFocusKey
+      : undefined;
+    const restoreListFocus = (): void => {
+      if (!focusKey) return;
+      for (const candidate of el.querySelectorAll<HTMLElement>("[data-feed-focus-key]")) {
+        if (candidate.dataset.feedFocusKey === focusKey && !(candidate as HTMLButtonElement).disabled) {
+          candidate.focus();
+          return;
+        }
+      }
+      listEl.focus();
+    };
     const data = feedData;
     const items = data ? data[activeTab] : [];
     if (detailOpenId && data && ![...data.notebook, ...data.treasure].some((item) => item.id === detailOpenId)) {
@@ -742,10 +848,13 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
       listEl.append(
         emptyState({
           icon: "inbox",
-          title: "先选择一位数字人",
-          note: "投喂的内容会记在当前数字人自己的小记事本或藏宝箱里。",
+          title: activeRoleId ? "正在同步收藏…" : "先选择一位数字人",
+          note: activeRoleId
+            ? "收藏就绪后即可继续投喂。"
+            : "投喂的内容会记在当前数字人自己的小记事本或藏宝箱里。",
         }),
       );
+      restoreListFocus();
       return;
     }
     if (items.length === 0) {
@@ -759,6 +868,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
               : "把网页标签、链接、文件或图片投喂给角色，值得收藏的会放进这里。",
         }),
       );
+      restoreListFocus();
       return;
     }
     const filtered =
@@ -767,17 +877,47 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
         : items.filter((item) => item.category === activeCategory);
     if (filtered.length === 0) {
       listEl.append(help("这个分类下还没有内容。"));
+      restoreListFocus();
       return;
     }
     for (const item of filtered) listEl.append(renderItem(item));
+    restoreListFocus();
   }
 
   function update(status: DebugStatus): void {
-    latestStatus = status;
-    const feed: FeedStatus =
-      status.feed ?? { notebook: [], treasure: [], aiReady: false, visionReady: false };
-    feedData = feed;
     const active = status.roleInstances?.find((role) => role.active);
+    const previousFeedRoleId = feedData?.roleId;
+    const roleChanged = activeRoleId !== active?.roleId;
+    if (roleChanged) {
+      if (activeRoleId) {
+        if (feedInput.value) roleDrafts.set(activeRoleId, feedInput.value);
+        else roleDrafts.delete(activeRoleId);
+      }
+      activeRoleId = active?.roleId;
+      feedInput.value = activeRoleId ? roleDrafts.get(activeRoleId) ?? "" : "";
+    }
+    const currentFeed = status.feed;
+    feedData = active && currentFeed?.roleId === active.roleId
+      ? {
+          ...currentFeed,
+          notebook: currentFeed.notebook.filter((item) => item.roleId === active.roleId),
+          treasure: currentFeed.treasure.filter((item) => item.roleId === active.roleId),
+        }
+      : undefined;
+    const feedRoleChanged = previousFeedRoleId !== feedData?.roleId;
+    if (roleChanged || feedRoleChanged) {
+      roleRevision += 1;
+      detailRequest += 1;
+      armedDeleteId = undefined;
+      deletingId = undefined;
+      detailOpenId = undefined;
+      detail = undefined;
+      detailLoading = false;
+      activeCategory = "全部";
+      dropzone.classList.remove("is-over");
+      cancelBatchBtn.hidden = true;
+      setFeedback("");
+    }
     if (active) {
       const name = active.identityName || active.packageName || "数字人";
       roleBar.classList.add("active");
@@ -789,20 +929,32 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
       roleMeta.textContent =
         "先到「角色 → 数字人」选择一位；投喂的内容会记在它自己的小记事本与藏宝箱里。";
     }
+    chooseRoleBtn.hidden = Boolean(active);
+    roleSwitchBadge.hidden = !active;
+    roleSwitchBadge.textContent = feedData ? "随数字人切换" : "同步收藏中";
 
-    aiBadge.textContent = feed.aiReady
-      ? `AI 整理已就绪${feed.modelName ? ` · ${feed.modelName}` : ""}`
+    aiBadge.textContent = currentFeed?.aiReady
+      ? `AI 整理已就绪${currentFeed.modelName ? ` · ${currentFeed.modelName}` : ""}`
       : "AI 未就绪 · 按来源整理";
-    aiBadge.className = `badge ${feed.aiReady ? "accent" : "warning"}`;
+    aiBadge.className = `badge ${currentFeed?.aiReady ? "accent" : "warning"}`;
 
-    counts.textContent = `小记事本 ${feed.notebook.length} · 藏宝箱 ${feed.treasure.length}`;
-    renderCollections();
-    void latestStatus;
+    counts.textContent = `小记事本 ${feedData?.notebook.length ?? 0} · 藏宝箱 ${feedData?.treasure.length ?? 0}`;
+    setBusy(busy);
+    const feedSignature = JSON.stringify({
+      roleId: feedData?.roleId,
+      notebook: feedData?.notebook.map((item) => ({ ...item, thumbnailDataUrl: Boolean(item.thumbnailDataUrl) })),
+      treasure: feedData?.treasure.map((item) => ({ ...item, thumbnailDataUrl: Boolean(item.thumbnailDataUrl) })),
+    });
+    if (feedSignature !== renderedFeedSignature || roleChanged || feedRoleChanged) {
+      const hadListFocus = listEl.contains(document.activeElement) || categoryRow.contains(document.activeElement);
+      renderedFeedSignature = feedSignature;
+      renderCollections(hadListFocus);
+    }
   }
 
   // ── 事件绑定 ───────────────────────────────────────────
   feedInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       void submitComposer();
     }
@@ -828,28 +980,35 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
       types.includes("text/html")
     );
   };
-  el.addEventListener("dragenter", (event) => {
+  dropzone.addEventListener("dragenter", (event) => {
     if (!hasFeedDrag(event)) return;
     event.preventDefault();
-    dropzone.classList.add("is-over");
+    if (!busy && feedData?.roleId) dropzone.classList.add("is-over");
   });
-  el.addEventListener("dragover", (event) => {
+  dropzone.addEventListener("dragover", (event) => {
     if (!hasFeedDrag(event)) return;
     event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-    dropzone.classList.add("is-over");
+    const allowed = Boolean(!busy && feedData?.roleId);
+    if (event.dataTransfer) event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+    dropzone.classList.toggle("is-over", allowed);
   });
-  el.addEventListener("dragleave", (event) => {
+  dropzone.addEventListener("dragleave", (event) => {
     const related = event.relatedTarget as Node | null;
-    if (!related || !el.contains(related)) dropzone.classList.remove("is-over");
+    if (!related || !dropzone.contains(related)) dropzone.classList.remove("is-over");
   });
-  el.addEventListener("drop", (event) => {
+  dropzone.addEventListener("drop", (event) => {
     if (!hasFeedDrag(event)) return;
     event.preventDefault();
     dropzone.classList.remove("is-over");
     if (event.dataTransfer) void handleDrop(event.dataTransfer);
   });
+  el.addEventListener("dragover", (event) => {
+    if (!hasFeedDrag(event) || dropzone.contains(event.target as Node)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+  });
 
+  setBusy(false);
   renderCollections();
 
   return {

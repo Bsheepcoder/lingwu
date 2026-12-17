@@ -87,6 +87,7 @@ import { LifecycleStore } from "./lifecycle-store";
 import { SystemFacts } from "./system-facts";
 import { modelProposalSource } from "./model-proposal-source";
 import { ChatService, type ChatActor } from "./chat-service";
+import { ChatHttpServer, CHAT_HTTP_PORT } from "./chat-http-server";
 import { createDesktopWindowCatalog, createDesktopWindowProvider } from "./desktop-window-capture";
 import { isScreenTarget } from "./window-sources";
 import { AuthorizationStore } from "./authorization-store";
@@ -95,6 +96,7 @@ import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { ModelService } from "./model-service";
 import type { ModelFetch, ModelFetchResponse } from "./model-adapter";
+import { MAX_MODEL_IMAGE_BYTES, parseModelImage } from "./model-target";
 import { FeedService, guessFeedMime } from "./feed-service";
 import { fetchFeedPageMeta, type FeedFetch, type FeedFetchResponse } from "./feed-link";
 import {
@@ -133,6 +135,7 @@ import type {
   AuthorizationView,
   CapabilityOverview,
   CaptureObservationResult,
+  ChatSendInput,
   ChatSendResult,
   ChatView,
   ContentAnchor,
@@ -165,7 +168,7 @@ import type {
   AgentStatus,
   PersonaStudioStatus,
 } from "../shared/ipc";
-import type { ModelStatus } from "../shared/model";
+import type { ModelImageInput, ModelStatus } from "../shared/model";
 import { parseRepoAddress } from "../shared/repo-address";
 import {
   applyCharacterAppearanceHint,
@@ -291,7 +294,14 @@ function boot(): void {
     targetResolver: { isValid: (target) => windowCatalog.isValid(target) },
   });
   let latestObservation:
-    | { target: string; summary: string; observedAt: number; expiresAt: number; image?: Uint8Array }
+    | {
+        roleId: string;
+        target: string;
+        summary: string;
+        observedAt: number;
+        expiresAt: number;
+        image?: Uint8Array;
+      }
     | undefined;
   setCharacterStoreDiagnosticsReporter((level, event, data, error) => {
     diagnostics.record(level, event, { data, error });
@@ -410,11 +420,16 @@ function boot(): void {
    * app.exit() 不会触发 before-quit；正常 app.quit() 会走这里。
    */
   let quitFlushing = false;
+  let chatHttp: ChatHttpServer | undefined;
   app.on("before-quit", (event) => {
     if (quitFlushing) return;
     quitFlushing = true;
     event.preventDefault();
-    void Promise.all([settings.flush(), diagnostics.flush()])
+    void Promise.all([
+      settings.flush(),
+      diagnostics.flush(),
+      chatHttp?.stop() ?? Promise.resolve(),
+    ])
       .catch(() => undefined)
       .finally(() => app.quit());
   });
@@ -907,6 +922,7 @@ function boot(): void {
     canObserve: () => model.isVisionVerified(),
     onObservation: (observation) => {
       latestObservation = {
+        roleId: observation.actorId ?? currentRole()?.id ?? "",
         target: observation.target,
         summary: observation.summary,
         observedAt: observation.observedAt,
@@ -923,7 +939,13 @@ function boot(): void {
   });
 
   function recordInitiativeLifecycle(event: InitiativeLifecycleEvent): void {
-    const actor = lifecycleActor();
+    const current = lifecycleActor();
+    const actor = event.kind === "observe" && event.actorId
+      ? {
+          id: event.actorId,
+          ...(current?.id === event.actorId && current.name ? { name: current.name } : {}),
+        }
+      : current;
     if (event.kind === "opportunity") {
       lifecycle.record(
         {
@@ -965,13 +987,14 @@ function boot(): void {
           actor,
         );
       } else if (event.status === "success" && event.target && event.observedAt && event.expiresAt) {
+        if (event.actorId && event.actorId !== currentRole()?.id) return;
         lifecycle.observe({
           target: event.target,
           summary: event.summary ?? "已取得窗口画面",
           observedAt: event.observedAt,
           expiresAt: event.expiresAt,
           ...(event.bytes !== undefined ? { bytes: event.bytes } : {}),
-        });
+        }, actor?.id ?? currentRole()?.id ?? "");
         lifecycle.record(
           {
             stage: "observe",
@@ -1016,12 +1039,16 @@ function boot(): void {
 
   let lastProactive: ProactiveStatus["last"];
   let proactiveBusy = false;
+  let proactiveEpoch = 0;
   const maybeProactive = async (): Promise<void> => {
     if (!settings.all().proactive || proactiveBusy) return;
     proactiveBusy = true;
+    const roleId = currentRole()?.id;
+    const epoch = proactiveEpoch;
     try {
       await ensureCurrentRole();
       const result = await initiatives.runReturn();
+      if (!roleId || currentRole()?.id !== roleId || epoch !== proactiveEpoch) return;
       lastProactive = {
         at: Date.now(),
         ok: result.ok,
@@ -1030,13 +1057,14 @@ function boot(): void {
         reason: result.reason ?? "accepted",
       };
     } catch (error) {
+      if (!roleId || currentRole()?.id !== roleId || epoch !== proactiveEpoch) return;
       lastProactive = {
         at: Date.now(),
         ok: false,
         reason: redactText(error instanceof Error ? error.message : String(error)),
       };
     } finally {
-      proactiveBusy = false;
+      if (epoch === proactiveEpoch) proactiveBusy = false;
       void panel?.pushStatus();
     }
   };
@@ -1071,9 +1099,12 @@ function boot(): void {
   const maybeProactiveTimed = async (): Promise<void> => {
     if (!settings.all().proactive || proactiveBusy) return;
     proactiveBusy = true;
+    const roleId = currentRole()?.id;
+    const epoch = proactiveEpoch;
     try {
       await ensureCurrentRole();
       const result = await initiatives.runTimed();
+      if (!roleId || currentRole()?.id !== roleId || epoch !== proactiveEpoch) return;
       lastProactive = {
         at: Date.now(),
         ok: result.ok,
@@ -1082,15 +1113,25 @@ function boot(): void {
         reason: result.reason ?? "accepted",
       };
     } catch (error) {
+      if (!roleId || currentRole()?.id !== roleId || epoch !== proactiveEpoch) return;
       lastProactive = {
         at: Date.now(),
         ok: false,
         reason: redactText(error instanceof Error ? error.message : String(error)),
       };
     } finally {
-      proactiveBusy = false;
+      if (epoch === proactiveEpoch) proactiveBusy = false;
       void panel?.pushStatus();
     }
+  };
+
+  const onRoleChanged = (roleId?: string): void => {
+    proactiveEpoch += 1;
+    proactiveBusy = false;
+    lastProactive = undefined;
+    chat.clear();
+    latestObservation = undefined;
+    initiatives.invalidate(roleId);
   };
 
   const chat = new ChatService({
@@ -1144,6 +1185,10 @@ function boot(): void {
     const status = await model.getStatus();
     const base = chat.snapshot(actor, status.capabilities.text.status === "verified");
     if (!actor) return base;
+    const names = await windowNames();
+    const availableAuthorizations = authorizations
+      .list(actor.characterId)
+      .filter((item) => item.status === "available" && item.actionId === "window.observe");
     return {
       ...base,
       context: {
@@ -1155,7 +1200,181 @@ function boot(): void {
         ...(actor.identity?.title ? { identityTitle: actor.identity.title } : {}),
         info: systemFacts.snapshot().map((fact) => fact.summary),
       },
+      vision: {
+        visionReady: status.capabilities.vision.status === "verified",
+        authorizationReady: availableAuthorizations.length > 0,
+        targetNames: availableAuthorizations.map((item) => {
+          if (item.scope === "screen") {
+            return item.target === "screen:all" ? "整屏（自动取首块可捕获屏幕）" : "整屏（主显示器）";
+          }
+          return names.get(item.target) ?? "已授权窗口";
+        }),
+      },
     };
+  };
+  const captureAuthorizedScreen = async (
+    actor: ChatActor,
+    signal?: AbortSignal,
+  ): Promise<
+    | {
+        ok: true;
+        image: ModelImageInput;
+        targetName: string;
+      }
+    | { ok: false; code: string; message: string }
+  > => {
+    const authorization = authorizations
+      .list(actor.characterId)
+      .find((item) => item.status === "available" && item.actionId === "window.observe");
+    if (!authorization) {
+      return {
+        ok: false,
+        code: "no_authorization",
+        message: "还没有可用的页面授权；请先到「能力 → 授权」选择窗口或整屏",
+      };
+    }
+    const now = Date.now();
+    const decision: Decision = {
+      schema: 1,
+      id: `chat-observe:${now}`,
+      opportunityId: "chat-observe",
+      opportunityKey: "chat-observe",
+      decision: "act",
+      reason: "accepted",
+      policyVersion: 1,
+      score: 1,
+      threshold: 0,
+      actionId: "window.observe",
+      identity: {
+        characterId: actor.characterId,
+        personaId: actor.personaId,
+        personaSignature: "",
+        facts: [],
+        authorization: { id: authorization.id, revision: authorization.revision },
+        sessionEpoch: 0,
+        actionCatalogVersion: 1,
+      },
+      createdAt: now,
+      expiresAt: authorization.expiresAt,
+    };
+    const result = await windowObserver.observe(decision, signal);
+    if (currentActor()?.characterId !== actor.characterId) {
+      return { ok: false, code: "cancelled", message: "角色已切换，本次页面画面已丢弃" };
+    }
+    if (!result.ok) {
+      const message =
+        result.reason === "target_invalid"
+          ? "授权窗口已经关闭，请到「能力 → 授权」重新选择"
+          : result.reason === "missing_authorization" || result.reason === "expired"
+            ? "页面授权已经失效，请到「能力 → 授权」重新开启"
+            : result.message ?? "这次没有取得授权画面";
+      return { ok: false, code: result.reason, message };
+    }
+    const imageBytes = result.observation.image;
+    if (!imageBytes || imageBytes.byteLength === 0) {
+      return { ok: false, code: "empty", message: "窗口画面为空，请检查系统屏幕录制或显示捕获权限" };
+    }
+    if (imageBytes.byteLength > MAX_MODEL_IMAGE_BYTES) {
+      return { ok: false, code: "too_large", message: "页面画面超过模型单次图片大小限制" };
+    }
+    const names = await windowNames();
+    if (currentActor()?.characterId !== actor.characterId) {
+      return { ok: false, code: "cancelled", message: "角色已切换，本次页面画面已丢弃" };
+    }
+    const targetName =
+      result.observation.target.startsWith("screen:")
+        ? result.observation.target === "screen:all"
+          ? "整屏（自动取首块可捕获屏幕）"
+          : "整屏（主显示器）"
+        : names.get(result.observation.target) ?? "已授权窗口";
+    const image = parseModelImage({
+      mimeType: "image/png",
+      dataBase64: Buffer.from(imageBytes).toString("base64"),
+    });
+    lifecycle.record(
+      {
+        stage: "observe",
+        status: "success",
+        title: "对话前查看授权页面",
+        detail: result.observation.summary,
+        target: result.observation.target,
+        actionId: "window.observe",
+      },
+      { id: actor.characterId, ...(actor.identity?.name ?? actor.name ? { name: actor.identity?.name ?? actor.name } : {}) },
+    );
+    void panel?.pushStatus();
+    return {
+      ok: true,
+      image,
+      targetName,
+    };
+  };
+  const sendChatForActor = async (
+    actor: ChatActor,
+    input: unknown,
+    signal?: AbortSignal,
+  ): Promise<ChatSendResult> => {
+    let text = "";
+    let includeScreen = false;
+    if (typeof input === "string") {
+      text = input;
+    } else if (input && typeof input === "object" && !Array.isArray(input)) {
+      const record = input as Partial<ChatSendInput>;
+      text = typeof record.text === "string" ? record.text : "";
+      includeScreen = record.includeScreen === true;
+    }
+    if (!includeScreen) {
+      const outcome = await chat.send(text, actor, signal);
+      return { ...outcome, chat: await chatView() };
+    }
+    const outcome = await chat.send(text, actor, signal, {
+      prepareImage: async (sendSignal) => {
+        const modelStatus = await model.getStatus();
+        if (modelStatus.capabilities.vision.status !== "verified") {
+          return {
+            ok: false,
+            code: "vision_required",
+            message: "请先在「设置 → 模型」完成看图测试，再让角色查看页面",
+          };
+        }
+        const captured = await captureAuthorizedScreen(actor, sendSignal);
+        if (!captured.ok) return captured;
+        return {
+          ok: true,
+          image: captured.image,
+          screenTargetName: captured.targetName,
+        };
+      },
+    });
+    return { ...outcome, chat: await chatView() };
+  };
+  const chatHttpPorts = (): readonly number[] => {
+    const configured = Number(process.env.PET_CHAT_PORT);
+    return Number.isInteger(configured) && configured > 0 && configured <= 65535
+      ? [configured]
+      : [CHAT_HTTP_PORT];
+  };
+  chatHttp = new ChatHttpServer({
+    appVersion: APP_VERSION,
+    ports: chatHttpPorts(),
+    getChat: () => chatView(),
+    sendChat: async (text, signal, options) => {
+      const actor = currentActor();
+      if (!actor) return { ok: false, code: "no_character", message: "还没有角色，先选择一个角色" };
+      return sendChatForActor(
+        actor,
+        { text, includeScreen: options?.includeScreen === true },
+        signal,
+      );
+    },
+    clearChat: async () => {
+      chat.clear(currentActor());
+      return chatView();
+    },
+  });
+  const chatHttpStatus = () => {
+    const port = chatHttp?.port();
+    return port === undefined ? undefined : { port, protocol: "lingwu-chat-http/1" };
   };
 
   const roleInstanceList = (characters: CharacterSummary[]): RoleInstanceView[] => {
@@ -1459,7 +1678,9 @@ function boot(): void {
   };
 
   const lifecycleStatus = async (): Promise<LifecycleStatus> => {
-    const base = lifecycle.status(settings.all().lifecycleObservers);
+    const base = lifecycle.status(settings.all().lifecycleObservers, {
+      ...(currentRole()?.id ? { actorId: currentRole()!.id } : {}),
+    });
     const modelStatus = await model.getStatus();
     const role = currentRole();
     const persona = role?.personaId ? characterProfiles.getPersona(role.personaId) : undefined;
@@ -1520,6 +1741,7 @@ function boot(): void {
       (hotTarget !== undefined && target === hotTarget);
     if (!wasCurrent) return;
     host.setCharacter(installed);
+    onRoleChanged(currentRole()?.id);
     settings.setCharacterId(installed.view.id);
     applyRoleAppearance(installed.meta.appearance);
     pet?.send({ type: "set-playback", playing: true });
@@ -1692,6 +1914,7 @@ function boot(): void {
       const next = await loadById(id);
       if (!next) return false;
       host.setCharacter(next);
+      onRoleChanged();
       settings.setCharacterId(next.view.id);
       applyRoleAppearance(next.meta.appearance);
       await characterUpdates.invalidatePending(next.view.id);
@@ -1745,6 +1968,7 @@ function boot(): void {
       const bytes = await fetchBytes(url, netFetch);
       const character = await importPack(bytes, charactersRoot);
       host.setCharacter(character);
+      onRoleChanged();
       settings.setCharacterId(character.view.id);
       applyRoleAppearance(character.meta.appearance);
       await characterUpdates.invalidatePending(character.meta.packId ?? character.view.id);
@@ -1792,6 +2016,7 @@ function boot(): void {
     if (!next) return false;
 
     host.setCharacter(next);
+    onRoleChanged();
     settings.setCharacterId(next.view.id);
     applyRoleAppearance(next.meta.appearance);
     return true;
@@ -1809,6 +2034,7 @@ function boot(): void {
     }
     if (!next) return false;
     host.setCharacter(next);
+    onRoleChanged();
     settings.setCharacterId(next.view.id);
     applyRoleAppearance(next.meta.appearance);
     panel?.invalidateCharacters();
@@ -1833,6 +2059,7 @@ function boot(): void {
       ...base,
       appVersion: APP_VERSION,
       effectiveVersion: updates.get().current,
+      chatHttp: chatHttpStatus(),
       characterUpdates: characterUpdates.status(),
       personaStudio: personaStudioStatus(),
       sync: sync.getStatus(),
@@ -2045,10 +2272,14 @@ function boot(): void {
       onCharacterImported: () => {
         const view = host.getView();
         const id = view?.id;
+        onRoleChanged();
         applyRoleAppearance(host.getCharacter()?.appearance);
         if (id) {
           settings.setCharacterId(id);
-          void ensureCurrentRole().then(() => panel?.pushStatus());
+          void ensureCurrentRole().then(() => {
+            onRoleChanged(currentRole()?.id);
+            void panel?.pushStatus();
+          });
         }
         pet?.send({ type: "set-playback", playing: true });
       },
@@ -2061,6 +2292,7 @@ function boot(): void {
       versionInfo: () => ({
         appVersion: APP_VERSION,
         effectiveVersion: updates.get().current,
+        chatHttp: chatHttpStatus(),
       }),
       // 这几块只有 main 持有；必须经 build() 一起推给渲染层，
       // 否则面板收到的是“少一块”的状态（感知/Agent 视图会一直是空的）。
@@ -2069,6 +2301,7 @@ function boot(): void {
         const modelStatus = await model.getStatus();
         return {
           perception: perception?.snapshot(),
+          chatHttp: chatHttpStatus(),
           agents: agentState,
           appUpdate: appUpdate.status(),
           personaStudio: personaStudioStatus(),
@@ -2163,6 +2396,21 @@ function boot(): void {
 
     host.start();
     syncProactiveSchedule();
+    // 本地对话测试通道：只绑定回环地址，端口占用时记录诊断并继续启动。
+    void chatHttp
+      .start()
+      .then((port) => {
+        diagnostics.info("chat-http-ready", { port });
+        void panel?.pushStatus();
+      })
+      .catch((error) => {
+        diagnostics.warn(
+          "chat-http-unavailable",
+          {},
+          error instanceof Error ? error.message : String(error),
+        );
+        void panel?.pushStatus();
+      });
     // Agent 接入在窗口就绪后启动：探测不到适配器会静默降级，不影响桌宠。
     void agents.start().then(syncDshBridge);
     // 只在打包态且开启自动检查时才会真正排期（dev 态空转无害）。
@@ -2186,6 +2434,7 @@ function boot(): void {
           const next = await loadById(currentId);
           if (next) {
             host.setCharacter(next);
+            onRoleChanged();
             applyRoleAppearance(next.meta.appearance);
           }
           panel?.invalidateCharacters();
@@ -2278,7 +2527,8 @@ function boot(): void {
   ipcMain.handle("debug:windows", () => windowCatalog.list());
 
   ipcMain.handle("observation:latest", async (): Promise<ObservationView | undefined> => {
-    if (!latestObservation) return undefined;
+    const role = currentRole();
+    if (!latestObservation || !role || latestObservation.roleId !== role.id) return undefined;
     if (latestObservation.expiresAt <= Date.now()) {
       latestObservation = undefined;
       return undefined;
@@ -2325,6 +2575,13 @@ function boot(): void {
       expiresAt: authorization.expiresAt,
     };
     const result = await windowObserver.observe(decision);
+    if (currentActor()?.characterId !== actor.characterId) {
+      return {
+        ok: false,
+        code: "cancelled",
+        message: "角色已切换，本次观察结果已丢弃",
+      };
+    }
     if (!result.ok) {
       lifecycle.record(
         {
@@ -2345,6 +2602,7 @@ function boot(): void {
       };
     }
     latestObservation = {
+      roleId: actor.characterId,
       target: result.observation.target,
       summary: result.observation.summary,
       observedAt: result.observation.observedAt,
@@ -2357,7 +2615,7 @@ function boot(): void {
       observedAt: result.observation.observedAt,
       expiresAt: result.observation.expiresAt,
       ...(result.observation.image ? { bytes: result.observation.image.byteLength } : {}),
-    });
+    }, actor.characterId);
     lifecycle.record(
       {
         stage: "observe",
@@ -2367,7 +2625,10 @@ function boot(): void {
         target: result.observation.target,
         actionId: "window.observe",
       },
-      lifecycleActor(),
+      {
+        id: actor.characterId,
+        ...(actor.identity?.name ?? actor.name ? { name: actor.identity?.name ?? actor.name } : {}),
+      },
     );
     void panel?.pushStatus();
     return { ok: true, observation: observationView(latestObservation, await windowNames()) };
@@ -2457,9 +2718,23 @@ function boot(): void {
   });
 
   // ── IPC：投喂（小记事本 / 藏宝箱） ──────────────────────
-  ipcMain.handle("feed:add", async (_e, input: unknown): Promise<FeedAddResult> => {
+  const feedRoleChanged = "当前数字人已切换，请重新操作";
+  const checkFeedRole = (expectedRoleId: unknown): void => {
+    if (expectedRoleId !== undefined && expectedRoleId !== currentRole()?.id) {
+      throw new Error(feedRoleChanged);
+    }
+  };
+  const resolveFeedRoleId = async (expectedRoleId: unknown): Promise<string> => {
+    if (expectedRoleId === undefined) return currentRoleId();
+    if (typeof expectedRoleId !== "string") throw new Error(feedRoleChanged);
+    checkFeedRole(expectedRoleId);
+    return expectedRoleId;
+  };
+
+  ipcMain.handle("feed:add", async (_e, input: unknown, expectedRoleId?: unknown): Promise<FeedAddResult> => {
     try {
-      const roleId = await currentRoleId();
+      const roleId = await resolveFeedRoleId(expectedRoleId);
+      checkFeedRole(roleId);
       const result = await feed.add(roleId, input);
       await panel?.pushStatus();
       return result;
@@ -2471,8 +2746,10 @@ function boot(): void {
     }
   });
 
-  ipcMain.handle("feed:pick-files", async (): Promise<FeedPickResult> => {
+  ipcMain.handle("feed:pick-files", async (_e, expectedRoleId?: unknown): Promise<FeedPickResult> => {
     try {
+      const roleId = await resolveFeedRoleId(expectedRoleId);
+      checkFeedRole(roleId);
       const picked = await dialog.showOpenDialog({
         title: "投喂文件",
         buttonLabel: "投喂",
@@ -2481,13 +2758,22 @@ function boot(): void {
       if (picked.canceled || picked.filePaths.length === 0) {
         return { ok: true, cancelled: true, added: [], failed: [] };
       }
-      const roleId = await currentRoleId();
+      checkFeedRole(roleId);
       const added: FeedItemView[] = [];
       const failed: { name: string; message: string }[] = [];
+      let roleChanged = false;
       for (const filePath of picked.filePaths) {
+        if (currentRole()?.id !== roleId) {
+          roleChanged = true;
+          break;
+        }
         const name = path.basename(filePath);
         try {
           const info = await stat(filePath);
+          if (currentRole()?.id !== roleId) {
+            roleChanged = true;
+            break;
+          }
           if (!info.isFile()) {
             failed.push({ name, message: "只能投喂文件" });
             continue;
@@ -2505,6 +2791,10 @@ function boot(): void {
             continue;
           }
           const bytes = await readFile(filePath);
+          if (currentRole()?.id !== roleId) {
+            roleChanged = true;
+            break;
+          }
           const result = await feed.add(roleId, {
             kind: isImage ? "image" : "file",
             name,
@@ -2518,6 +2808,7 @@ function boot(): void {
         }
       }
       await panel?.pushStatus();
+      if (roleChanged) return { ok: false, added, failed, message: feedRoleChanged };
       if (added.length === 0 && failed.length > 0) {
         return { ok: false, added, failed, message: "没有成功投喂的文件" };
       }
@@ -2532,45 +2823,52 @@ function boot(): void {
     }
   });
 
-  ipcMain.handle("feed:detail", async (_e, rawId: unknown) => {
+  ipcMain.handle("feed:detail", async (_e, rawId: unknown, expectedRoleId?: unknown) => {
     if (typeof rawId !== "string" || !rawId) return undefined;
     try {
-      const roleId = await currentRoleId();
-      return await feed.detail(roleId, rawId);
+      const roleId = await resolveFeedRoleId(expectedRoleId);
+      checkFeedRole(roleId);
+      const detail = await feed.detail(roleId, rawId);
+      checkFeedRole(roleId);
+      return detail;
     } catch {
       return undefined;
     }
   });
 
-  ipcMain.handle("feed:remove", async (_e, rawId: unknown): Promise<DebugStatus> => {
+  ipcMain.handle("feed:remove", async (_e, rawId: unknown, expectedRoleId?: unknown): Promise<DebugStatus> => {
     if (typeof rawId === "string" && rawId) {
       try {
-        const roleId = await currentRoleId();
-        await feed.remove(roleId, rawId);
+        const roleId = await resolveFeedRoleId(expectedRoleId);
+        checkFeedRole(roleId);
+        const removed = await feed.remove(roleId, rawId);
+        if (!removed && expectedRoleId !== undefined) throw new Error("找不到这条收藏记录");
       } catch (error) {
-        diagnostics.warn(
-          "feed-remove-failed",
-          {},
-          redactText(error instanceof Error ? error.message : String(error)),
-        );
+        const message = redactText(error instanceof Error ? error.message : String(error));
+        diagnostics.warn("feed-remove-failed", {}, message);
+        if (expectedRoleId !== undefined) throw new Error(message);
       }
     }
     await panel?.pushStatus();
     return status();
   });
 
-  ipcMain.handle("feed:clipboard", async (): Promise<FeedReadClipboardResult> => {
+  ipcMain.handle("feed:clipboard", async (_e, expectedRoleId?: unknown): Promise<FeedReadClipboardResult> => {
     try {
+      checkFeedRole(expectedRoleId);
       // Electron 45 的 clipboard 改为异步 ClipboardItem API：优先取图片 Blob，再取文字。
       const items = await clipboard.read();
+      checkFeedRole(expectedRoleId);
       for (const item of items) {
         const imageType = item.types.find((type) => type.startsWith("image/"));
         if (!imageType) continue;
         const payload = await item.getType(imageType);
+        checkFeedRole(expectedRoleId);
         const buffer =
           payload && typeof payload === "object" && "arrayBuffer" in payload
             ? await payload.arrayBuffer()
             : undefined;
+        checkFeedRole(expectedRoleId);
         if (!buffer) continue;
         let bytes = new Uint8Array(buffer);
         let mime = imageType;
@@ -2604,18 +2902,22 @@ function boot(): void {
         }
       }
       const text = await clipboard.readText();
+      checkFeedRole(expectedRoleId);
       if (typeof text === "string" && text.trim()) return { ok: true, kind: "text", text };
       return { ok: false, message: "剪贴板里没有文字或图片" };
     } catch {
-      return { ok: false, message: "读取剪贴板失败" };
+      const roleChanged = expectedRoleId !== undefined && expectedRoleId !== currentRole()?.id;
+      return { ok: false, message: roleChanged ? feedRoleChanged : "读取剪贴板失败" };
     }
   });
 
-  ipcMain.handle("feed:open-link", async (_e, rawId: unknown): Promise<boolean> => {
+  ipcMain.handle("feed:open-link", async (_e, rawId: unknown, expectedRoleId?: unknown): Promise<boolean> => {
     if (typeof rawId !== "string" || !rawId) return false;
     try {
-      const roleId = await currentRoleId();
+      const roleId = await resolveFeedRoleId(expectedRoleId);
+      checkFeedRole(roleId);
       const url = await feed.linkOf(roleId, rawId);
+      checkFeedRole(roleId);
       if (!url) return false;
       await shell.openExternal(url);
       return true;
@@ -3023,6 +3325,7 @@ function boot(): void {
       }
       if (host.getView()?.id === id) {
         host.setCharacter(restored);
+        onRoleChanged();
         settings.setCharacterId(restored.view.id);
         applyRoleAppearance(restored.meta.appearance);
       }
@@ -3225,6 +3528,7 @@ function boot(): void {
       const next = await loadById(current.id);
       if (next) {
         host.setCharacter(next);
+        onRoleChanged();
         applyRoleAppearance(next.meta.appearance);
       }
     }
@@ -3249,9 +3553,11 @@ function boot(): void {
       const loaded = await loadById(id);
       if (loaded) {
         host.setCharacter(loaded);
+        onRoleChanged();
         settings.setCharacterId(loaded.view.id);
         applyRoleAppearance(loaded.meta.appearance);
         await ensureCurrentRole();
+        onRoleChanged(currentRole()?.id);
         pet?.send({ type: "set-playback", playing: true });
       } else {
         console.error(`[pack] 切换角色失败：${id}`);
@@ -3287,6 +3593,7 @@ function boot(): void {
     host.setCharacter(loaded);
     settings.setCharacterId(loaded.view.id);
     settings.setActiveRoleId(role.id);
+    onRoleChanged(role.id);
     applyRoleAppearance(loaded.meta.appearance);
     await ensureCurrentRole();
     pet?.send({ type: "set-playback", playing: true });
@@ -3313,6 +3620,7 @@ function boot(): void {
     await characterProfiles.deleteCharacter(role.id);
     if (settings.all().activeRoleId === role.id) {
       settings.setActiveRoleId(undefined);
+      onRoleChanged(role.id);
       await ensureCurrentRole();
     }
     await panel?.pushStatus();
@@ -3331,6 +3639,7 @@ function boot(): void {
     if (wasActive) {
       host.setCharacter(loaded);
       settings.setCharacterId(loaded.view.id);
+      onRoleChanged(role.id);
       applyRoleAppearance(loaded.meta.appearance);
       await ensureCurrentRole();
       pet?.send({ type: "set-playback", playing: true });
@@ -3454,6 +3763,7 @@ function boot(): void {
       packageId,
       personaId === null ? null : personaId.trim(),
     );
+    if (currentRole()?.packageId === packageId) onRoleChanged(currentRole()?.id);
     await panel?.pushStatus();
     return status();
   });
@@ -3467,6 +3777,7 @@ function boot(): void {
       roleId.trim(),
       personaId === null ? null : personaId.trim(),
     );
+    if (currentRole()?.id === roleId.trim()) onRoleChanged(roleId.trim());
     await panel?.pushStatus();
     return status();
   });
@@ -3484,6 +3795,7 @@ function boot(): void {
       if (!patch) throw new Error("性格数值不合法");
       await characterProfiles.updatePersonaTraits(value.personaId, patch);
     }
+    if (currentRole()?.personaId === value.personaId) onRoleChanged(currentRole()?.id);
     await panel?.pushStatus();
     return status();
   });
@@ -3607,8 +3919,7 @@ function boot(): void {
   ipcMain.handle("chat:send", async (_e, raw: unknown): Promise<ChatSendResult> => {
     const actor = currentActor();
     if (!actor) return { ok: false, code: "no_character", message: "还没有角色，先导入或选择一个角色" };
-    const outcome = await chat.send(typeof raw === "string" ? raw : "", actor);
-    return { ...outcome, chat: await chatView() };
+    return sendChatForActor(actor, raw);
   });
 
   ipcMain.handle("chat:clear", async (): Promise<ChatView> => {
@@ -3893,8 +4204,7 @@ function boot(): void {
   ipcMain.handle("pet:chat-send", async (_e, raw: unknown): Promise<ChatSendResult> => {
     const actor = currentActor();
     if (!actor) return { ok: false, code: "no_character", message: "还没有角色，先挑一个角色" };
-    const outcome = await chat.send(typeof raw === "string" ? raw : "", actor);
-    return { ...outcome, chat: await chatView() };
+    return sendChatForActor(actor, raw);
   });
 
   function hidePet(openSettings: boolean): void {

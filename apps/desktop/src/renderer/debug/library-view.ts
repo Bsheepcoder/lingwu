@@ -263,11 +263,13 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
   let renderedIdentityId: string | undefined;
   let identityProfileListKey = "";
   let identityDirty = false;
+  let identitySaveBusy = false;
   let identityDeleteArmed = false;
   let identityDeleteTimer: number | undefined;
   let roleDeleteArmedId: string | undefined;
   let roleDeleteTimer: number | undefined;
   let lastStatusView: string | undefined;
+  let digitalRoleOptionsKey = "";
 
   // ── 页头与 Tab ─────────────────────────────────────────
 
@@ -346,19 +348,6 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
   const header = pageHeader({ title: "角色", note: "—", actions: headerActions });
 
   const tabNav = h("nav", { class: "role-sidebar", ariaLabel: "角色功能区" });
-  const sigil = h("div", { class: "role-sigil" });
-  const sigilOrbit = h("span", { class: "role-sigil-orbit", ariaHidden: "true" });
-  sigilOrbit.append(
-    h("span", { class: "role-sigil-ring role-sigil-ring-a" }),
-    h("span", { class: "role-sigil-ring role-sigil-ring-b" }),
-    h("span", { class: "role-sigil-core" }),
-  );
-  const sigilCopy = h("div", { class: "role-sigil-copy" });
-  sigilCopy.append(
-    h("p", { class: "role-sigil-title", text: "灵魂工坊" }),
-    h("p", { class: "role-sigil-note", text: "身体 · 性格 · 身份" }),
-  );
-  sigil.append(sigilOrbit, sigilCopy);
   const tabList = h("div", { class: "role-tab-list" });
   const tabButtons = new Map<RoleTab, HTMLButtonElement>();
   for (const option of ROLE_TABS) {
@@ -382,7 +371,25 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     tabButtons.set(option.value, tab);
     tabList.append(tab);
   }
-  tabNav.append(sigil, tabList);
+  const quickRoleSwitch = h("section", { class: "role-quick-switch" });
+  const quickRoleLabel = h("span", { class: "role-quick-label", text: "当前数字人" });
+  const quickRoleSelect = h("select", {
+    class: "text-input role-quick-select",
+    ariaLabel: "切换当前数字人",
+  });
+  const quickRoleMeta = h("span", { class: "role-quick-meta", text: "" });
+  const quickRoleManage = button({
+    label: "管理数字人",
+    variant: "link",
+    onClick: () => openSection("digital-humans"),
+  });
+  quickRoleManage.classList.add("role-quick-manage");
+  quickRoleSwitch.append(quickRoleLabel, quickRoleSelect, quickRoleMeta, quickRoleManage);
+  quickRoleSelect.addEventListener("change", () => {
+    const roleId = quickRoleSelect.value;
+    if (roleId) void selectActiveRole(roleId);
+  });
+  tabNav.append(quickRoleSwitch, tabList);
 
   // ── 身份：多份配置，当前数字人可切换 ─────────────────────
 
@@ -392,7 +399,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
   });
   const identityHead = sectionHead(
     "身份配置",
-    "身份可保存多份并复用到不同数字人。绑定后只进入这一位的对话与主动行为，不会串到其他角色。",
+    "身份是可复用档案；只在绑定的数字人对话与主动行为中生效。",
   );
   const identityHero = h("div", { class: "identity-hero" });
   const identityHeroOrb = h("div", { class: "identity-orb", ariaHidden: "true" });
@@ -455,10 +462,20 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     variant: "link",
     onClick: () => void deleteSelectedIdentity(),
   });
+  const identityDeleteCancelBtn = button({
+    label: "取消删除",
+    variant: "link",
+    onClick: () => {
+      resetIdentityDeleteArm();
+      identityDeleteBtn.focus();
+    },
+  });
+  identityDeleteCancelBtn.hidden = true;
   const identityEditorActions = h(
     "div",
     { class: "identity-editor-actions" },
     identityBindBtn,
+    identityDeleteCancelBtn,
     identityDeleteBtn,
   );
   const identityFieldBlock = (label: string, control: HTMLElement): HTMLElement =>
@@ -538,8 +555,8 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     dataset: { roleTab: "digital-humans" },
   });
   const digitalHead = sectionHead(
-    "数字人",
-    "把身体、性格与身份关联成一位完整的数字人。对话、桌宠与主动链路都跟随当前激活的这位。",
+    "数字人实例",
+    "实例组合一个素材包、性格与身份。切换当前实例会同步切换桌宠和对话。",
   );
   const digitalPackageSelect = h("select", {
     id: "digital-package-select",
@@ -583,8 +600,8 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     dataset: { roleTab: "packs" },
   });
   const packsHead = sectionHead(
-    "已安装角色包",
-    "角色包提供身体、动作与素材；升级只替换这些内容，不会覆盖性格与身份。",
+    "角色包素材",
+    "角色包提供身体与动作资源，可供多位数字人使用；更新不会覆盖性格或身份档案。",
   );
   const list = h("div", { id: "l-list", class: "library-list" });
 
@@ -1255,6 +1272,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
       clearTimeout(identityDeleteTimer);
       identityDeleteTimer = undefined;
     }
+    identityDeleteCancelBtn.hidden = true;
     setIdentityButtonLabel(identityDeleteBtn, "删除身份");
   }
 
@@ -1291,12 +1309,19 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
 
   async function saveIdentityFromRole(): Promise<boolean> {
     const identityId = selectedIdentityId;
-    if (!identityId || identitySaveBtn.disabled) return false;
+    if (!identityId || identitySaveBusy) return false;
+    const name = identityNameInput.el.value.trim();
+    if (!name) {
+      setIdentityFeedback("请填写身份名称后再保存", "error");
+      identityNameInput.el.focus();
+      return false;
+    }
+    identitySaveBusy = true;
     identitySaveBtn.disabled = true;
     setIdentityFeedback("");
     try {
       const status = await ctx.bridge.updateIdentityProfile(identityId, {
-        name: identityNameInput.el.value.trim(),
+        name,
         title: identityTitleInput.el.value.trim(),
         description: identityDescription.value.trim(),
         style: identityStyle.value.trim(),
@@ -1312,6 +1337,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
       );
       return false;
     } finally {
+      identitySaveBusy = false;
       identitySaveBtn.disabled = false;
     }
   }
@@ -1338,6 +1364,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     if (!identityId) return;
     if (!identityDeleteArmed) {
       identityDeleteArmed = true;
+      identityDeleteCancelBtn.hidden = false;
       setIdentityButtonLabel(identityDeleteBtn, "再点一次确认删除");
       identityDeleteTimer = window.setTimeout(() => {
         resetIdentityDeleteArm();
@@ -1360,7 +1387,6 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
   }
 
   function renderIdentity(status: DebugStatus): void {
-    const identity = status.identity;
     const identities = status.identityProfiles ?? [];
     const activeRole = status.roleInstances?.find((item) => item.active);
     identityProfileCount.textContent = `${identities.length} 份`;
@@ -1370,23 +1396,17 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
         identities.find((item) => item.id === activeRole?.identityId)?.id ?? identities[0]?.id;
     }
 
-    identityHeroTitle.textContent =
-      identity?.name || activeRole?.identityName || identity?.characterName || "还没有激活的数字人";
+    const selectedIdentity = identities.find((item) => item.id === selectedIdentityId);
+    identityHeroTitle.textContent = selectedIdentity?.name || "身份档案";
     const meta: HTMLElement[] = [];
-    if (identity?.characterName) meta.push(badge(identity.characterName, "accent"));
-    if (activeRole) {
-      meta.push(h("span", { class: "setting-sub", text: `角色包 ${activeRole.packageName}` }));
-      meta.push(
-        h("span", {
-          class: "setting-sub",
-          text: activeRole.personaName
-            ? `性格 ${activeRole.personaName}${activeRole.personaType ? ` · ${activeRole.personaType}` : ""}`
-            : "性格未关联",
-        }),
-      );
-    } else {
-      meta.push(h("span", { class: "setting-sub", text: "先在数字人中激活一位，再关联身份" }));
-    }
+    const boundRoles = (status.roleInstances ?? []).filter((role) => role.identityId === selectedIdentityId);
+    if (activeRole?.identityId === selectedIdentityId) meta.push(badge("当前数字人使用中", "accent"));
+    meta.push(h("span", {
+      class: "setting-sub",
+      text: boundRoles.length
+        ? `用于 ${boundRoles.map((role) => role.identityName || role.packageName).join("、")}`
+        : "尚未关联数字人，保存后可随时关联",
+    }));
     identityMeta.replaceChildren(...meta);
 
     const usage = new Map<string, number>();
@@ -1442,7 +1462,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     const selected = identities.find((item) => item.id === selectedIdentityId);
     identityCard.hidden = !selected;
     identityEmpty.hidden = Boolean(selected);
-    identitySaveBtn.disabled = !selected;
+    identitySaveBtn.disabled = !selected || identitySaveBusy;
     if (!selected) {
       renderedIdentityId = undefined;
       identityDirty = false;
@@ -1459,7 +1479,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
       identityDescription.value = selected.description ?? "";
       identityStyle.value = selected.style ?? "";
     }
-    identityBindBtn.disabled = !activeRole;
+    identityBindBtn.disabled = !activeRole || activeRole.identityId === selected.id;
     setIdentityButtonLabel(
       identityBindBtn,
       activeRole?.identityId === selected.id ? "已关联当前数字人" : "关联到当前数字人",
@@ -1527,12 +1547,17 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     digitalCreateBtn.disabled = packages.length === 0;
 
     const instances = status.roleInstances ?? [];
-    const nextKey = instances
+    const optionKey = [
+      packageKey,
+      ...(status.personaStudio?.personas ?? []).map((persona) => `${persona.id}|${persona.name}|${persona.type}`),
+      ...(status.identityProfiles ?? []).map((identity) => `${identity.id}|${identity.name}`),
+    ].join("~");
+    const nextKey = `${optionKey}::${instances
       .map(
         (item) =>
           `${item.roleId}|${item.active ? 1 : 0}|${item.packageId}|${item.packageName}|${item.personaId ?? ""}|${item.personaName ?? ""}|${item.personaType ?? ""}|${item.identityId ?? ""}|${item.identityName ?? ""}`,
       )
-      .join("~");
+      .join("~")}`;
     if (nextKey === digitalListKey) {
       digitalList.hidden = instances.length === 0;
       digitalEmpty.hidden = instances.length > 0;
@@ -1739,24 +1764,25 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
         });
         actions.append(useBtn);
       }
+      if (item.active) {
+        actions.append(button({
+          label: "开始对话",
+          variant: "field",
+          icon: "chat",
+          onClick: () => ctx.go("chat"),
+        }));
+      }
       const identityBtn = button({
         label: "编辑身份",
         variant: "link",
-        onClick: () => {
-          activeTab = "identity";
-          if (item.active) {
-            if (lastStatus) render(lastStatus);
-          } else {
-            void ctx.bridge
-              .useRoleInstance(item.roleId)
-              .then((next) => {
-                applyStatus(next);
-                activeTab = "identity";
-                render(next);
-              })
-              .catch((e) => ctx.toast(e instanceof Error ? e.message : "切换失败", "error"));
+        onClick: () => void (async () => {
+          if (identityDirty && !(await saveIdentityFromRole())) return;
+          if (item.identityId) selectedIdentityId = item.identityId;
+          openSection("identity");
+          if (!item.identityId) {
+            setIdentityFeedback("这位数字人尚未关联身份，可从左侧选择档案后返回关联。", "ok");
           }
-        },
+        })(),
       });
       const deleteBtn = button({
         label: roleDeleteArmedId === item.roleId ? "再点一次确认删除" : "删除",
@@ -1812,6 +1838,91 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     render(status);
   }
 
+  async function flushLocalDrafts(): Promise<boolean> {
+    if (personaNameDirty() || nameSaveTimer !== undefined) {
+      const saved = await savePersonaName();
+      if (!saved) return false;
+    }
+    if (personaEditing) commitPersonaTraits();
+    await traitSaveChain;
+    return true;
+  }
+
+  function openSection(section: string): void {
+    const next: RoleTab | undefined =
+      section === "tree" || section === "packs"
+        ? "packs"
+        : section === "personas"
+          ? "personas"
+          : section === "identity"
+            ? "identity"
+            : section === "digital-humans" || section === "digitalHumans"
+              ? "digital-humans"
+              : undefined;
+    if (!next) return;
+    activeTab = next;
+    if (lastStatus) render(lastStatus);
+  }
+
+  let roleSwitchBusy = false;
+  async function selectActiveRole(roleId: string): Promise<void> {
+    if (roleSwitchBusy) return;
+    const next = lastStatus?.roleInstances?.find((role) => role.roleId === roleId);
+    if (!next || next.active) return;
+    if (identityDirty && !(await saveIdentityFromRole())) {
+      quickRoleSelect.value = lastStatus?.roleInstances?.find((role) => role.active)?.roleId ?? "";
+      return;
+    }
+    if (!(await flushLocalDrafts())) {
+      quickRoleSelect.value = lastStatus?.roleInstances?.find((role) => role.active)?.roleId ?? "";
+      return;
+    }
+    roleSwitchBusy = true;
+    quickRoleSelect.disabled = true;
+    try {
+      const status = await ctx.bridge.useRoleInstance(roleId);
+      applyStatus(status);
+      ctx.toast(`已切换到「${next.identityName || next.packageName}」`, "ok");
+    } catch (error) {
+      quickRoleSelect.value = lastStatus?.roleInstances?.find((role) => role.active)?.roleId ?? "";
+      ctx.toast(error instanceof Error ? error.message : "切换数字人失败", "error");
+    } finally {
+      roleSwitchBusy = false;
+      quickRoleSelect.disabled = (lastStatus?.roleInstances?.length ?? 0) < 2;
+    }
+  }
+
+  function renderQuickRoleSwitch(status: DebugStatus): void {
+    const instances = status.roleInstances ?? [];
+    const active = instances.find((role) => role.active);
+    const nextKey = instances
+      .map((role) => `${role.roleId}|${role.identityName ?? ""}|${role.packageName}|${role.active ? 1 : 0}`)
+      .join("~");
+    if (nextKey !== digitalRoleOptionsKey) {
+      digitalRoleOptionsKey = nextKey;
+      quickRoleSelect.replaceChildren();
+      if (instances.length === 0) {
+        const option = h("option", { text: "还没有数字人" });
+        option.value = "";
+        quickRoleSelect.append(option);
+      } else {
+        for (const role of instances) {
+          const option = h("option", {
+            text: `${role.identityName || role.packageName}${role.active ? " · 当前" : ""}`,
+          });
+          option.value = role.roleId;
+          quickRoleSelect.append(option);
+        }
+      }
+    }
+    quickRoleSelect.value = active?.roleId ?? "";
+    quickRoleSelect.disabled = instances.length < 2 || roleSwitchBusy;
+    quickRoleMeta.textContent = active
+      ? `${active.packageName}${active.personaName ? ` · ${active.personaName}` : " · 未关联性格"}`
+      : "选择一位数字人后即可使用";
+    quickRoleManage.textContent = instances.length ? "管理" : "创建数字人";
+  }
+
   function render(status: DebugStatus): void {
     const studio = status.personaStudio;
     const personas = studio?.personas ?? [];
@@ -1825,6 +1936,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     header.setNote(
       `${status.characters.length} 个角色包 · ${personas.length} 份性格 · ${status.identityProfiles?.length ?? 0} 份身份 · ${status.roleInstances?.length ?? 0} 位数字人`,
     );
+    renderQuickRoleSwitch(status);
     for (const [tab, control] of tabButtons) {
       const selected = tab === activeTab;
       control.classList.toggle("selected", selected);
@@ -1977,6 +2089,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
   return {
     el,
     update: applyStatus,
+    openSection,
     hasUnsavedDrafts: () =>
       identityDirty || personaNameDirty() || personaEditing || nameSaveTimer !== undefined,
     flushDrafts: async () => {

@@ -126,3 +126,31 @@ test("观察器可关闭节点或只保留摘要，且不改变原始统计", ()
   assert.equal(full.observers.find((item) => item.stage === "act").configTarget, "capabilities");
   assert.equal(full.totals.calls, 0);
 });
+
+test("不同数字人的生命周期事件、观察与用量互相隔离", () => {
+  const store = new LifecycleStore(() => 20_000);
+  store.record(
+    { stage: "act", status: "success", title: "A 的行动", detail: "秘密" },
+    { id: "role-a", name: "甲" },
+  );
+  store.recordModelCall(
+    { operation: "chat", ok: true, usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } },
+    { id: "role-b", name: "乙" },
+  );
+  store.observe(
+    { target: "window:1", summary: "A 的窗口", observedAt: 20_000, expiresAt: 30_000, bytes: 3 },
+    "role-a",
+  );
+
+  const a = store.status({}, { actorId: "role-a" });
+  const b = store.status({}, { actorId: "role-b" });
+  const c = store.status({}, { actorId: "role-c" });
+  assert.equal(a.events.some((event) => event.title === "A 的行动"), true);
+  assert.equal(a.observing?.summary, "A 的窗口");
+  assert.equal(a.totals.calls, 0);
+  assert.equal(b.events.some((event) => event.title === "A 的行动"), false);
+  assert.equal(b.observing, undefined);
+  assert.equal(b.totals.calls, 1);
+  assert.equal(c.events.length, 0);
+  assert.equal(c.totals.calls, 0);
+});

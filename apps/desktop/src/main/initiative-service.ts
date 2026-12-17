@@ -54,6 +54,7 @@ export type InitiativeLifecycleEvent =
   | {
       kind: "observe";
       status: "running" | "success" | "failed";
+      actorId?: string;
       authorizationId?: string;
       target?: string;
       summary?: string;
@@ -92,7 +93,7 @@ export interface InitiativeServiceDeps {
   summarizer?: ObservationSummarizer;
   /** 视觉能力门控：未通过时不消耗授权、不自动观察。 */
   canObserve?: () => boolean;
-  onObservation?: (observation: WindowObservation) => void;
+  onObservation?: (observation: WindowObservation & { actorId: string }) => void;
   /** 给概览页的短期生命周期记录；不参与裁决。 */
   onLifecycle?: (event: InitiativeLifecycleEvent) => void;
 }
@@ -244,6 +245,11 @@ export class InitiativeService {
     return actor;
   }
 
+  /** 角色或绑定变化时清空主动会话，旧机会与冷却不会跨角色沿用。 */
+  invalidate(_actorKey?: string): void {
+    this.session.reset();
+  }
+
   /** 暂停/恢复本次会话的主动性；不改写设置开关。 */
   setPaused(paused: boolean): void {
     const now = this.now();
@@ -353,17 +359,19 @@ export class InitiativeService {
       this.runtime.noteNoAction(RETURN_KEY);
       return { ok: false, reason: observed.reason };
     }
-    this.emitLifecycle({
+    const observationEvent: InitiativeLifecycleEvent = {
       kind: "observe",
       status: "success",
+      actorId: actor.characterId,
       target: observed.observation.target,
       summary: observed.observation.summary,
       observedAt: observed.observation.observedAt,
       expiresAt: observed.observation.expiresAt,
       bytes: observed.observation.image?.byteLength ?? 0,
       ...(authorization?.id ? { authorizationId: authorization.id } : {}),
-    });
-    this.deps.onObservation?.(observed.observation);
+    };
+    this.emitLifecycle(observationEvent);
+    this.deps.onObservation?.({ ...observed.observation, actorId: actor.characterId });
     const image = observed.observation.image;
     if (!image || image.byteLength === 0) {
       this.emitLifecycle({
@@ -514,17 +522,19 @@ export class InitiativeService {
       this.runtime.noteNoAction(TIMED_KEY);
       return { ok: false, reason: observed.reason };
     }
-    this.emitLifecycle({
+    const observationEvent: InitiativeLifecycleEvent = {
       kind: "observe",
       status: "success",
+      actorId: actor.characterId,
       target: observed.observation.target,
       summary: observed.observation.summary,
       observedAt: observed.observation.observedAt,
       expiresAt: observed.observation.expiresAt,
       bytes: observed.observation.image?.byteLength ?? 0,
       ...(authorization?.id ? { authorizationId: authorization.id } : {}),
-    });
-    this.deps.onObservation?.(observed.observation);
+    };
+    this.emitLifecycle(observationEvent);
+    this.deps.onObservation?.({ ...observed.observation, actorId: actor.characterId });
     const image = observed.observation.image;
     if (!image || image.byteLength === 0) {
       this.emitLifecycle({

@@ -5,7 +5,14 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 
-import type { ContentAnchor, PetChatSendResult, PetChatView, PetCommand, PetBridge } from "../shared/ipc";
+import type {
+  ChatSendInput,
+  ContentAnchor,
+  PetChatSendResult,
+  PetChatView,
+  PetCommand,
+  PetBridge,
+} from "../shared/ipc";
 
 const bridge: PetBridge = {
   reportContentSize: (size, anchor?: ContentAnchor) =>
@@ -19,7 +26,8 @@ const bridge: PetBridge = {
   hidePet: () => ipcRenderer.send("pet:hide"),
   setComposerOpen: (open) => ipcRenderer.send("pet:composer-open", open),
   getChat: () => ipcRenderer.invoke("pet:chat") as Promise<PetChatView>,
-  sendChat: (text) => ipcRenderer.invoke("pet:chat-send", text) as Promise<PetChatSendResult>,
+  sendChat: (input: string | ChatSendInput) =>
+    ipcRenderer.invoke("pet:chat-send", input) as Promise<PetChatSendResult>,
   onCommand: (cb) => {
     const listener = (_e: unknown, cmd: PetCommand): void => cb(cmd);
     ipcRenderer.on("pet:command", listener);

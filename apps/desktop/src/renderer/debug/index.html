@@ -198,8 +198,16 @@
 				</footer>
 			</aside>
 
-			<main class="workbench">
+			<div class="workbench">
 				<nav class="primary-nav" id="primary-nav" aria-label="主导航">
+					<div class="primary-nav-context">
+						<span id="nav-avatar" class="primary-nav-avatar" aria-hidden="true"><svg class="i i-14" viewBox="0 0 24 24"><use href="#i-paw" /></svg></span>
+						<span class="primary-nav-context-copy">
+							<span id="nav-active-role" class="primary-nav-active-role">未激活数字人</span>
+							<span id="nav-active-state" class="primary-nav-active-state">等待初始化</span>
+						</span>
+					</div>
+					<div class="primary-nav-links" role="group" aria-label="工作区">
 					<button
 						class="primary-nav-item"
 						type="button"
@@ -280,6 +288,10 @@
 						<span class="primary-nav-label">设置</span>
 						<span id="nav-update-dot" class="primary-nav-dot" hidden></span>
 					</button>
+					</div>
+					<div class="primary-nav-tools">
+						<span id="nav-update-hint" class="primary-nav-tool-note">本机 · 随角色切换</span>
+					</div>
 				</nav>
 				<div class="update-bar" id="update-bar" hidden>
 					<div class="update-line">
@@ -291,7 +303,7 @@
 					<div class="update-notes" id="update-notes" hidden></div>
 				</div>
 				<div class="view-root" id="view-root"></div>
-			</main>
+			</div>
 
 			<div id="app-update-layer" class="app-update-layer" hidden>
 				<section

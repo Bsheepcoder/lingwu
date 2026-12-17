@@ -755,6 +755,9 @@ const mockWindows = [
 let mockAuthorizations = [];
 let mockChatMessages = [];
 let feedAddedSeq = 0;
+const mockFeeds = new Map([[status.feed.roleId, status.feed]]);
+let finishFeedClipboard;
+let finishFeedRemove;
 let mockObservation;
 const MOCK_PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const activeRole = () => (status.roleInstances ?? []).find((item) => item.active);
@@ -787,6 +790,22 @@ const chatContext = () => {
     identityName: status.identity?.name,
     identityTitle: status.identity?.title,
     info: ["现在是上午", "你刚回到桌面"],
+  };
+};
+const chatVision = () => {
+  const authorizations = mockAuthorizations.filter(
+    (item) => item.status === "available" && item.actionId === "window.observe",
+  );
+  return {
+    visionReady: status.model?.capabilities.vision.status === "verified",
+    authorizationReady: authorizations.length > 0,
+    targetNames: authorizations.map((item) =>
+      item.scope === "screen"
+        ? item.target === "screen:all"
+          ? "整屏（自动取首块可捕获屏幕）"
+          : "整屏（主显示器）"
+        : item.targetName || "已授权窗口",
+    ),
   };
 };
 
@@ -865,6 +884,7 @@ const bridge = new Proxy({
     mockChatMessages = [];
     status = {
       ...status,
+      feed: mockFeeds.get(roleId) ?? { ...status.feed, roleId, notebook: [], treasure: [] },
       character: clone(characterViews[target.packageId] ?? status.character),
       roleInstances: (status.roleInstances ?? []).map((item) => ({
         ...item,
@@ -933,16 +953,29 @@ const bridge = new Proxy({
     return { ...found };
   },
   async getChat() {
+    const vision = chatVision();
     return {
       messages: mockChatMessages.map((item) => ({ ...item })),
       modelReady: true,
       personaName: activeRole()?.personaName || "未关联性格",
       context: chatContext(),
+      vision,
     };
   },
-  async sendChat(text) {
-    record("sendChat", [text]);
+  async sendChat(input) {
+    record("sendChat", [input]);
+    const text = typeof input === "string" ? input : input.text;
+    const includeScreen = typeof input === "object" && input.includeScreen === true;
+    const screen = chatVision();
+    if (includeScreen && !screen.visionReady) {
+      return { ok: false, code: "vision_required", message: "请先完成看图测试", chat: await bridge.getChat() };
+    }
+    if (includeScreen && !screen.authorizationReady) {
+      return { ok: false, code: "no_authorization", message: "没有可用的页面授权", chat: await bridge.getChat() };
+    }
     const at = Date.now();
+    const firstItem = mockAuthorizations.find((item) => item.status === "available");
+    const targetName = firstItem?.targetName;
     mockChatMessages = [
       ...mockChatMessages,
       { id: "chat-user-" + at, role: "user", text, at },
@@ -955,14 +988,21 @@ const bridge = new Proxy({
         modelReady: true,
         personaName: activeRole()?.personaName || "未关联性格",
         context: chatContext(),
+        vision: screen,
       },
       reply: mockChatMessages[mockChatMessages.length - 1],
+      ...(includeScreen ? { includedScreen: true, ...(targetName ? { screenTargetName: targetName } : {}) } : {}),
     };
   },
   async clearChat() {
     record("clearChat", []);
     mockChatMessages = [];
-    return { messages: [], modelReady: true, personaName: activeRole()?.personaName || "未关联性格" };
+    return {
+      messages: [],
+      modelReady: true,
+      personaName: activeRole()?.personaName || "未关联性格",
+      vision: chatVision(),
+    };
   },
   async saveIdentity(patch) {
     record("saveIdentity", [patch]);
@@ -1947,9 +1987,12 @@ const bridge = new Proxy({
     record("setAppAutoUpdate", [on]);
     return update({ settings: { appAutoUpdate: on }, appUpdate: { enabled: on } });
   },
-  async addFeed(input) {
-    record("addFeed", [input]);
+  async addFeed(input, expectedRoleId) {
+    record("addFeed", [input, expectedRoleId]);
     const feed = status.feed;
+    if (expectedRoleId !== undefined && expectedRoleId !== activeRole()?.roleId) {
+      return { ok: false, message: "当前数字人已切换，请重新操作" };
+    }
     const destination = input.kind === "text" ? "notebook" : "treasure";
     const category =
       destination === "notebook"
@@ -1994,6 +2037,7 @@ const bridge = new Proxy({
         [destination]: [item, ...feed[destination]],
       },
     };
+    mockFeeds.set(feed.roleId, status.feed);
     emit();
     return {
       ok: true,
@@ -2002,16 +2046,20 @@ const bridge = new Proxy({
       usedAi: true,
     };
   },
-  async pickFeedFiles() {
-    record("pickFeedFiles");
+  async pickFeedFiles(expectedRoleId) {
+    record("pickFeedFiles", [expectedRoleId]);
+    if (expectedRoleId !== undefined && expectedRoleId !== activeRole()?.roleId) {
+      return { ok: false, added: [], failed: [], message: "当前数字人已切换，请重新操作" };
+    }
     return { ok: true, cancelled: true, added: [], failed: [] };
   },
-  async getFeedDetail(id) {
-    record("getFeedDetail", [id]);
+  async getFeedDetail(id, expectedRoleId) {
+    record("getFeedDetail", [id, expectedRoleId]);
+    if (expectedRoleId !== undefined && expectedRoleId !== activeRole()?.roleId) return undefined;
     const feed = status.feed;
     const item = feed ? [...feed.notebook, ...feed.treasure].find((entry) => entry.id === id) : undefined;
     if (!item) return undefined;
-    return {
+    const detail = {
       ...clone(item),
       ...(item.kind === "text"
         ? { content: "一段详细正文" }
@@ -2019,9 +2067,14 @@ const bridge = new Proxy({
           ? { content: item.source.url }
           : {}),
     };
+    await wait(behavior.feedDetailDelay ?? 0);
+    return detail;
   },
-  async removeFeedItem(id) {
-    record("removeFeedItem", [id]);
+  async removeFeedItem(id, expectedRoleId) {
+    record("removeFeedItem", [id, expectedRoleId]);
+    if (expectedRoleId !== undefined && expectedRoleId !== activeRole()?.roleId) {
+      throw new Error("当前数字人已切换，请重新操作");
+    }
     const feed = status.feed;
     if (feed) {
       status = {
@@ -2032,17 +2085,27 @@ const bridge = new Proxy({
           treasure: feed.treasure.filter((entry) => entry.id !== id),
         },
       };
+      mockFeeds.set(feed.roleId, status.feed);
       emit();
     }
-    return snapshot();
+    const next = snapshot();
+    if (behavior.holdFeedRemove) await new Promise((resolve) => { finishFeedRemove = resolve; });
+    return next;
   },
-  async readFeedClipboard() {
-    record("readFeedClipboard");
+  async readFeedClipboard(expectedRoleId) {
+    record("readFeedClipboard", [expectedRoleId]);
+    if (expectedRoleId !== undefined && expectedRoleId !== activeRole()?.roleId) {
+      return { ok: false, message: "当前数字人已切换，请重新操作" };
+    }
+    if (behavior.holdFeedClipboard) {
+      await new Promise((resolve) => { finishFeedClipboard = resolve; });
+      return { ok: true, kind: "image", mime: "image/png", dataBase64: MOCK_PIXEL.split(",")[1] };
+    }
     return { ok: true, kind: "text", text: "剪贴板里的一段话" };
   },
-  async openFeedLink(id) {
-    record("openFeedLink", [id]);
-    return true;
+  async openFeedLink(id, expectedRoleId) {
+    record("openFeedLink", [id, expectedRoleId]);
+    return expectedRoleId === undefined || expectedRoleId === activeRole()?.roleId;
   },
   minimizePanel() {
     record("minimizePanel");
@@ -2073,6 +2136,8 @@ window.__mock = {
     return clone(behavior);
   },
   pushStatus: (patch) => update(patch),
+  releaseFeedClipboard: () => finishFeedClipboard?.(),
+  releaseFeedRemove: () => finishFeedRemove?.(),
   toast: (text, kind = "ok") => {
     queueMicrotask(() => {
       for (const listener of toastListeners) listener({ text, kind });
@@ -2304,6 +2369,9 @@ try {
       where: document.querySelector(".place-card")?.textContent,
       now: document.getElementById("p-now")?.textContent,
       bubble: document.getElementById("stage-bubble")?.dataset.show,
+      location: document.querySelector(".place-note")?.textContent,
+      diagnosticsCollapsed: document.querySelector(".lifecycle-details")?.open === false,
+      readinessActions: [...document.querySelectorAll(".readiness-item .button")].filter((button) => !button.hidden).length,
       navItems: document.querySelectorAll(".primary-nav-item").length,
       activeNav: document.querySelector(".primary-nav-item[aria-current='page']")?.dataset.primaryNav,
       legacyNav: document.querySelectorAll(".nav-grid").length,
@@ -2316,7 +2384,9 @@ try {
     assert.equal(view.whereHidden, false);
     assert.match(view.where, /主屏/);
     assert.match(view.where, /右下/);
-    assert.match(view.where, /x 1590/);
+    assert.match(view.location, /右下/);
+    assert.equal(view.diagnosticsCollapsed, true);
+    assert.ok(view.readinessActions >= 1);
     assert.equal(view.now, "放大镜");
     assert.equal(view.bubble, "1");
     assert.equal(view.navItems, 7);
@@ -2324,6 +2394,15 @@ try {
     assert.equal(view.legacyNav, 0, "首页不应继续保留重复的四宫格入口");
     assert.match(view.nextTitle, /角色正在响应/);
     assert.match(view.nextAction, /查看场景动作/);
+
+    await evalJs(`document.querySelector(".lifecycle-details-summary").click()`);
+    await waitFor(`document.querySelector(".lifecycle-details").open`);
+    await evalJs(`document.querySelector('.flow-node[data-stage="observe"]').click()`);
+    await waitFor(`document.getElementById("p-lifecycle-observer").hidden === false`);
+    assert.equal(await evalJs(`(() => {
+      const main = document.querySelector(".overview-main");
+      return getComputedStyle(main).overflowY === "auto" && main.scrollHeight > main.clientHeight;
+    })()`), true, "展开运行链路后应能滚动查看完整内容");
 
     await evalJs(`document.getElementById("preview-toggle").click()`);
     await waitFor(`document.querySelector(".app-shell").classList.contains("preview-collapsed")`);
@@ -2399,6 +2478,11 @@ try {
     await waitFor(`document.getElementById("settings-tab-model").getAttribute("aria-selected") === "true"`);
     assert.equal(await evalJs(`document.activeElement.id`), "settings-tab-model");
     assert.equal(await evalJs(`document.getElementById("settings-panel-model").hidden`), false);
+    assert.match(
+      await evalJs(`document.getElementById("nav-active-role").textContent`),
+      /小助手|小肥|大肥鱼/,
+      "全局工作区应显示当前数字人上下文",
+    );
     const modelCopy = await evalJs(`document.getElementById("settings-panel-model").textContent`);
     assert.match(modelCopy, /文字对话.*现在可以对话/);
     assert.match(modelCopy, /情境理解.*现在可以理解情境/);
@@ -2519,6 +2603,8 @@ try {
     await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
     await waitFor(`document.querySelector(".view-chat:not([hidden])")`);
     await waitFor(`document.getElementById("chat-hint").textContent.includes("好奇联结")`);
+    assert.match(await evalJs(`document.getElementById("chat-vision-state").textContent`), /看图测试/);
+    const ordinaryChatBefore = (await callsOf("sendChat")).length;
     await evalJs(`(() => {
       const input = document.getElementById("chat-input");
       input.value = "在吗";
@@ -2527,7 +2613,10 @@ try {
     await evalJs(`document.getElementById("chat-send").click()`);
     await waitCall("sendChat");
     await waitFor(`document.getElementById("chat-log").textContent.includes("我在呢")`);
-    assert.deepEqual((await callsOf("sendChat")).slice(-1)[0].args, ["在吗"]);
+    assert.deepEqual((await callsOf("sendChat")).slice(-1)[0].args[0], {
+      text: "在吗",
+      includeScreen: false,
+    });
     await evalJs(`document.getElementById("chat-clear").click()`);
     await waitFor(`document.getElementById("chat-clear-confirm").hidden === false`);
     assert.match(
@@ -2543,12 +2632,69 @@ try {
     await waitCall("clearChat");
     await waitFor(`document.getElementById("chat-log").textContent.includes("还没开口")`);
 
+    await evalJs(`(() => {
+      const input = document.getElementById("chat-input");
+      input.value = "正在组合输入";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", bubbles: true, cancelable: true, isComposing: true, keyCode: 229,
+      }));
+    })()`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await callsOf("sendChat")).length, 1, "输入法组合态按 Enter 不应发送消息");
+    await evalJs(`(() => {
+      const input = document.getElementById("chat-input");
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+
+    await evalJs(`window.__mock.pushStatus({ model: { capabilities: { vision: { status: "verified", checkedAt: Date.now() } } } })`);
+    await waitFor(`document.getElementById("chat-vision-toggle").disabled === false`);
+    await evalJs(`document.getElementById("chat-vision-toggle").click()`);
+    await waitFor(`document.getElementById("chat-vision").dataset.on === "true"`);
+    await evalJs(`(() => {
+      const input = document.getElementById("chat-input");
+      input.value = "看看这个页面";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evalJs(`document.getElementById("chat-send").click()`);
+    await waitFor(`window.__mock.calls().filter((c) => c.method === "sendChat").at(-1)?.args[0]?.includeScreen === true`);
+    assert.deepEqual((await callsOf("sendChat")).slice(-1)[0].args[0], {
+      text: "看看这个页面",
+      includeScreen: true,
+    });
+    await waitFor(`document.getElementById("chat-feedback").textContent.includes("本轮已查看")`);
+    assert.ok((await callsOf("sendChat")).length > ordinaryChatBefore);
+
     await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+    const originalCapabilities = await evalJs(`window.__mock.status().capabilities`);
+    const originalCapabilityModel = await evalJs(`window.__mock.status().model`);
+    await evalJs(`window.__mock.pushStatus({
+      model: { capabilities: { vision: { status: "verified", checkedAt: Date.now() } } },
+      capabilities: { window: { available: 0, standing: 0, once: 0, consumed: 0 } }
+    })`);
+    await waitFor(`document.getElementById("cap-readiness-action").hidden === false`);
+    assert.match(await evalJs(`document.getElementById("cap-readiness-next").textContent`), /授权观察目标/);
+    await evalJs(`document.getElementById("cap-readiness-action").click()`);
+    await waitFor(`document.querySelector('.capability-panel[data-capability-panel="authorization"]')?.hidden === false`);
+    assert.equal(
+      await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === "授权").getAttribute("aria-pressed")`),
+      "true",
+      "准备清单跳转到授权分区后，Tab 选中态应与内容面板一致",
+    );
+    await evalJs(`window.__mock.pushStatus({
+      model: { capabilities: { vision: { status: "unverified" } } },
+      capabilities: ${JSON.stringify(originalCapabilities)}
+    })`);
+    await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === "信息源").click()`);
     await waitFor(`document.getElementById("cap-facts").textContent.includes("现在是上午")`);
     assert.match(await evalJs(`document.getElementById("cap-actions").textContent`), /window\.observe/);
     await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === "能力清单").click()`);
     await waitFor(`document.querySelector('.capability-panel[data-capability-panel="capability"]')?.hidden === false`);
+    await waitFor(`document.getElementById("cap-actions").textContent.includes("需完成看图测试")`);
     assert.match(await evalJs(`document.getElementById("cap-actions").textContent`), /需完成看图测试/);
     assert.match(await evalJs(`document.getElementById("cap-window-note").textContent`), /持续 1/);
     assert.equal(await evalJs(`document.getElementById("cap-components-details").open`), false);
@@ -2607,7 +2753,9 @@ try {
     })()`);
     await evalJs(`document.getElementById("feed-submit").click()`);
     await waitCall("addFeed");
-    assert.equal((await callsOf("addFeed")).slice(-1)[0].args[0].kind, "text");
+    const firstSubmission = (await callsOf("addFeed")).slice(-1)[0].args;
+    assert.equal(firstSubmission[0].kind, "text");
+    assert.equal(firstSubmission[1], "role-dafiyu");
     await waitFor(`document.getElementById("feed-list").textContent.includes("明天记得给植物浇水")`);
     assert.match(await evalJs(`document.getElementById("feed-feedback").textContent`), /已收进小记事本/);
 
@@ -2619,6 +2767,7 @@ try {
     await evalJs(`document.getElementById("feed-submit").click()`);
     await waitFor(`window.__mock.calls().filter((c) => c.method === "addFeed").length >= 2`);
     assert.equal((await callsOf("addFeed")).slice(-1)[0].args[0].kind, "link");
+    await waitFor(`document.getElementById("feed-feedback").textContent.includes("藏宝箱")`);
 
     // 粘贴剪贴板：文字填入输入框。
     await evalJs(`document.getElementById("feed-clipboard").click()`);
@@ -2631,6 +2780,14 @@ try {
       [...item.querySelectorAll("button")].find((el) => el.textContent.trim() === "删除").click();
     })()`);
     await waitFor(`Array.from(document.querySelectorAll(".feed-item .button")).some((el) => el.textContent.trim() === "确认删除")`);
+    assert.equal(
+      await evalJs(`(() => {
+        const item = [...document.querySelectorAll(".feed-item")].find((el) => el.textContent.includes("周末的小计划"));
+        return [...item.querySelectorAll("button")].some((el) => el.textContent.trim() === "取消删除");
+      })()`),
+      true,
+      "删除确认应提供明确的取消入口",
+    );
     await evalJs(`(() => {
       const item = [...document.querySelectorAll(".feed-item")].find((el) => el.textContent.includes("周末的小计划"));
       [...item.querySelectorAll("button")].find((el) => el.textContent.trim() === "确认删除").click();
@@ -2638,6 +2795,55 @@ try {
     await waitCall("removeFeedItem");
     await waitFor(`!document.getElementById("feed-list").textContent.includes("周末的小计划")`);
     assert.match(await evalJs(`document.querySelector(".feed-counts").textContent`), /小记事本 1/);
+
+    const feed = await evalJs(`window.__mock.status().feed`);
+    await evalJs(`window.__mock.pushStatus({ feed: { ...${JSON.stringify(feed)}, roleId: undefined } })`);
+    await waitFor(`document.getElementById("feed-submit").disabled === true`);
+    assert.equal(await evalJs(`document.getElementById("feed-pick").disabled`), true);
+    assert.equal(await evalJs(`document.getElementById("feed-clipboard").disabled`), true);
+    assert.equal(await evalJs(`document.getElementById("feed-dropzone").getAttribute("aria-disabled")`), "true");
+    const feedCalls = (await callsOf("addFeed")).length;
+    await evalJs(`document.getElementById("feed-text").value = "不应发送"`);
+    await evalJs(`document.getElementById("feed-submit").click()`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await callsOf("addFeed")).length, feedCalls, "没有可用角色时不应提交投喂");
+    await evalJs(`window.__mock.pushStatus({ feed: ${JSON.stringify(feed)} })`);
+    await waitFor(`document.getElementById("feed-submit").disabled === false`);
+
+    const roles = await evalJs(`window.__mock.status().roleInstances`);
+    const otherRole = { ...roles[0], roleId: "feed-other-role", identityName: "另一位数字人" };
+    const otherRoles = [...roles.map((role) => ({ ...role, active: false })), { ...otherRole, active: true }];
+    const otherFeed = { ...feed, roleId: otherRole.roleId, notebook: [], treasure: [] };
+    await evalJs(`window.__mock.setBehavior({ holdFeedClipboard: true })`);
+    await evalJs(`document.getElementById("feed-clipboard").click()`);
+    await waitCall("readFeedClipboard", 2);
+    await evalJs(`window.__mock.pushStatus({ roleInstances: ${JSON.stringify(otherRoles)} })`);
+    await waitFor(`document.getElementById("feed-list").textContent.includes("同步收藏")`);
+    assert.doesNotMatch(await evalJs(`document.getElementById("feed-list").textContent`), /浇水/);
+    assert.equal(await evalJs(`document.getElementById("feed-text").value`), "");
+    await evalJs(`window.__mock.pushStatus({ feed: ${JSON.stringify(otherFeed)} })`);
+    await evalJs(`window.__mock.releaseFeedClipboard()`);
+    await waitFor(`document.getElementById("feed-submit").disabled === false`);
+    assert.equal((await callsOf("addFeed")).length, feedCalls, "切换后不得提交原角色正在读取的剪贴板图片");
+    assert.equal(await evalJs(`document.getElementById("feed-text").value`), "");
+    await evalJs(`window.__mock.setBehavior({ holdFeedClipboard: false, holdFeedRemove: true })`);
+    await evalJs(`window.__mock.pushStatus({ roleInstances: ${JSON.stringify(roles)}, feed: ${JSON.stringify(feed)} })`);
+    await waitFor(`document.getElementById("feed-list").textContent.includes("浇水")`);
+    assert.equal(await evalJs(`document.getElementById("feed-text").value`), "不应发送");
+    await evalJs(`(() => {
+      const article = document.querySelector(".feed-item");
+      [...article.querySelectorAll("button")].find((control) => control.textContent.trim() === "删除").click();
+      [...document.querySelector(".feed-item").querySelectorAll("button")]
+        .find((control) => control.textContent.trim() === "确认删除").click();
+    })()`);
+    await waitCall("removeFeedItem", 2);
+    await evalJs(`window.__mock.pushStatus({ roleInstances: ${JSON.stringify(otherRoles)}, feed: ${JSON.stringify(otherFeed)} })`);
+    await waitFor(`document.getElementById("feed-role-title").textContent.includes("另一位数字人")`);
+    await evalJs(`window.__mock.releaseFeedRemove()`);
+    assert.match(await evalJs(`document.getElementById("feed-role-title").textContent`), /另一位数字人/);
+    assert.match(await evalJs(`document.querySelector(".feed-counts").textContent`), /小记事本 0 · 藏宝箱 0/);
+    await evalJs(`window.__mock.setBehavior({ holdFeedRemove: false })`);
+    await evalJs(`window.__mock.pushStatus({ roleInstances: ${JSON.stringify(roles)}, feed: ${JSON.stringify(feed)} })`);
 
     // 后续步骤从设置页继续。
     await evalJs(`document.querySelector('[data-primary-nav="settings"]').click()`);
@@ -3269,7 +3475,8 @@ try {
 
     await evalJs(`document.querySelector('[data-primary-nav="panel"]').click()`);
     await waitFor(`document.querySelector(".view-panel:not([hidden])")`);
-    await evalJs(`document.querySelector('.flow-node[data-stage="observe"]').click()`);
+    await evalJs(`if (!document.querySelector(".lifecycle-details").open) document.querySelector(".lifecycle-details-summary").click()`);
+    await evalJs(`document.querySelector('.flow-node[data-stage="observe"][aria-pressed="false"]')?.click()`);
     await waitFor(`document.getElementById("p-lifecycle-observer").hidden === false`);
     await evalJs(`[...document.querySelectorAll(".observer-segment")].find((item) => item.textContent === "摘要").click()`);
     await waitFor(`window.__mock.calls().some((item) => item.method === "setLifecycleObserver" && item.args[1]?.detail === "summary")`);
@@ -3394,6 +3601,15 @@ try {
     await evalJs(`document.querySelector(".scene-action").click()`);
     await waitCall("playAction", 2);
     assert.equal((await callsOf("playAction")).slice(-1)[0].args[0], "dafiyu-idle-1");
+    await evalJs(`document.querySelector(".view-scenes .page-back").click()`);
+    await waitFor(`document.querySelector(".view-panel:not([hidden])")`);
+
+    await evalJs(`document.querySelector('.primary-nav [data-go="library"]').click()`);
+    await waitFor(`document.querySelector(".view-library:not([hidden])")`);
+    await clickText(".library-foot", "场景动作");
+    await waitFor(`document.querySelector(".view-scenes:not([hidden])")`);
+    await evalJs(`document.querySelector(".view-scenes .page-back").click()`);
+    await waitFor(`document.querySelector(".view-library:not([hidden])")`);
   });
 
   await step("Agent 接入：专属图标、会话隔离、审批与插件动作", async () => {

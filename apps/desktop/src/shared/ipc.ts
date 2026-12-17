@@ -152,7 +152,7 @@ export interface PetBridge {
   /** 桌面对话框复用面板同一条会话，打开时拉一次。 */
   getChat(): Promise<PetChatView>;
   /** 从桌面对话框发一句；回复逐字渲染由渲染层负责。 */
-  sendChat(text: string): Promise<PetChatSendResult>;
+  sendChat(input: string | ChatSendInput): Promise<PetChatSendResult>;
   /** 订阅主进程指令；返回取消订阅函数（重载/销毁前调用，避免监听器累积）。 */
   onCommand(cb: (cmd: PetCommand) => void): () => void;
   /** 当前已导入角色的动作清单（页面初始化时拉一次）。 */
@@ -1113,6 +1113,15 @@ export interface ChatContextView {
   info: string[];
 }
 
+export interface ChatVisionView {
+  /** 视觉模型是否已通过图片理解检查。 */
+  visionReady: boolean;
+  /** 当前数字人是否有可用的观察授权。 */
+  authorizationReady: boolean;
+  /** 当前数字人可用的观察目标名称（仅展示，不传给模型）。 */
+  targetNames: string[];
+}
+
 export type ChatRole = "user" | "assistant";
 
 export interface ChatMessageView {
@@ -1127,6 +1136,7 @@ export interface ChatView {
   modelReady: boolean;
   personaName?: string;
   context?: ChatContextView;
+  vision?: ChatVisionView;
 }
 
 export interface ChatSendResult {
@@ -1135,6 +1145,16 @@ export interface ChatSendResult {
   message?: string;
   chat?: ChatView;
   reply?: ChatMessageView;
+  /** 本轮是否实际附带了一张授权画面。 */
+  includedScreen?: boolean;
+  /** 画面来源的显示名称（不包含图片数据）。 */
+  screenTargetName?: string;
+}
+
+export interface ChatSendInput {
+  text: string;
+  /** 显式请求本轮附带当前数字人的授权画面。 */
+  includeScreen?: boolean;
 }
 
 export interface ProactiveStatus {
@@ -1233,6 +1253,8 @@ export interface DebugStatus extends HostStatus {
   appVersion?: string;
   /** 当前实际生效的版本（可能被本地热更新抬高）。 */
   effectiveVersion?: string;
+  /** 本地角色对话测试接口的本机端口；未启动时缺省。 */
+  chatHttp?: { port: number; protocol: string };
   /** 角色更新状态。 */
   characterUpdates: CharacterUpdateStatus;
   /** 多份性格档案及各角色包的关联；没有可解析角色时仍可存在。 */
@@ -1374,7 +1396,7 @@ export interface DebugBridge {
   /** 用一份可用授权手动观察一次；没有授权不会请求。 */
   captureWindowObservation(): Promise<CaptureObservationResult>;
   /** 发送一句对话；只返回文本，不执行任何动作。 */
-  sendChat(text: string): Promise<ChatSendResult>;
+  sendChat(input: string | ChatSendInput): Promise<ChatSendResult>;
   clearChat(): Promise<ChatView>;
   /** 授予观察授权：默认持续授权（可反复看）；`usage: "once"` 为一次性机会。 */
   grantWindowAuthorization(
@@ -1545,17 +1567,17 @@ export interface DebugBridge {
   /** 读取服务端模型列表；未保存的地址/凭据只用于本次请求。 */
   listModels(input?: ModelListInput): Promise<ModelListResult>;
   /** 投喂一条文字 / 链接 / 文件 / 图片给当前数字人，先经 AI 整理再归类保存。 */
-  addFeed(input: FeedAddInput): Promise<FeedAddResult>;
+  addFeed(input: FeedAddInput, expectedRoleId?: string): Promise<FeedAddResult>;
   /** 打开系统文件选择器，逐个投喂选中的文件。 */
-  pickFeedFiles(): Promise<FeedPickResult>;
+  pickFeedFiles(expectedRoleId?: string): Promise<FeedPickResult>;
   /** 读取某条投喂记录的完整内容（正文、链接或原图）。 */
-  getFeedDetail(id: string): Promise<FeedItemDetail | undefined>;
+  getFeedDetail(id: string, expectedRoleId?: string): Promise<FeedItemDetail | undefined>;
   /** 从当前数字人的小记事本 / 藏宝箱删除一条记录。 */
-  removeFeedItem(id: string): Promise<DebugStatus>;
+  removeFeedItem(id: string, expectedRoleId?: string): Promise<DebugStatus>;
   /** 读取系统剪贴板里的文字或图片，交给投喂区处理。 */
-  readFeedClipboard(): Promise<FeedReadClipboardResult>;
+  readFeedClipboard(expectedRoleId?: string): Promise<FeedReadClipboardResult>;
   /** 用系统浏览器打开投喂记录里的链接（仅 http/https）。 */
-  openFeedLink(id: string): Promise<boolean>;
+  openFeedLink(id: string, expectedRoleId?: string): Promise<boolean>;
   minimizePanel(): void;
   closePanel(): void;
   quit(): void;

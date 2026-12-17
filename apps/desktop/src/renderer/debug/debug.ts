@@ -23,6 +23,7 @@ import {
 import { getDebugBridge } from "./preview";
 import { createCapabilitiesViewV2 } from "./capabilities-view";
 import { createFeedView } from "./feed-view";
+import type { IconName } from "./components";
 import {
   createChatView,
   createEmptyView,
@@ -33,6 +34,7 @@ import {
   createScenesView,
   createSettingsView,
   createTreeView,
+  STATE_LABEL,
   type ViewContext,
   type ViewInstance,
 } from "./views";
@@ -59,6 +61,9 @@ if (!appShellEl) throw new Error("缺元素 .app-shell");
 const appShell = appShellEl;
 const viewRoot = must("view-root");
 const primaryNav = must("primary-nav");
+const navActiveRole = must("nav-active-role");
+const navActiveState = must("nav-active-state");
+const navActiveIcon = must("nav-active-role").previousElementSibling?.querySelector("use");
 const primaryNavItems = [
   ...primaryNav.querySelectorAll<HTMLButtonElement>(".primary-nav-item"),
 ];
@@ -252,13 +257,34 @@ function syncApplyingTicker(running: boolean): void {
   }
 }
 
+let navigationSequence = 0;
+let lastPrimaryView: PanelView | undefined;
+
+function goTo(view: PanelView, section?: string): void {
+  const sequence = ++navigationSequence;
+  void bridge.navigate(view)
+    .then((status) => {
+      if (sequence !== navigationSequence || status.view !== view) return;
+      render(status);
+      if (section) activeView()?.openSection?.(section);
+    })
+    .catch((error) => {
+      if (sequence !== navigationSequence) return;
+      toast(error instanceof Error ? error.message : "页面切换失败", "error");
+    });
+}
+
+function goBack(fallback: PanelView, section?: string): void {
+  const target = lastPrimaryView ?? fallback;
+  goTo(target, target === fallback ? section : undefined);
+}
+
 const ctx: ViewContext = {
   bridge,
   toast,
   preview,
-  go: (view) => {
-    void bridge.navigate(view);
-  },
+  go: goTo,
+  back: goBack,
   importPack,
   runUpdate,
   rollbackUpdate,
@@ -770,6 +796,9 @@ function render(status: DebugStatus): void {
         : status.view;
   if (shown !== key) show(key);
   target.update(status);
+  if (shown === "chat") {
+    void target.refresh?.();
+  }
   (window as unknown as { __PANEL_BOOTED__: boolean }).__PANEL_BOOTED__ = true;
 }
 
@@ -777,6 +806,7 @@ function renderPrimaryNav(status: DebugStatus): void {
   // 深层页沿用父级入口：状态树属于角色库，免得主导航突然全部失焦。
   const activeView: PanelView =
     status.view === "tree" || status.view === "identity" ? "library" : status.view;
+  if (activeView !== "scenes") lastPrimaryView = activeView;
   for (const item of primaryNavItems) {
     const active = item.dataset.primaryNav === activeView;
     item.classList.toggle("active", active);
@@ -787,6 +817,14 @@ function renderPrimaryNav(status: DebugStatus): void {
     (entry) => entry.phase === "available" || entry.phase === "ready",
   );
   navUpdateDot.hidden = status.update.phase !== "available";
+  const activeRole = status.roleInstances?.find((item) => item.active);
+  navActiveRole.textContent =
+    activeRole?.identityName || activeRole?.packageName || status.character?.name || "未激活数字人";
+  navActiveState.textContent = activeRole
+    ? `${activeRole.personaName ?? "未设性格"} · ${STATE_LABEL[status.state]?.name ?? status.state}`
+    : "选择一个数字人开始";
+  const roleIcon: IconName = activeRole?.identityId ? "user" : "paw";
+  navActiveIcon?.setAttribute("href", `#i-${roleIcon}`);
 }
 
 /**
@@ -887,7 +925,7 @@ function wire(): void {
   for (const item of primaryNavItems) {
     item.addEventListener("click", () => {
       const view = item.dataset.primaryNav as PanelView | undefined;
-      if (view) void bridge.navigate(view);
+      if (view) goTo(view);
     });
   }
   primaryNav.addEventListener("keydown", (event) => {

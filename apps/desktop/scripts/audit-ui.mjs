@@ -27,6 +27,9 @@ const electron = require("electron");
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
 const requestedTheme = process.argv.find((arg) => arg.startsWith("--theme="))?.split("=")[1];
+const requestedMode = process.argv.find((arg) => arg.startsWith("--mode="))?.split("=")[1];
+const requestedAccent = process.argv.find((arg) => arg.startsWith("--accent="))?.split("=")[1];
+const requestedDensity = process.argv.find((arg) => arg.startsWith("--density="))?.split("=")[1];
 const themeConfig = {
   native: ["cobalt", "system"],
   glass: ["ether", "system"],
@@ -134,7 +137,9 @@ if (strict && debtTotal > 0) {
 await removeTestDir(work);
 await mkdir(userData, { recursive: true });
 if (selectedTheme) {
-  const [accentId, mode] = themeConfig[selectedTheme];
+  const [defaultAccent, defaultMode] = themeConfig[selectedTheme];
+  const mode = requestedMode === "light" || requestedMode === "dark" ? requestedMode : defaultMode;
+  const accentId = requestedAccent || defaultAccent;
   await writeFile(
     path.join(userData, "settings.json"),
     JSON.stringify({
@@ -143,7 +148,7 @@ if (selectedTheme) {
         themeId: selectedTheme,
         mode,
         accentId,
-        density: "comfortable",
+        density: requestedDensity === "compact" ? "compact" : "comfortable",
         motion: "standard",
       },
     }),

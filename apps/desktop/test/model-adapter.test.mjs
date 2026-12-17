@@ -147,6 +147,41 @@ test("文本与结构化响应会带回 usage，且不把凭据混进用量", as
   assert.deepEqual(result.usage, { promptTokens: 12, completionTokens: 4, totalTokens: 16 });
 });
 
+test("带画面的角色对话只把图片附在当前用户消息上，不发送工具字段", async () => {
+  const { fetchImpl, calls } = captureFetch(() =>
+    Promise.resolve(response(completion("我看到页面了"))),
+  );
+  const adapter = new OpenAiCompatibleModelAdapter(fetchImpl);
+  const image = {
+    mimeType: "image/png",
+    dataBase64: Buffer.from("fake-png").toString("base64"),
+  };
+  const result = await adapter.complete(
+    [
+      { role: "system", content: "系统说明" },
+      { role: "user", content: "之前的问题" },
+      { role: "assistant", content: "之前的回答" },
+      { role: "user", content: "现在看这个页面" },
+    ],
+    TARGET,
+    undefined,
+    image,
+  );
+  assert.equal(result.ok, true);
+  const body = calls[0].body;
+  assert.equal("tools" in body, false);
+  assert.equal("tool_choice" in body, false);
+  assert.equal(typeof body.messages[1].content, "string");
+  assert.equal(typeof body.messages[2].content, "string");
+  assert.ok(Array.isArray(body.messages[3].content));
+  assert.equal(body.messages[3].content[0].text, "现在看这个页面");
+  assert.equal(body.messages[3].content[1].type, "image_url");
+  assert.equal(
+    body.messages[3].content[1].image_url.url,
+    `data:image/png;base64,${image.dataBase64}`,
+  );
+});
+
 test("方案请求使用性格上下文与严格 JSON 校验，不把凭据送入模型正文", async () => {
   const context = buildModelPromptContext({
     persona: createPersonaProfile("ENFP"),

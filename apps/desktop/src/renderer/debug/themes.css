@@ -23,9 +23,7 @@
 }
 
 :root[data-theme="native"] .primary-nav {
-	padding: 3px;
-	border: var(--hairline-width) solid var(--line);
-	border-radius: var(--radius-md);
+	padding: var(--space-2) var(--space-3);
 	background: var(--surface);
 }
 
@@ -60,7 +58,7 @@
 
 :root[data-theme="glass"] .primary-nav {
 	gap: var(--space-1);
-	margin: var(--space-2) 0 var(--space-4);
+	margin: var(--space-2) var(--space-2) 0;
 	padding: 6px;
 	border: var(--hairline-width) solid color-mix(in srgb, var(--line-strong) 72%, transparent);
 	border-radius: var(--radius-lg);
@@ -119,7 +117,7 @@
 
 :root[data-theme="studio"] .primary-nav {
 	gap: 0;
-	padding: 0;
+	padding: var(--space-2) var(--space-3);
 	border: 0;
 	border-bottom: var(--hairline-width) solid var(--line-strong);
 	border-radius: var(--radius-xs);
@@ -127,7 +125,7 @@
 }
 
 :root[data-theme="studio"] .primary-nav-item {
-	height: 38px;
+	height: 34px;
 	border: 0;
 	border-bottom: 2px solid transparent;
 	border-radius: var(--radius-xs);
@@ -199,6 +197,7 @@
 
 :root[data-theme="organic"] .primary-nav {
 	gap: 5px;
+	margin: var(--space-2) var(--space-2) 0;
 	padding: 6px;
 	border: var(--hairline-width) solid var(--line);
 	border-radius: var(--radius-full);
@@ -256,38 +255,6 @@
 		linear-gradient(180deg, var(--surface), var(--bg) 40%);
 }
 
-:root[data-theme="atelier"] .workbench {
-	display: grid;
-	grid-template-columns: 58px minmax(0, 1fr);
-	grid-template-rows: minmax(0, 1fr);
-	column-gap: var(--space-4);
-}
-
-:root[data-theme="atelier"] .primary-nav {
-	grid-row: 1;
-	grid-column: 1;
-	grid-template-columns: minmax(0, 1fr);
-	grid-template-rows: repeat(7, 54px);
-	align-content: start;
-	gap: var(--space-1);
-	margin: 0;
-	padding: var(--space-2);
-	border: var(--hairline-width) solid var(--line);
-	border-radius: var(--radius-md);
-	background: color-mix(in srgb, var(--surface) 86%, transparent);
-	box-shadow: var(--card-shadow);
-}
-
-:root[data-theme="atelier"] .primary-nav-item {
-	flex-direction: column;
-	gap: 3px;
-	width: 100%;
-	height: 52px;
-	padding: var(--space-1);
-	border-radius: var(--nav-item-radius);
-	font-size: var(--text-caption);
-}
-
 :root[data-theme="atelier"] .primary-nav-item[aria-current="page"] {
 	border-color: color-mix(in srgb, var(--primary) 34%, transparent);
 	background: linear-gradient(
@@ -298,10 +265,15 @@
 	box-shadow: inset 2px 0 0 var(--primary);
 }
 
-:root[data-theme="atelier"] .view-root {
-	grid-row: 1;
-	grid-column: 2;
-	min-width: 0;
+:root[data-theme="atelier"] .primary-nav-label,
+:root[data-theme="studio"] .primary-nav-label,
+:root[data-theme="glass"] .primary-nav-label,
+:root[data-theme="organic"] .primary-nav-label {
+	letter-spacing: 0;
+}
+
+:root[data-theme="atelier"] .primary-nav-tool-note {
+	display: none;
 }
 
 :root[data-theme="atelier"] .page-title {
@@ -334,7 +306,7 @@
 
 :root[data-theme="lab"] .primary-nav {
 	gap: var(--space-1);
-	padding: 0;
+	padding: var(--space-2) var(--space-3);
 	border: 0;
 	background: transparent;
 }

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   createDesktopWindowCatalog,
   createDesktopWindowProvider,
+  DesktopCaptureError,
 } from "../dist/main/desktop-window-capture.js";
 
 function fakeCapturer(sources, over = {}) {
@@ -70,6 +71,30 @@ test("捕获实现抛出平台错误时原样向上传递", async () => {
   const capturer = fakeCapturer([], { error: "屏幕录制未授权" });
   const provider = createDesktopWindowProvider(capturer);
   await assert.rejects(() => provider.observe("window:1"), /屏幕录制未授权/);
+});
+
+test("系统权限拒绝、空画面和目标缺失使用可区分的捕获错误", async () => {
+  const denied = createDesktopWindowProvider(
+    fakeCapturer([], { error: "Failed to get sources: screen recording permission denied" }),
+  );
+  await assert.rejects(
+    () => denied.observe("window:1"),
+    (error) => error instanceof DesktopCaptureError && error.code === "permission",
+  );
+
+  const empty = createDesktopWindowProvider(
+    fakeCapturer([source("window:1", "邮件", new Uint8Array(0))]),
+  );
+  await assert.rejects(
+    () => empty.observe("window:1"),
+    (error) => error instanceof DesktopCaptureError && error.code === "empty",
+  );
+
+  const missing = createDesktopWindowProvider(fakeCapturer([]));
+  await assert.rejects(
+    () => missing.observe("window:1"),
+    (error) => error instanceof DesktopCaptureError && error.code === "target_missing",
+  );
 });
 
 test("整屏目标才请求 screen，且整屏授权能拿到画面", async () => {

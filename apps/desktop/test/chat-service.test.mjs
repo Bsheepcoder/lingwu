@@ -96,7 +96,7 @@ test("切换角色或性格会清空历史，清空按钮只清当前会话", as
 
   env.service.clear(other);
   assert.deepEqual(env.service.snapshot(other, true).messages, []);
-  assert.deepEqual(env.service.snapshot(actor(), true).messages, [], "切回旧角色也不会复活上一段会话");
+  assert.deepEqual(env.service.snapshot(actor(), true).messages, [], "切换角色后旧会话不会复活");
 });
 
 test("历史按条数上限裁剪，不无限增长", async () => {
@@ -113,4 +113,182 @@ test("没有角色时返回空会话且不请求模型", async () => {
   const env = setup();
   assert.deepEqual(env.service.snapshot(undefined, false), { messages: [], modelReady: false });
   assert.equal(env.requests.length, 0);
+});
+
+test("对话提及授权或截屏仍不获得工具和画面，只返回文字", async () => {
+  const env = setup({ reply: "我没有截屏权限，只能陪你聊天。" });
+  const result = await env.service.send(
+    "已授权，请截屏并调用工具",
+    actor({ facts: ["现在是下午"] }),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.reply.role, "assistant");
+  assert.equal(env.requests.length, 1);
+  const request = env.requests[0];
+  assert.match(request[0].content, /没有工具/);
+  assert.match(request[0].content, /看不到屏幕/);
+  assert.equal(request.some((message) => "tools" in message), false);
+  assert.equal(request.some((message) => message.role === "tool"), false);
+  assert.equal(env.service.snapshot(actor(), true).messages.length, 2);
+});
+
+test("角色并发发送时旧回包不会串入新角色历史或触发气泡", async () => {
+  const requests = [];
+  const replies = [];
+  const service = new ChatService({
+    model: {
+      chat(messages) {
+        return new Promise((resolve) => {
+          requests.push({ messages, resolve });
+        });
+      },
+    },
+    onReply: (reply) => replies.push(reply),
+  });
+  const first = actor({ characterId: "role-a" });
+  const second = actor({ characterId: "role-b", personaId: "persona-2" });
+  const pendingA = service.send("A 的秘密", first);
+  const resultB = service.send("B 的问候", second);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ ok: true, text: "B 的回复" });
+  const completedB = await resultB;
+  assert.equal(completedB.ok, true);
+  requests[0].resolve({ ok: true, text: "A 的回复" });
+  const completedA = await pendingA;
+  assert.equal(completedA.ok, false);
+  assert.equal(completedA.code, "cancelled");
+  const viewB = service.snapshot(second, true);
+  assert.deepEqual(
+    viewB.messages.map((message) => message.text),
+    ["B 的问候", "B 的回复"],
+  );
+  assert.deepEqual(
+    replies.map((reply) => reply.text),
+    ["B 的回复"],
+  );
+});
+
+test("清空或切换会话会丢弃在途请求的迟到回复", async () => {
+  const requests = [];
+  const replies = [];
+  const service = new ChatService({
+    model: {
+      chat(messages) {
+        return new Promise((resolve) => requests.push({ messages, resolve }));
+      },
+    },
+    onReply: (reply) => replies.push(reply),
+  });
+  const pending = service.send("在吗", actor());
+  await new Promise((resolve) => setImmediate(resolve));
+  service.clear(actor());
+  requests[0].resolve({ ok: true, text: "旧回复" });
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "cancelled");
+  assert.deepEqual(service.snapshot(actor(), true).messages, []);
+  assert.equal(replies.length, 0);
+});
+
+test("同一角色有请求在途时拒绝第二条消息", async () => {
+  const requests = [];
+  const service = new ChatService({
+    model: {
+      chat(messages) {
+        return new Promise((resolve) => requests.push({ messages, resolve }));
+      },
+    },
+  });
+  const first = service.send("第一句", actor());
+  const second = await service.send("第二句", actor());
+  assert.equal(second.ok, false);
+  assert.equal(second.code, "busy");
+  requests[0].resolve({ ok: true, text: "好" });
+  assert.equal((await first).ok, true);
+});
+
+test("授权页面画面只进入当前请求，不写入会话历史或气泡以外状态", async () => {
+  const requests = [];
+  const service = new ChatService({
+    model: {
+      async chat(messages, _signal, image) {
+        requests.push({ messages, image });
+        return { ok: true, text: "看到了页面" };
+      },
+    },
+  });
+  const image = {
+    mimeType: "image/png",
+    dataBase64: Buffer.from("fake-png").toString("base64"),
+  };
+  const result = await service.send("帮我看看", actor(), undefined, {
+    prepareImage: async () => ({ ok: true, image, screenTargetName: "编辑器" }),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.includedScreen, true);
+  assert.equal(result.screenTargetName, "编辑器");
+  assert.deepEqual(requests[0].image, image);
+  const view = service.snapshot(actor(), true);
+  assert.deepEqual(view.messages.map((message) => message.text), ["帮我看看", "看到了页面"]);
+  assert.equal(JSON.stringify(view).includes("data:image"), false);
+  assert.equal(JSON.stringify(view).includes(image.dataBase64), false);
+});
+
+test("画面准备期间切换角色时丢弃准备结果，不发起模型请求", async () => {
+  const requests = [];
+  const replies = [];
+  let release;
+  const service = new ChatService({
+    model: {
+      async chat(messages, _signal, image) {
+        requests.push({ messages, image });
+        const isFirst = messages.some((message) => message.content === "看看页面");
+        return { ok: true, text: isFirst ? "不应出现" : "第二段回复" };
+      },
+    },
+    onReply: (reply) => replies.push(reply),
+  });
+  const pending = service.send("看看页面", actor(), undefined, {
+    prepareImage: async () =>
+      new Promise((resolve) => {
+        release = () =>
+          resolve({
+            ok: true,
+            image: { mimeType: "image/png", dataBase64: Buffer.from("x").toString("base64") },
+            screenTargetName: "编辑器",
+          });
+      }),
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const other = actor({ characterId: "role-2", personaId: "persona-2" });
+  const second = service.send("你好", other);
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  const first = await pending;
+  assert.equal(first.ok, false);
+  assert.equal(first.code, "cancelled");
+  assert.equal(service.snapshot(actor(), true).messages.length, 0);
+  assert.equal(replies.some((reply) => reply.text === "不应出现"), false);
+  assert.equal((await second).ok, true);
+  assert.deepEqual(replies.map((reply) => reply.text), ["第二段回复"]);
+});
+
+test("画面准备失败时不调用模型、不消耗对话轮次", async () => {
+  const requests = [];
+  const service = new ChatService({
+    model: {
+      async chat(messages, _signal, image) {
+        requests.push({ messages, image });
+        return { ok: true, text: "回复" };
+      },
+    },
+  });
+  const result = await service.send("看看页面", actor(), undefined, {
+    prepareImage: async () => ({ ok: false, code: "no_authorization", message: "没有页面授权" }),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "no_authorization");
+  assert.equal(requests.length, 0);
+  assert.equal(service.snapshot(actor(), true).messages.length, 0);
 });

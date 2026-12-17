@@ -510,6 +510,72 @@ test("模型列表可使用临时地址与凭据，不改写已保存配置", as
   });
 });
 
+test("带页面的角色对话要求视觉能力已验证，且不发送工具声明", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (body.response_format) return response(probeCompletion(body));
+      if (String(body.messages[0]?.content ?? "").includes("connectivity probe")) {
+        return response(completion("LINGWU_OK"));
+      }
+      return response(completion("我看清页面了"));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+    const image = { mimeType: "image/png", dataBase64: Buffer.from("page").toString("base64") };
+
+    await service.checkConnection();
+    const unverified = await service.chat([{ role: "user", content: "看看" }], undefined, image);
+    assert.equal(unverified.ok, false);
+    assert.equal(unverified.code, "unavailable");
+    assert.match(unverified.message, /视觉能力尚未通过检查/);
+    const beforeChat = requests.length;
+
+    await service.checkConnection(image);
+    const before = requests.length;
+    const result = await service.chat([{ role: "user", content: "看看" }], undefined, image);
+    assert.equal(result.ok, true);
+    assert.equal(requests.length, before + 1);
+    const body = requests.at(-1);
+    assert.equal("tools" in body, false);
+    assert.equal(body.messages.at(-1).content[1].type, "image_url");
+  });
+});
+
+test("模型服务拒绝绕过主进程校验的超大图片", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (body.response_format || String(body.messages?.[0]?.content ?? "").includes("connectivity probe")) {
+        return response(probeCompletion(body));
+      }
+      return response(completion("不应该被调用"));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+    const textCheck = await service.checkConnection();
+    assert.equal(textCheck.capabilities.text.status, "verified");
+    const visionCheck = await service.checkConnection({
+      mimeType: "image/png",
+      dataBase64: "AAAA",
+    });
+    assert.equal(visionCheck.capabilities.vision.status, "verified");
+    const before = requests.length;
+    const oversized = { mimeType: "image/png", dataBase64: "A".repeat(7_000_000) };
+    const result = await service.chat([{ role: "user", content: "看看" }], undefined, oversized);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "invalid_response");
+    assert.match(result.message, /5 MB/);
+    assert.equal(requests.length, before);
+  });
+});
+
 test("投喂整理按能力门控：文字需文本通过，图片另需视觉通过", async () => {
   await withTempDir(async (dir) => {
     const feedAnswer = JSON.stringify({

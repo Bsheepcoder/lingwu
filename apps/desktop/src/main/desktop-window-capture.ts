@@ -34,6 +34,18 @@ export interface DesktopCapturerLike {
   }): Promise<readonly CapturedSource[]>;
 }
 
+export type DesktopCaptureErrorCode = "permission" | "empty" | "target_missing" | "platform";
+
+export class DesktopCaptureError extends Error {
+  constructor(
+    readonly code: DesktopCaptureErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DesktopCaptureError";
+  }
+}
+
 const LIST_THUMBNAIL = { width: 0, height: 0 };
 const OBSERVE_THUMBNAIL = { width: 1280, height: 800 };
 const OBSERVATION_TTL_MS = 60_000;
@@ -48,11 +60,16 @@ export interface DesktopWindowOptions {
 function listSources(capturer: DesktopCapturerLike): WindowSourceLister {
   return {
     async list() {
-      const sources = await capturer.getSources({
-        types: ["window"],
-        thumbnailSize: LIST_THUMBNAIL,
-        fetchWindowIcons: false,
-      });
+      let sources: readonly CapturedSource[];
+      try {
+        sources = await capturer.getSources({
+          types: ["window"],
+          thumbnailSize: LIST_THUMBNAIL,
+          fetchWindowIcons: false,
+        });
+      } catch (error) {
+        throw classifyCaptureError(error);
+      }
       return sources.map((source) => ({ id: source.id, name: source.name }));
     },
   };
@@ -83,24 +100,29 @@ export function createDesktopWindowProvider(
   return {
     async observe(target: string): Promise<WindowObservation> {
       const screen = isScreenTarget(target);
-      const sources = await capturer.getSources({
-        types: screen ? ["screen"] : ["window"],
-        thumbnailSize: OBSERVE_THUMBNAIL,
-        fetchWindowIcons: false,
-      });
+      let sources: readonly CapturedSource[];
+      try {
+        sources = await capturer.getSources({
+          types: screen ? ["screen"] : ["window"],
+          thumbnailSize: OBSERVE_THUMBNAIL,
+          fetchWindowIcons: false,
+        });
+      } catch (error) {
+        throw classifyCaptureError(error);
+      }
       if (screen) {
         return observeScreen(target, sources, now);
       }
       const source = sources.find((item) => item.id === target);
       if (!source) {
-        throw new Error("目标窗口已关闭或不在可观察列表");
+        throw new DesktopCaptureError("target_missing", "目标窗口已关闭或不在可观察列表");
       }
       if (source.thumbnail.isEmpty?.()) {
-        throw new Error("窗口画面为空，请确认已授予屏幕录制权限");
+        throw new DesktopCaptureError("empty", "窗口画面为空，请确认已授予屏幕录制权限");
       }
       const png = source.thumbnail.toPNG();
       if (!png || png.length === 0) {
-        throw new Error("窗口画面为空，请确认已授予屏幕录制权限");
+        throw new DesktopCaptureError("empty", "窗口画面为空，请确认已授予屏幕录制权限");
       }
       const at = now();
       return {
@@ -126,18 +148,18 @@ function observeScreen(
   now: () => number,
 ): WindowObservation {
   if (sources.length === 0) {
-    throw new Error("没有可捕获的屏幕，请确认已授予屏幕录制权限");
+    throw new DesktopCaptureError("empty", "没有可捕获的屏幕，请确认已授予屏幕录制权限");
   }
   const source =
     target === SCREEN_TARGET_ALL
       ? sources[0]!
       : sources.find((item) => item.id === SCREEN_TARGET_PRIMARY) ?? sources[0]!;
   if (source.thumbnail.isEmpty?.()) {
-    throw new Error("屏幕画面为空，请确认已授予屏幕录制权限");
+    throw new DesktopCaptureError("empty", "屏幕画面为空，请确认已授予屏幕录制权限");
   }
   const png = source.thumbnail.toPNG();
   if (!png || png.length === 0) {
-    throw new Error("屏幕画面为空，请确认已授予屏幕录制权限");
+    throw new DesktopCaptureError("empty", "屏幕画面为空，请确认已授予屏幕录制权限");
   }
   const at = now();
   return {
@@ -147,4 +169,13 @@ function observeScreen(
     expiresAt: at + OBSERVATION_TTL_MS,
     image: png,
   };
+}
+
+function classifyCaptureError(error: unknown): DesktopCaptureError {
+  if (error instanceof DesktopCaptureError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  if (/permission|denied|not authorized|not allowed|unauthori[sz]ed|权限|拒绝|屏幕录制/i.test(message)) {
+    return new DesktopCaptureError("permission", `系统屏幕录制权限未生效：${message}`);
+  }
+  return new DesktopCaptureError("platform", `窗口捕获接口失败：${message}`);
 }

@@ -78,6 +78,19 @@
           </button>
         </header>
         <div id="composer-log" class="composer-log" role="log" aria-live="polite"></div>
+        <div id="composer-vision" class="composer-vision" data-on="false" data-ready="false">
+          <button
+            id="composer-vision-toggle"
+            class="composer-vision-toggle"
+            type="button"
+            aria-pressed="false"
+            aria-label="让角色看到当前页面"
+          >
+            <span class="composer-vision-mark" aria-hidden="true"></span>
+            <span id="composer-vision-label">看当前页面</span>
+          </button>
+          <span id="composer-vision-state" class="composer-vision-state">需要先完成看图测试</span>
+        </div>
         <div id="composer-status" class="composer-status" data-state="idle" aria-hidden="true">
           <span class="typing-dot"></span>
           <span class="typing-dot"></span>

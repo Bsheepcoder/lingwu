@@ -545,6 +545,71 @@ html.light .pet-bubble-detail {
   color: var(--fg, #f4f0e7);
 }
 
+.composer-vision {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 12px 7px;
+  color: var(--quiet, rgba(244, 240, 231, 0.55));
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.composer-vision-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong, rgba(255, 250, 240, 0.16));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted, rgba(244, 240, 231, 0.72));
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.composer-vision-mark {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.composer-vision[data-on="true"] .composer-vision-toggle {
+  border-color: color-mix(in srgb, var(--primary, #83edc1) 52%, var(--line-strong));
+  background: color-mix(in srgb, var(--primary, #83edc1) 16%, transparent);
+  color: var(--fg, #f4f0e7);
+}
+
+.composer-vision[data-on="true"] .composer-vision-mark {
+  background: var(--primary, #83edc1);
+  opacity: 1;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--primary, #83edc1) 62%, transparent);
+}
+
+.composer-vision-toggle:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.composer-vision-toggle:focus-visible {
+  outline: 1px solid var(--primary, #83edc1);
+  outline-offset: 2px;
+}
+
+.composer-vision-state {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 打字中：三点呼吸，比 "..." 更像真实对话 */
 .composer-status {
   display: flex;
@@ -681,6 +746,15 @@ html.light .composer-empty-note {
 html.light .composer-close:hover,
 html.light .composer-close:focus-visible {
   background: color-mix(in srgb, var(--fg, #231f18) 6%, transparent);
+  color: var(--fg, #231f18);
+}
+
+html.light .composer-vision-toggle {
+  border-color: var(--line-strong, rgba(48, 38, 24, 0.16));
+  color: var(--muted, rgba(35, 31, 24, 0.68));
+}
+
+html.light .composer-vision[data-on="true"] .composer-vision-toggle {
   color: var(--fg, #231f18);
 }
 

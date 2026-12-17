@@ -108,25 +108,43 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   // ── 主动性总控 ────────────────────────────────────────
 
   let proactivePaused = false;
+  let proactiveBusy = false;
+  const syncProactiveControls = (): void => {
+    const enabled = proactiveToggle.el.getAttribute("aria-checked") === "true";
+    proactiveToggle.el.disabled = proactiveBusy;
+    proactivePause.disabled = proactiveBusy || !enabled;
+    proactiveIgnore.disabled = proactiveBusy || !enabled;
+    proactiveInterval.disabled = proactiveBusy || !enabled;
+    readinessAction.disabled = proactiveBusy;
+  };
+  const restoreProactiveControls = (): void => {
+    if (latestStatus?.proactive) {
+      proactiveToggle.set(latestStatus.proactive.enabled);
+    }
+    syncProactiveControls();
+  };
   const proactiveToggle = toggle({
     id: "cap-proactive",
     label: "允许角色主动行动",
     onChange: (on) => {
-      proactiveToggle.el.disabled = true;
+      if (proactiveBusy) return;
+      proactiveBusy = true;
+      syncProactiveControls();
       void ctx.bridge
         .setProactive(on)
         .then((status) => {
           if (status.proactive) applyProactive(status.proactive);
         })
         .catch((error) => {
-          proactiveToggle.set(!on);
+          restoreProactiveControls();
           ctx.toast(
             `切换主动性失败：${error instanceof Error ? error.message : String(error)}`,
             "error",
           );
         })
         .finally(() => {
-          proactiveToggle.el.disabled = false;
+          proactiveBusy = false;
+          syncProactiveControls();
         });
     },
   });
@@ -141,6 +159,23 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     class: "capability-readiness",
     ariaLabel: "主动能力准备情况",
   });
+  const readinessSteps = h("ol", {
+    id: "cap-readiness-steps",
+    class: "capability-readiness-steps",
+    ariaLabel: "主动观察准备步骤",
+  });
+  const readinessNext = h("p", {
+    id: "cap-readiness-next",
+    class: "capability-readiness-next",
+    role: "status",
+  });
+  let readinessActionHandler: () => void = () => undefined;
+  const readinessAction = button({
+    id: "cap-readiness-action",
+    label: "前往观察授权",
+    variant: "field",
+    onClick: () => readinessActionHandler(),
+  });
   const proactiveFeedback = h("p", {
     id: "cap-proactive-feedback",
     class: "diagnostics-feedback",
@@ -152,8 +187,9 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     label: "暂停本次主动",
     variant: "field",
     onClick: () => {
-      if (proactiveToggle.el.disabled) return;
-      proactivePause.disabled = true;
+      if (proactiveBusy) return;
+      proactiveBusy = true;
+      syncProactiveControls();
       void ctx.bridge
         .setProactivePaused(!proactivePaused)
         .then((status) => {
@@ -165,7 +201,8 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
           proactiveFeedback.hidden = false;
         })
         .finally(() => {
-          proactivePause.disabled = false;
+          proactiveBusy = false;
+          syncProactiveControls();
         });
     },
   });
@@ -174,7 +211,9 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     label: "忽略这次",
     variant: "field",
     onClick: () => {
-      proactiveIgnore.disabled = true;
+      if (proactiveBusy) return;
+      proactiveBusy = true;
+      syncProactiveControls();
       void ctx.bridge
         .ignoreProactive()
         .then((status) => {
@@ -189,7 +228,8 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
           proactiveFeedback.hidden = false;
         })
         .finally(() => {
-          proactiveIgnore.disabled = false;
+          proactiveBusy = false;
+          syncProactiveControls();
         });
     },
   });
@@ -212,20 +252,24 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   }
   proactiveInterval.addEventListener("change", () => {
     const minutes = Number(proactiveInterval.value) || 0;
-    proactiveInterval.disabled = true;
+    if (proactiveBusy) return;
+    proactiveBusy = true;
+    syncProactiveControls();
     void ctx.bridge
       .setProactiveInterval(minutes)
       .then((status) => {
         if (status.proactive) applyProactive(status.proactive);
       })
       .catch((error) => {
+        restoreProactiveControls();
         ctx.toast(
           `设置定时观察失败：${error instanceof Error ? error.message : String(error)}`,
           "error",
         );
       })
       .finally(() => {
-        proactiveInterval.disabled = false;
+        proactiveBusy = false;
+        syncProactiveControls();
       });
   });
   const proactiveControls = h(
@@ -251,10 +295,16 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     ),
     proactiveNote,
     proactiveReadiness,
+    h(
+      "div",
+      { class: "capability-readiness-guide" },
+      readinessSteps,
+      readinessNext,
+      readinessAction,
+    ),
     proactiveControls,
     proactiveFeedback,
   );
-
   const proactiveReasonText: Record<string, string> = {
     accepted: "已通过",
     below_threshold: "性格阈值没有通过",
@@ -279,49 +329,101 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   };
 
   const renderProactiveReadiness = (status: DebugStatus): void => {
-    proactiveReadiness.replaceChildren();
     const model = status.model;
     const modelCap = (key: "text" | "structured" | "vision") => model?.capabilities[key].status;
     const modelReady =
       Boolean(model?.configured) &&
       modelCap("text") === "verified" &&
       modelCap("structured") === "verified";
-    const modelLabel = !model?.configured
-      ? "模型未配置"
-      : modelReady
-        ? "模型就绪"
-        : modelCap("text") === "failed" || modelCap("structured") === "failed"
-          ? "模型未通过"
-          : "模型待测试";
-    proactiveReadiness.append(badge(modelLabel, modelReady ? "accent" : "warning"));
-
     const visionStatus = modelCap("vision");
     const visionReady = visionStatus === "verified";
-    proactiveReadiness.append(
-      badge(
-        visionReady ? "看图就绪" : visionStatus === "failed" ? "看图未通过" : "看图未测试",
-        visionReady ? "accent" : "warning",
-      ),
-    );
-
-    const win = status.capabilities?.window;
-    if (win) {
-      proactiveReadiness.append(
-        badge(
-          win.available > 0 ? `观察授权 ${win.available} 份` : "尚无观察授权",
-          win.available > 0 ? "accent" : "warning",
-        ),
-      );
-    }
     const interval = status.proactive?.intervalMin ?? 0;
-    proactiveReadiness.append(
-      badge(interval > 0 ? `定时 ${interval} 分钟` : "只在回来时", "default"),
+    const activeRole = status.roleInstances?.find((item) => item.active);
+    const windowAvailable = status.capabilities?.window.available ?? 0;
+    const steps = [
+      {
+        label: "激活数字人",
+        detail: activeRole ? `${activeRole.identityName || activeRole.packageName} 正在使用` : "先选择一位数字人",
+        ready: Boolean(activeRole),
+      },
+      {
+        label: "配置模型",
+        detail: !model?.configured
+          ? "先完成模型连接"
+          : modelReady
+            ? "文本与结构化能力已验证"
+            : "验证文本与结构化能力",
+        ready: modelReady,
+      },
+      {
+        label: "完成看图测试",
+        detail:
+          visionStatus === "verified"
+            ? "视觉能力已验证"
+            : visionStatus === "failed"
+              ? "模型未通过图片理解测试"
+              : "还未验证图片理解能力",
+        ready: visionReady,
+      },
+      {
+        label: "授权观察目标",
+        detail: windowAvailable > 0 ? `已有 ${windowAvailable} 份可用授权` : "选择要观察的窗口或屏幕",
+        ready: windowAvailable > 0,
+      },
+      {
+        label: "开启主动性",
+        detail: !status.proactive?.enabled
+          ? "主动行动当前关闭"
+          : status.proactive.paused
+            ? "本次会话已暂停"
+            : "主动行动已开启",
+        ready: Boolean(status.proactive?.enabled && !status.proactive.paused),
+      },
+    ];
+    readinessSteps.replaceChildren(
+      ...steps.map((step, index) => {
+        const row = h("li", {
+          class: `capability-readiness-step${step.ready ? " ready" : ""}`,
+          dataset: { ready: String(step.ready) },
+        });
+        row.append(
+          h("span", { class: "capability-readiness-index", text: String(index + 1) }),
+          h("span", { class: "capability-readiness-label", text: step.label }),
+          h("span", { class: "capability-readiness-detail", text: step.detail }),
+          badge(step.ready ? "就绪" : "待完成", step.ready ? "accent" : "warning"),
+        );
+        return row;
+      }),
     );
+    const nextStep = steps.find((step) => !step.ready);
+    const remainingSteps = steps.filter((step) => !step.ready).length;
+    proactiveReadiness.replaceChildren(
+      badge(
+        remainingSteps === 0 ? "准备完成" : `还需完成 ${remainingSteps} 项`,
+        remainingSteps === 0 ? "accent" : "warning",
+      ),
+      badge(interval > 0 ? `每 ${interval} 分钟观察` : "只在回来时观察", "default"),
+    );
+    readinessNext.textContent = nextStep
+      ? `下一步：${nextStep.label}。`
+      : "准备完成；角色会按已授权范围和主动性设置参与互动。";
+    readinessAction.hidden = !nextStep || nextStep.label === "开启主动性";
+    if (nextStep?.label === "激活数字人") {
+      readinessAction.querySelector("span")!.textContent = "前往数字人设置";
+      readinessActionHandler = () => ctx.go("library", "digital-humans");
+    } else if (nextStep?.label === "配置模型" || nextStep?.label === "完成看图测试") {
+      readinessAction.querySelector("span")!.textContent = "打开模型设置";
+      readinessActionHandler = () => ctx.go("settings", "model");
+    } else {
+      readinessAction.querySelector("span")!.textContent = "前往观察授权";
+      readinessActionHandler = () => selectPanel("authorization");
+    }
   };
 
   const applyProactive = (proactive: ProactiveStatus): void => {
     proactivePaused = proactive.paused;
     proactiveToggle.set(proactive.enabled);
+    syncProactiveControls();
     proactiveStateBadge.textContent = !proactive.enabled
       ? "已关闭"
       : proactive.paused
@@ -330,13 +432,10 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     proactiveStateBadge.className = `badge ${
       !proactive.enabled ? "muted" : proactive.paused ? "warning" : "accent"
     }`;
-    proactivePause.disabled = !proactive.enabled;
     proactivePause.querySelector("span")!.textContent = proactive.paused
       ? "恢复主动"
       : "暂停本次主动";
-    proactiveIgnore.disabled = !proactive.enabled;
     proactiveInterval.value = String(proactive.intervalMin ?? 0);
-    proactiveInterval.disabled = !proactive.enabled;
     if (!proactive.enabled) {
       proactiveNote.textContent = "已关闭：数字人不会主动观察或开口。";
       return;
@@ -360,6 +459,8 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
 
   let capabilityState: CapabilityOverview | undefined;
   let observationBusy = false;
+  let observationRoleId: string | undefined;
+  let observationReset = 0;
   const observationImage = h("img", {
     class: "observation-image",
     id: "cap-observation-image",
@@ -513,6 +614,10 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   let selectedWindow: string | undefined;
   let windowsLoaded = false;
   let authBusy = false;
+  let currentCapabilityTab: CapabilityTab = "info";
+  let authorizationsRoleId: string | undefined;
+  let authorizationLoad = 0;
+  let authorizationRefreshPending = false;
   /** 授权范围：指定窗口，或整屏（可截图整个屏幕）。 */
   let grantScope: "window" | "screen" = "window";
   const capScopeSegmented = segmented<"window" | "screen">({
@@ -615,9 +720,11 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         ),
       ),
       h("div", { class: "capability-boundary-note" },
-        h("p", { class: "capability-boundary-title", text: "开一次持续授权，角色就能反复看" }),
-        help(
-          "授权绑定当前数字人。「指定窗口」只看那一个窗口；「整屏」才允许截取整个屏幕。开启后在撤销前可反复观察，撤销立即生效；窗口关闭或授权过期会自动失效。",
+        h("p", { class: "capability-boundary-title", text: "授权会绑定到当前数字人" }),
+        help("指定窗口时只观察该窗口；整屏授权才会截取整个屏幕。"),
+        h("details", { class: "capability-boundary-details" },
+          h("summary", { text: "持续授权如何生效" }),
+          help("开启后可反复观察，直到你撤销；窗口关闭或授权过期时会自动失效。切换数字人后会显示新角色自己的授权。"),
         ),
       ),
       capPermissionList,
@@ -672,7 +779,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       capWindowRefresh.disabled = true;
       const primary = h("option", { text: "整屏（主显示器）" });
       primary.value = "screen:primary";
-      const all = h("option", { text: "整屏（全部显示器）" });
+      const all = h("option", { text: "整屏（自动取首块可捕获屏幕）" });
       all.value = "screen:all";
       if (!selectedWindow || !selectedWindow.startsWith("screen:")) {
         selectedWindow = "screen:primary";
@@ -728,7 +835,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       const targetLabel =
         item.scope === "screen"
           ? item.target === "screen:all"
-            ? "整屏（全部显示器）"
+            ? "整屏（自动取首块可捕获屏幕）"
             : "整屏（主显示器）"
           : (item.targetName ?? "目标窗口（当前不可见）");
       const title = item.scope === "screen" ? targetLabel : `窗口 · ${targetLabel}`;
@@ -768,16 +875,37 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       capAuthList.append(row);
     }
   };
+  const showAuthorizationLoading = (): void => {
+    capAuthList.replaceChildren(
+      h("div", { class: "capability-empty" }, help("正在读取当前数字人的授权记录…")),
+    );
+  };
   const refreshCapAuthorizations = async (): Promise<void> => {
+    const requestedRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
+    const loadId = ++authorizationLoad;
+    showAuthorizationLoading();
     try {
-      authorizationItems = await ctx.bridge.listAuthorizations();
+      const items = await ctx.bridge.listAuthorizations();
+      const activeRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
+      if (loadId !== authorizationLoad || requestedRoleId !== activeRoleId) return;
+      authorizationItems = items;
+      authorizationsRoleId = requestedRoleId;
       renderCapAuthorizations();
     } catch (error) {
+      if (loadId !== authorizationLoad) return;
+      authorizationItems = [];
+      authorizationsRoleId = requestedRoleId;
+      renderCapAuthorizations();
       setAuthFeedback(
         `无法读取授权记录：${error instanceof Error ? error.message : String(error)}`,
         "error",
       );
     }
+  };
+  const refreshQueuedAuthorizations = (): void => {
+    if (!authorizationRefreshPending || authBusy || currentCapabilityTab !== "authorization") return;
+    authorizationRefreshPending = false;
+    void refreshCapAuthorizations();
   };
   const refreshWindows = async (): Promise<void> => {
     authBusy = true;
@@ -800,6 +928,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       authBusy = false;
       capWindowRefresh.disabled = false;
       renderCapWindows();
+      refreshQueuedAuthorizations();
     }
   };
   const grantSelectedWindow = async (): Promise<void> => {
@@ -824,6 +953,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     } finally {
       authBusy = false;
       renderCapWindows();
+      refreshQueuedAuthorizations();
     }
   };
   const revokeCapAuthorization = async (item: AuthorizationView): Promise<void> => {
@@ -836,6 +966,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       setAuthFeedback(`撤销失败：${error instanceof Error ? error.message : String(error)}`, "error");
     } finally {
       authBusy = false;
+      refreshQueuedAuthorizations();
     }
   };
   capWindowSelect.addEventListener("change", () => {
@@ -1308,9 +1439,9 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       divider(),
       mcpList,
       h("div", { class: "capability-boundary-note" },
-        h("p", { class: "capability-boundary-title", text: "边界说明" }),
-        help(
-          "连通测试由主进程 MCP 出口执行一次性握手与只读能力发现：不调用工具、不读取资源正文、不注册模型可用动作、不保存密钥；远程地址必须使用 HTTPS（本机 localhost 除外）。stdio 配置仅登记，不执行命令。第三方外部写操作仍关闭。",
+        h("details", { class: "capability-boundary-details" },
+          h("summary", { text: "安全与连接边界" }),
+          help("连通测试只执行一次性握手和只读能力发现；不调用工具、不读取资源正文、不注册模型动作、不保存密钥。远程地址必须使用 HTTPS（本机 localhost 除外）；stdio 只登记、不执行命令；第三方外部写操作仍关闭。"),
         ),
       ),
     ),
@@ -1325,8 +1456,13 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     mcp: mcpPanel,
   };
   const showPanel = (key: CapabilityTab): void => {
+    currentCapabilityTab = key;
     for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== key;
-    if (key === "authorization" && !windowsLoaded && !authBusy) void refreshWindows();
+    if (key === "authorization" && !authBusy) {
+      const roleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
+      if (!windowsLoaded) void refreshWindows();
+      else if (authorizationsRoleId !== roleId) void refreshCapAuthorizations();
+    }
   };
   const tabs = segmented<CapabilityTab>({
     value: "info",
@@ -1340,6 +1476,10 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     onChange: showPanel,
   });
   showPanel("info");
+  const selectPanel = (key: CapabilityTab): void => {
+    tabs.set(key);
+    showPanel(key);
+  };
 
   body.append(
     roleBar,
@@ -1554,12 +1694,16 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   }
 
   async function captureObservation(): Promise<void> {
-    if (observationBusy) return;
+    const requestedRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
+    if (observationBusy || !requestedRoleId) return;
     observationBusy = true;
+    observationRoleId = requestedRoleId;
     observationCapture.disabled = true;
     observationFeedback.hidden = true;
     try {
       const result = await ctx.bridge.captureWindowObservation();
+      const activeRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
+      if (requestedRoleId !== observationRoleId || activeRoleId !== requestedRoleId) return;
       if (result.ok && result.observation) {
         renderObservation(result.observation);
         observationFeedback.textContent =
@@ -1572,17 +1716,28 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
           renderCapability(fresh.capabilities);
         }
       } else {
-        observationFeedback.textContent = result.message ?? "这次没有观察到窗口";
+        const failureReason = result.message ?? "这次没有观察到窗口";
+        observationFeedback.textContent =
+          result.code === "provider_failed" && /权限|permission|denied|unauthori[sz]ed/i.test(failureReason)
+            ? `${failureReason}。授权只代表允许查看，不代表系统已允许捕获；请到系统隐私设置允许屏幕录制并重启应用。`
+            : result.code === "target_invalid" || result.code === "target_unknown"
+              ? `${failureReason}。请刷新授权页窗口列表，重新选择仍然打开的目标。`
+              : failureReason;
         observationFeedback.className = "diagnostics-feedback error";
         observationFeedback.hidden = false;
       }
     } catch (error) {
+      const activeRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
+      if (requestedRoleId !== observationRoleId || activeRoleId !== requestedRoleId) return;
       observationFeedback.textContent = `观察失败：${error instanceof Error ? error.message : String(error)}`;
       observationFeedback.className = "diagnostics-feedback error";
       observationFeedback.hidden = false;
     } finally {
-      observationBusy = false;
-      observationCapture.disabled = (capabilityState?.window.available ?? 0) <= 0;
+      if (requestedRoleId === observationRoleId) {
+        observationBusy = false;
+        observationRoleId = `done:${requestedRoleId}:${++observationReset}`;
+        observationCapture.disabled = (capabilityState?.window.available ?? 0) <= 0;
+      }
     }
   }
 
@@ -1599,7 +1754,12 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   const renderScreenPermission = (cap: CapabilityOverview): void => {
     const state = cap.window.screenPermission;
     if (!state || state === "not-required") {
-      capPermissionList.hidden = true;
+      capPermissionList.hidden = false;
+      capPermissionBadge.textContent = "按系统策略";
+      capPermissionBadge.className = "badge muted";
+      capPermissionSub.textContent =
+        "当前平台不通过接口预先声明权限。若窗口列表为空、缩略图为空或捕获失败，请检查系统的屏幕录制/显示捕获隐私权限，并在授权后重新启动应用。";
+      capOpenSettings.hidden = true;
       return;
     }
     const copy = screenPermissionCopy[state] ?? screenPermissionCopy.unknown!;
@@ -1626,8 +1786,44 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
 
   return {
     el,
+    openSection(section) {
+      const target =
+        section === "authorization" || section === "mcp" || section === "capability" || section === "info"
+          ? section
+          : section === "actions" || section === "sources"
+            ? section === "actions"
+              ? "capability"
+              : "info"
+            : undefined;
+      if (target) selectPanel(target);
+    },
     update(status: DebugStatus) {
+      const previousRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
       latestStatus = status;
+      const activeRoleId = status.roleInstances?.find((item) => item.active)?.roleId;
+      if (previousRoleId !== activeRoleId) {
+        authorizationLoad += 1;
+        authorizationItems = [];
+        authorizationsRoleId = undefined;
+        observationRoleId = undefined;
+        observationBusy = false;
+        observationCapture.disabled = true;
+        observationFeedback.hidden = true;
+        renderObservation(undefined);
+        if (!activeRoleId) {
+          renderCapAuthorizations();
+          windowsLoaded = false;
+          windowItems = [];
+          selectedWindow = undefined;
+          renderCapWindows();
+        } else if (currentCapabilityTab === "authorization") {
+          if (authBusy) authorizationRefreshPending = true;
+          else if (!windowsLoaded) void refreshWindows();
+          else void refreshCapAuthorizations();
+        } else {
+          showAuthorizationLoading();
+        }
+      }
       applyRoleContext(status);
       if (status.proactive) applyProactive(status.proactive);
       renderProactiveReadiness(status);
@@ -1635,7 +1831,8 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       if (!cap) return;
       capabilityState = cap;
       renderCapability(cap);
-      observationCapture.disabled = cap.window.available <= 0 || observationBusy;
+      observationCapture.disabled =
+        !activeRoleId || cap.window.available <= 0 || observationBusy;
     },
   };
 }

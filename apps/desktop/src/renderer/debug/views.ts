@@ -82,7 +82,8 @@ import { createTypewriter } from "./typewriter";
 export interface ViewContext {
   bridge: DebugBridge;
   toast: (text: string, kind?: "ok" | "error") => void;
-  go: (view: PanelView) => void;
+  go: (view: PanelView, section?: string) => void;
+  back?: (fallback: PanelView, section?: string) => void;
   /** 浏览器 Demo 才显示仅供演示的模拟入口，正式应用不出现。 */
   preview?: boolean;
   importPack: () => Promise<void>;
@@ -95,8 +96,10 @@ export interface ViewContext {
 export interface ViewInstance {
   el: HTMLElement;
   update: (status: DebugStatus) => void;
+  openSection?: (section: string) => void;
   hasUnsavedDrafts?: () => boolean;
   flushDrafts?: () => Promise<boolean>;
+  refresh?: () => Promise<void> | void;
 }
 
 export { STATE_LABEL };
@@ -569,6 +572,7 @@ function sceneCard(
   onPlay: (actionId: string) => void,
 ): HTMLElement {
   const el = h("section", { class: `scene-card${scene.required ? "" : " custom"}` });
+  el.dataset.sceneKey = scene.key;
   const head = h("header", { class: "scene-head" });
   head.append(h("h2", { class: "scene-title", text: scene.label }));
   head.append(badge(scene.required ? "必备" : "自定义", scene.required ? "default" : "muted"));
@@ -599,18 +603,18 @@ function sceneCard(
       class: `scene-action${playing ? " active" : ""}`,
       type: "button",
       ariaLabel: `试播「${action.name}」`,
-      title: "点击试播，面板与桌面角色一起切换",
+      title: `试播「${action.name}」`,
+      dataset: { actionId: action.id },
     });
+    row.setAttribute("aria-pressed", String(playing));
     row.addEventListener("click", () => onPlay(action.id));
     row.append(icon("play", 12));
     const name = h("span", { class: "scene-action-name", text: action.name });
     row.append(name);
-    if (playing) {
-      const live = h("span", { class: "scene-live" });
-      live.append(dot("live"));
-      live.append(h("span", { text: "正在播" }));
-      row.append(live);
-    }
+    const live = h("span", { class: "scene-live", hidden: !playing });
+    live.append(dot("live"));
+    live.append(h("span", { text: "正在播" }));
+    row.append(live);
     const meta: string[] = [];
     if (action.states !== undefined) {
       const tags = action.states.join("/");
@@ -669,11 +673,7 @@ function placeCard(): {
       const { pet, displays } = snapshot;
       const desktop = desktopBounds(displays);
       const display = displays.find((d) => d.id === pet.displayId);
-      where.textContent = display
-        ? `${display.label} · ${Math.round(display.bounds.width)}×${Math.round(
-            display.bounds.height,
-          )} · ${Math.round(display.scaleFactor * 100)}%`
-        : "未知屏幕";
+      where.textContent = display ? display.label : "未知屏幕";
 
       // 屏幕矩形：按虚拟桌面整体缩放，负坐标自然落在左上。
       screens.textContent = "";
@@ -694,14 +694,8 @@ function placeCard(): {
       dotEl.style.top = `${((cy - desktop.y) / desktop.height) * 100}%`;
       dotEl.hidden = false;
 
-      note.textContent = `x ${Math.round(pet.bounds.x)}  y ${Math.round(
-        pet.bounds.y,
-      )} · ${edgeText(pet)}`;
-      note.title = display
-        ? `${display.label} 缩放 ${Math.round(display.scaleFactor * 100)}%，工作区 ${Math.round(
-            display.workArea.width,
-          )}×${Math.round(display.workArea.height)}`
-        : "";
+      note.textContent = edgeText(pet);
+      note.title = display?.label ?? "";
     },
   };
 }
@@ -731,6 +725,9 @@ const CORNER_LABEL: Record<string, string> = {
 export function createPanelView(ctx: ViewContext): ViewInstance {
   const el = makeView("panel");
   const body = h("div", { class: "panel-body" });
+  const overviewTop = h("div", { class: "overview-top" });
+  const overviewMain = h("div", { class: "overview-main" });
+  const overviewSide = h("aside", { class: "overview-side", ariaLabel: "数字人运行摘要" });
 
   const hero = h("header", { class: "panel-hero" });
   const statusLine = h("div", { class: "status-line" });
@@ -747,7 +744,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       label: "切换数字人",
       variant: "field",
       icon: "capability",
-      onClick: () => ctx.go("library"),
+      onClick: () => ctx.go("library", "digital-humans"),
     }),
     button({
       label: "和它说句话",
@@ -757,7 +754,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     }),
   );
   hero.append(heroActions);
-  body.append(hero);
+  overviewTop.append(hero);
 
   const lifecycleCard = h("section", { class: "lifecycle-card" });
   const lifecycleHead = h("div", { class: "lifecycle-head" });
@@ -829,7 +826,16 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     id: "p-lifecycle-observer",
     class: "lifecycle-observer-host",
   });
-  lifecycleCard.append(lifecycleHead, flowTrack, lifecycleObserverHost);
+  const lifecycleDetails = h("details", { class: "lifecycle-details" });
+  const lifecycleSummary = h("summary", { class: "lifecycle-details-summary" });
+  lifecycleSummary.append(
+    h("span", { class: "lifecycle-details-title", text: "运行链路与事件" }),
+    h("span", { class: "lifecycle-details-note", text: "查看阶段开关和最近记录" }),
+  );
+  const lifecycleDetailsBody = h("div", { class: "lifecycle-details-body" });
+  lifecycleDetailsBody.append(flowTrack, lifecycleObserverHost);
+  lifecycleDetails.append(lifecycleSummary, lifecycleDetailsBody);
+  lifecycleCard.append(lifecycleHead, lifecycleDetails);
 
   const observeGrid = h("div", { class: "lifecycle-now-grid" });
   const observeNow = h("article", { class: "lifecycle-now-card observe-now" });
@@ -873,17 +879,17 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     button({
       label: "模型设置",
       variant: "link",
-      onClick: () => ctx.go("settings"),
+      onClick: () => ctx.go("settings", "model"),
     }),
     button({
       label: "能力授权",
       variant: "link",
-      onClick: () => ctx.go("capabilities"),
+      onClick: () => ctx.go("capabilities", "authorization"),
     }),
   );
   modelNow.append(modelNowHead, modelNowTitle, modelNowPersona, modelNowFoot);
   observeGrid.append(observeNow, modelNow);
-  lifecycleCard.append(observeGrid);
+  lifecycleDetailsBody.append(observeGrid);
 
   const lifecycleLogHead = h("div", { class: "lifecycle-log-head" });
   lifecycleLogHead.append(
@@ -895,15 +901,15 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     class: "lifecycle-list",
     ariaLive: "polite",
   });
-  lifecycleCard.append(lifecycleLogHead, lifecycleList);
-  body.append(lifecycleCard);
+  lifecycleDetailsBody.append(lifecycleLogHead, lifecycleList);
+  overviewMain.append(lifecycleCard);
 
   const now = h("section", { class: "now-strip" });
   const nowLive = dot("live");
   now.append(nowLive, h("span", { class: "now-label", text: "正在播" }));
   now.append(h("span", { id: "p-now", class: "now-value", text: "—" }));
   now.append(h("span", { id: "p-now-group", class: "now-group", text: "" }));
-  body.append(now);
+  overviewMain.append(now);
 
   type ReadinessAction = "library" | "settings" | "capabilities";
   interface ReadinessItem {
@@ -952,7 +958,15 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       id: `p-ready-${id}-action`,
       label: actionText,
       variant: "link",
-      onClick: () => ctx.go(target),
+      onClick: () =>
+        ctx.go(
+          target,
+          target === "settings"
+            ? "model"
+            : target === "library"
+              ? "digital-humans"
+              : "authorization",
+        ),
     });
     const actionLabel = action.querySelector<HTMLSpanElement>("span");
     if (!actionLabel) throw new Error("缺准备度按钮文案");
@@ -965,7 +979,6 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   const readyProactive = createReadinessItem("proactive", "主动性", "主动性设置", "capabilities");
   const readyObserve = createReadinessItem("observe", "窗口观察", "授权与能力", "capabilities");
   readinessCard.append(readinessHead, readinessGrid);
-  body.append(readinessCard);
 
   const setReadinessItem = (
     item: ReadinessItem,
@@ -977,6 +990,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     item.badge.textContent = stateText;
     item.badge.className = `badge ${ready ? "accent" : "warning"}`;
     item.note.textContent = noteText;
+    item.action.hidden = ready;
   };
   const readinessReason: Record<string, string> = {
     below_threshold: "性格阈值没有通过",
@@ -998,7 +1012,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   };
 
   const where = placeCard();
-  body.append(where.el);
+  lifecycleDetailsBody.append(where.el);
 
   const next = h("section", { class: "next-step" });
   const nextCopy = h("div", { class: "next-step-copy" });
@@ -1014,17 +1028,20 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     nextNote,
   );
   let nextTarget: PanelView = "plugins";
+  let nextSection: string | undefined;
   const nextBtn = button({
     id: "p-next-action",
     label: "接入 Agent",
     variant: "primary",
     extra: icon("right", 14),
-    onClick: () => ctx.go(nextTarget),
+    onClick: () => ctx.go(nextTarget, nextSection),
   });
   const nextBtnLabel = nextBtn.querySelector<HTMLSpanElement>("span");
   if (!nextBtnLabel) throw new Error("缺下一步按钮文案");
   next.append(nextCopy, nextBtn);
-  body.append(next);
+  overviewMain.prepend(next);
+  overviewSide.append(readinessCard);
+  body.append(overviewTop, overviewMain, overviewSide);
   el.append(body);
 
   const stageLabel: Record<string, string> = {
@@ -1185,6 +1202,12 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
           : selectedObserver.configTarget === "personas"
             ? "library"
             : "capabilities";
+      const targetSection =
+        targetView === "settings"
+          ? "model"
+          : targetView === "library"
+            ? "personas"
+            : "info";
       const configure = button({
         label:
           targetView === "settings"
@@ -1193,7 +1216,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
               ? "配置性格"
               : "配置信息源与能力",
         variant: "link",
-        onClick: () => ctx.go(targetView),
+        onClick: () => ctx.go(targetView, targetSection),
       });
       controls.append(detailLabel, detailChoices, configure);
       const note = h("p", {
@@ -1428,7 +1451,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       setReadinessItem(readyObserve, observeReady, observeState, observeDetail);
 
       const readyCount = [comboReady, modelReady, proactiveReady, observeReady].filter(Boolean).length;
-      readinessSummary.textContent = `${readyCount}/4 就绪`;
+    readinessSummary.textContent = readyCount === 4 ? "全部就绪" : "仍需完善";
       readinessSummary.classList.toggle("ready", readyCount === 4);
 
       const linkedAgent = status.agents?.linkedAdapterId;
@@ -1437,11 +1460,13 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
         nextNote.textContent = "从角色包创造数字人，再为它组合性格与身份。";
         nextBtnLabel.textContent = "选择数字人";
         nextTarget = "library";
+        nextSection = "digital-humans";
       } else if (!comboReady) {
         nextTitle.textContent = "补全数字人的组合";
         nextNote.textContent = `当前还缺少${missingParts.join("、")}；配齐后对话与主动链路才会完整。`;
         nextBtnLabel.textContent = "完善组合";
         nextTarget = "library";
+        nextSection = "digital-humans";
       } else if (!modelReady) {
         nextTitle.textContent = config ? "完成模型测试" : "连接你自己的模型";
         nextNote.textContent = config
@@ -1449,16 +1474,19 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
           : "模型是理解情境、规划表达与决定是否主动的入口。";
         nextBtnLabel.textContent = config ? "继续测试" : "配置模型";
         nextTarget = "settings";
+        nextSection = "model";
       } else if (!proactiveEnabled || proactive?.paused) {
         nextTitle.textContent = proactive?.paused ? "恢复本次主动" : "开启数字人的主动性";
         nextNote.textContent = "主动性开启后，它才会在合适的时机观察、靠近或开口。";
         nextBtnLabel.textContent = proactive?.paused ? "去恢复主动" : "主动性设置";
         nextTarget = "capabilities";
+        nextSection = "info";
       } else if (!linkedAgent) {
         nextTitle.textContent = "连接一个 Agent（可选）";
         nextNote.textContent = "数字人已经能对话与主动陪伴；接入后还会跟随工作状态切换动作。";
         nextBtnLabel.textContent = "接入 Agent";
         nextTarget = "plugins";
+        nextSection = undefined;
       } else if (status.state === "offline") {
         if (!observeReady) {
           nextTitle.textContent = visionReady ? "授予一次窗口观察机会" : "完成视觉能力测试";
@@ -1467,17 +1495,20 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
             : "窗口观察需要模型确认能够理解图片，否则不会退回整屏或自动重试。";
           nextBtnLabel.textContent = visionReady ? "授权与能力" : "模型设置";
           nextTarget = visionReady ? "capabilities" : "settings";
+          nextSection = visionReady ? "authorization" : "model";
         } else {
           nextTitle.textContent = "数字人正在待机";
           nextNote.textContent = "Agent 暂时没有活动会话；它仍会按主动性设置陪伴你。";
           nextBtnLabel.textContent = "查看场景动作";
           nextTarget = "scenes";
+          nextSection = undefined;
         }
       } else {
         nextTitle.textContent = `角色正在响应「${label.name}」`;
         nextNote.textContent = `当前动作 ${status.actionFile ?? "—"}，也可以去场景里手动试播。`;
         nextBtnLabel.textContent = "查看场景动作";
         nextTarget = "scenes";
+        nextSection = undefined;
       }
     },
   };
@@ -1522,6 +1553,7 @@ export function createTreeView(ctx: ViewContext): ViewInstance {
   let tree: StateTree | undefined;
   let selectedState: UnifiedState | undefined;
   let loadToken = 0;
+  let loadingId: string | undefined;
   let treeKey = "";
   let lastStatus: DebugStatus | undefined;
 
@@ -1533,17 +1565,30 @@ export function createTreeView(ctx: ViewContext): ViewInstance {
   const empty = emptyState({
     icon: "paw",
     title: "还没有选角色",
-    note: "从角色页点一个角色，这里会画出它的状态树。",
+    note: "状态树展示素材包的状态路由。选择角色包后，这里会列出命中顺序与场景。",
   });
   const loading = emptyState({
     icon: "paw",
-    title: "正在读取角色…",
-    note: "状态树要用包里的场景与动作，读完就画。",
+    title: "正在读取角色包…",
+    note: "正在读取包内场景与动作，完成后会显示状态路由。",
   });
+  const failed = h("div", { class: "tree-load-error", role: "alert", hidden: true });
+  const failedTitle = h("p", { class: "tree-load-error-title", text: "无法读取角色包" });
+  const failedNote = h("p", { class: "tree-load-error-note", text: "" });
+  const retry = button({
+    label: "重试",
+    variant: "field",
+    onClick: () => load(currentId, true),
+  });
+  failed.append(failedTitle, failedNote, retry);
   canvas.append(empty);
 
   const renderTree = (): void => {
+    const focusedState = canvas.contains(document.activeElement)
+      ? document.activeElement?.closest<HTMLElement>("[data-tree-state]")?.dataset.treeState
+      : undefined;
     canvas.textContent = "";
+    failed.hidden = true;
     if (!tree || !detail) {
       canvas.append(currentId ? loading : empty);
       return;
@@ -1578,6 +1623,7 @@ export function createTreeView(ctx: ViewContext): ViewInstance {
           selectedState = selectedState === state ? undefined : state;
           treeKey = "";
           renderTree();
+          canvas.querySelector<HTMLButtonElement>(`[data-tree-state="${state}"]`)?.focus();
         },
         branch.state === selectedState
           ? treeBranchDetail(branch, detail, ctx, tree.active)
@@ -1599,17 +1645,24 @@ export function createTreeView(ctx: ViewContext): ViewInstance {
       }
       canvas.append(custom);
     }
+    if (focusedState) {
+      canvas.querySelector<HTMLButtonElement>(`[data-tree-state="${focusedState}"]`)?.focus();
+    }
   };
 
-  const load = (id: string | undefined): void => {
+  let loadErrorId: string | undefined;
+  const load = (id: string | undefined, force = false): void => {
     if (!id) {
+      loadToken += 1;
+      loadingId = undefined;
       currentId = undefined;
+      loadErrorId = undefined;
       detail = undefined;
       tree = undefined;
       renderTree();
       return;
     }
-    if (id === currentId && detail) return;
+    if (id === currentId && (detail || loadingId === id || (!force && loadErrorId === id))) return;
     // 换角色时先丢掉旧详情：否则新角色的树会拿上一个包的动作来画。
     if (id !== currentId) {
       detail = undefined;
@@ -1618,25 +1671,29 @@ export function createTreeView(ctx: ViewContext): ViewInstance {
       renderTree();
     }
     currentId = id;
+    loadingId = id;
+    loadErrorId = undefined;
     const token = ++loadToken;
+    canvas.textContent = "";
+    canvas.append(loading);
     void ctx.bridge
       .loadCharacterDetail(id)
       .then((view) => {
         if (token !== loadToken || currentId !== id) return;
+        loadingId = undefined;
+        if (!view) throw new Error("角色包已被移除，请返回角色页重新选择。");
         detail = view;
         // 详情是异步回来的：这里必须自己重算一次，否则会一直停在空态。
         sync(lastStatus);
       })
       .catch((e) => {
         if (token !== loadToken) return;
+        loadingId = undefined;
+        loadErrorId = id;
         canvas.textContent = "";
-        canvas.append(
-          emptyState({
-            icon: "paw",
-            title: "读取角色失败",
-            note: e instanceof Error ? e.message : String(e),
-          }),
-        );
+        failedNote.textContent = e instanceof Error ? e.message : String(e);
+        failed.hidden = false;
+        canvas.append(failed);
       });
   };
 
@@ -1674,7 +1731,7 @@ export function createTreeView(ctx: ViewContext): ViewInstance {
     update(status: DebugStatus) {
       const id = status.treeCharacterId ?? status.character?.id;
       const summary = status.characters.find((c) => c.id === id);
-      header.setNote(summary ? `${summary.name} · 状态与场景` : "—");
+    header.setNote(summary ? `${summary.name} · 素材包状态路由` : "—");
       lastStatus = status;
       load(id);
       sync(status);
@@ -1690,7 +1747,13 @@ function treeActionRow(action: ActionView, ctx: ViewContext): HTMLButtonElement 
     title: "点击试播；下一次状态变化会照常路由回去",
   });
   row.addEventListener("click", () => {
-    void ctx.bridge.playAction(action.id);
+    if (row.disabled) return;
+    row.disabled = true;
+    void ctx.bridge.playAction(action.id)
+      .catch((error) => ctx.toast(error instanceof Error ? error.message : "试播失败，请重试", "error"))
+      .finally(() => {
+        row.disabled = false;
+      });
   });
   row.append(icon("play", 12), h("span", { class: "tree-action-name", text: action.name }));
   row.append(h("span", { class: "tree-action-loop", text: action.loop ? "循环" : "单次" }));
@@ -1709,6 +1772,7 @@ function treeBranchNode(
     class: "tree-branch-row",
     type: "button",
     ariaLabel: `${branch.name}，${describeHit(branch)}`,
+    dataset: { treeState: branch.state },
   });
   row.setAttribute("aria-expanded", String(Boolean(detail)));
   row.addEventListener("click", () => onSelect(branch.state));
@@ -1804,36 +1868,178 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
   const el = makeView("scenes");
   const header = pageHeader({
     title: "场景动作",
-    note: "—",
+    note: "浏览并试播当前角色的动作",
+    backLabel: "返回",
+    onBack: () => {
+      if (ctx.back) ctx.back("library");
+      else ctx.go("library");
+    },
+  });
+  const toolbar = h("div", { class: "scene-toolbar" });
+  const search = h("input", {
+    id: "sc-search",
+    class: "text-input scene-search",
+    type: "search",
+    ariaLabel: "搜索场景或动作",
+  });
+  search.placeholder = "搜索场景或动作…";
+  const filters = segmented<"all" | "required" | "custom">({
+    value: "all",
+    ariaLabel: "场景类型",
+    options: [
+      { value: "all", label: "全部场景" },
+      { value: "required", label: "基础场景" },
+      { value: "custom", label: "自定义" },
+    ],
+    onChange: (value) => {
+      sceneFilter = value;
+      renderScenes();
+    },
+  });
+  toolbar.append(search, filters.el);
+  const playback = h("p", {
+    id: "sc-playback",
+    class: "scene-playback",
+    role: "status",
+    text: "选择动作即可试播。",
   });
   const list = h("div", { id: "sc-list", class: "view-scroll scene-list" });
   const foot = h("p", {
     class: "view-foot",
-    text: "四个基础场景会随包提供；某个场景没有动作时，会自动回落到待机。一个场景可以挂多段动作，运行时从中挑一段播放。",
+    text: "基础场景随状态自动播放，缺少动作时回落到待机。试播不会修改角色包。",
   });
-  el.append(header.el, list, foot);
+  el.append(header.el, toolbar, playback, list, foot);
+  let current: DebugStatus | undefined;
+  let sceneFilter: "all" | "required" | "custom" = "all";
+  let renderedSignature = "";
+  let playingRequest: string | undefined;
+  let playbackKey = "";
+
+  const updatePlayback = (): void => {
+    const nextKey = JSON.stringify([current?.actionId, playingRequest]);
+    if (nextKey === playbackKey) return;
+    playbackKey = nextKey;
+    for (const row of list.querySelectorAll<HTMLButtonElement>(".scene-action")) {
+      const playing = row.dataset.actionId === current?.actionId;
+      row.classList.toggle("active", playing);
+      row.setAttribute("aria-pressed", String(playing));
+      row.setAttribute("aria-disabled", String(playingRequest !== undefined));
+      row.setAttribute("aria-busy", String(row.dataset.actionId === playingRequest));
+      const live = row.querySelector<HTMLElement>(".scene-live");
+      if (live) live.hidden = !playing;
+    }
+  };
+
+  const play = async (actionId: string): Promise<void> => {
+    if (playingRequest) return;
+    const characterId = current?.character?.id;
+    const action = current?.character?.actions.find((item) => item.id === actionId);
+    playingRequest = actionId;
+    playback.classList.remove("error");
+    playback.textContent = `正在切换到「${action?.name ?? "所选动作"}」…`;
+    updatePlayback();
+    try {
+      const next = await ctx.bridge.playAction(actionId);
+      if (current?.character?.id !== characterId || next.character?.id !== characterId) return;
+      current = next;
+      playback.textContent = next.actionId === actionId
+        ? `正在试播「${action?.name ?? "所选动作"}」`
+        : "播放状态已更新；当前动作可能已由运行状态接管。";
+    } catch (error) {
+      if (current?.character?.id !== characterId) return;
+      playback.textContent = error instanceof Error ? `试播失败：${error.message}` : "试播失败，请重新选择动作";
+      playback.classList.add("error");
+    } finally {
+      playingRequest = undefined;
+      updatePlayback();
+    }
+  };
+
+  const renderScenes = (): void => {
+    const character = current?.character;
+    const query = search.value.trim().toLocaleLowerCase();
+    const nextSignature = JSON.stringify({
+      character: character ? { id: character.id, scenes: character.scenes } : null,
+      query,
+      sceneFilter,
+    });
+    if (nextSignature === renderedSignature) {
+      updatePlayback();
+      return;
+    }
+    renderedSignature = nextSignature;
+    playbackKey = "";
+    toolbar.hidden = !character;
+    playback.hidden = !character;
+    foot.hidden = !character;
+    list.replaceChildren();
+    if (!character) {
+      search.disabled = true;
+      list.append(
+        emptyState({
+          icon: "scene",
+          title: "还没有角色动作",
+          note: "先导入角色包，再浏览它的场景和动作。",
+          action: button({ label: "前往角色库", variant: "primary", onClick: () => ctx.go("library") }),
+        }),
+      );
+      return;
+    }
+    search.disabled = false;
+    for (const scene of character.scenes) {
+      if (sceneFilter !== "all" && scene.required !== (sceneFilter === "required")) continue;
+      const matchesScene = `${scene.label} ${scene.key}`.toLocaleLowerCase().includes(query);
+      const actions = matchesScene
+        ? scene.actions
+        : scene.actions.filter((action) => action.name.toLocaleLowerCase().includes(query));
+      if (!matchesScene && !actions.length) continue;
+      list.append(sceneCard({ ...scene, actions }, current?.actionId, (id) => void play(id)));
+    }
+    if (!list.childElementCount) {
+      list.append(emptyState({
+        icon: "scene",
+        title: character.scenes.length ? "没有匹配的场景或动作" : "当前角色包没有场景",
+        note: character.scenes.length ? "换个关键词，或选择全部场景。" : "前往角色库检查素材或切换角色包。",
+        action: character.scenes.length
+          ? button({ label: "重置筛选", variant: "field", onClick: () => {
+              search.value = "";
+              sceneFilter = "all";
+              filters.set(sceneFilter);
+              renderScenes();
+              search.focus();
+            } })
+          : button({ label: "前往角色库", variant: "field", onClick: () => ctx.go("library") }),
+      }));
+      return;
+    }
+    updatePlayback();
+  };
+  search.addEventListener("input", renderScenes);
 
   return {
     el,
     update(status: DebugStatus) {
+      const changedCharacter = current?.character?.id !== status.character?.id;
+      const changedAction = current?.actionId !== status.actionId;
+      if (changedCharacter) {
+        search.value = "";
+        sceneFilter = "all";
+        filters.set(sceneFilter);
+        playback.classList.remove("error");
+      }
+      current = status;
       const character = status.character;
-      if (!character) {
-        header.setNote("—");
-        list.textContent = "";
-        list.append(
-          emptyState({
-            icon: "scene",
-            title: "还没有角色",
-            note: "先导入一个角色包，这里才会列出它的场景。",
-          }),
-        );
-        return;
+      header.setNote(character
+        ? `${character.name} · ${character.scenes.length} 个场景 · ${character.actions.length} 段动作`
+        : "先添加一个角色包");
+      if (changedCharacter || (changedAction && !playingRequest)) {
+        playback.classList.remove("error");
+        const action = character?.actions.find((item) => item.id === status.actionId);
+        playback.textContent = action
+          ? `正在播放「${action.name}」 · 选择其他动作即可试播`
+          : "选择动作即可试播。";
       }
-      header.setNote(`${character.scenes.length} 个场景 · ${character.actions.length} 段动作`);
-      list.textContent = "";
-      for (const scene of character.scenes) {
-        list.append(sceneCard(scene, status.actionId, (id) => void ctx.bridge.playAction(id)));
-      }
+      renderScenes();
     },
   };
 }
@@ -1849,31 +2055,104 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
  */
 export function createPluginsView(ctx: ViewContext): ViewInstance {
   const el = makeView("plugins");
+  const refresh = button({
+    label: "刷新状态",
+    variant: "field",
+    icon: "repeat",
+    onClick: () => void refreshStatus(),
+  });
   const header = pageHeader({
     title: "Agent 接入",
     note: "同一时间只链接一个 Agent",
+    actions: refresh,
   });
   const body = h("div", { class: "view-scroll plugin-body" });
-  el.append(header.el, body);
+  const feedback = h("p", {
+    id: "agent-feedback",
+    class: "agent-feedback",
+    role: "status",
+    hidden: true,
+  });
+  el.append(header.el, feedback, body);
 
   let selected: string | undefined;
   let sig = "";
   let current: DebugStatus | undefined;
+  let pendingAction: { pluginId: string; action: string } | undefined;
+  let listScroll = 0;
+  const setFeedback = (text: string, error = false): void => {
+    feedback.textContent = text;
+    feedback.hidden = !text;
+    feedback.classList.toggle("error", error);
+  };
+  const setPending = (pluginId: string, action: string): void => {
+    pendingAction = { pluginId, action };
+    refresh.setAttribute("aria-disabled", "true");
+    for (const control of body.querySelectorAll<HTMLButtonElement>("button[data-plugin-action]")) {
+      control.setAttribute("aria-disabled", "true");
+      if (control.dataset.pluginId === pluginId && control.dataset.pluginAction === action) {
+        control.setAttribute("aria-busy", "true");
+      }
+    }
+  };
+  const finishPending = (): void => {
+    pendingAction = undefined;
+    refresh.removeAttribute("aria-disabled");
+    for (const control of body.querySelectorAll<HTMLButtonElement>("button[data-plugin-action]")) {
+      control.removeAttribute("aria-disabled");
+      control.removeAttribute("aria-busy");
+    }
+    if (current) render(current);
+  };
+  const identifyAction = (
+    control: HTMLButtonElement,
+    pluginId: string,
+    action: string,
+  ): HTMLButtonElement => {
+    control.dataset.pluginId = pluginId;
+    control.dataset.pluginAction = action;
+    if (pendingAction) control.setAttribute("aria-disabled", "true");
+    if (pendingAction?.pluginId === pluginId && pendingAction.action === action) {
+      control.setAttribute("aria-busy", "true");
+    }
+    return control;
+  };
+
+  const refreshStatus = async (): Promise<void> => {
+    if (pendingAction) return;
+    setPending("page", "refresh");
+    setFeedback("正在读取接入状态…");
+    try {
+      const status = await ctx.bridge.getStatus();
+      render(status);
+      setFeedback(status.agents ? "接入状态已刷新" : "Agent 接入尚未就绪，请稍后再试。", !status.agents);
+    } catch (error) {
+      setFeedback(pluginErrorText(error, "未能读取 Agent 接入状态，请重试。"), true);
+    } finally {
+      finishPending();
+    }
+  };
 
   const runPluginAction = (
     p: AgentPluginView,
     action: AgentPluginActionId,
     label: string,
-    trigger: HTMLButtonElement,
   ): void => {
-    trigger.disabled = true;
+    if (pendingAction) return;
+    setPending(p.id, action);
+    setFeedback(`${p.name} · 正在执行「${label}」…`);
     void ctx.bridge
       .runAgentPluginAction(p.id, action)
-      .then((res) => ctx.toast(res.message, res.ok ? "ok" : "error"))
-      .catch((error) => ctx.toast(pluginErrorText(error, `执行「${label}」失败`), "error"))
-      .finally(() => {
-        trigger.disabled = false;
-      });
+      .then((res) => {
+        setFeedback(res.message, !res.ok);
+        ctx.toast(res.message, res.ok ? "ok" : "error");
+      })
+      .catch((error) => {
+        const message = pluginErrorText(error, `执行「${label}」失败`);
+        setFeedback(message, true);
+        ctx.toast(message, "error");
+      })
+      .finally(finishPending);
   };
 
   const copyPromptButton = (
@@ -1886,23 +2165,33 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       label,
       variant,
       icon: "copy",
-      onClick: () => runPluginAction(p, "copy-prompt", label, copy),
+      onClick: () => runPluginAction(p, "copy-prompt", label),
     });
-    return copy;
+    return identifyAction(copy, p.id, "copy-prompt");
   };
 
-  const startConnect = (p: AgentPluginView, trigger: HTMLButtonElement): void => {
-    trigger.disabled = true;
+  const startConnect = (p: AgentPluginView): void => {
+    if (pendingAction) return;
+    setPending(p.id, "link");
+    setFeedback(p.install.type === "prompt" ? `正在启用 ${p.name} 接入…` : `正在连接 ${p.name}…`);
     if (p.install.type === "prompt") {
       void ctx.bridge
         .setAgentLink(p.id)
-        .then(async () => {
+        .then(async (status) => {
+          current = status;
           if (!p.actions.includes("copy-prompt")) {
+            setFeedback(`已启用 ${p.name} 接入`);
             ctx.toast(`已启用 ${p.name} 接入`, "ok");
             return;
           }
           try {
             const copied = await ctx.bridge.runAgentPluginAction(p.id, "copy-prompt");
+            setFeedback(
+              copied.ok
+                ? `已启用 ${p.name} 接入，${copied.message}`
+                : `已启用 ${p.name} 接入，但${copied.message}`,
+              !copied.ok,
+            );
             ctx.toast(
               copied.ok
                 ? `已启用 ${p.name} 接入，${copied.message}`
@@ -1910,99 +2199,143 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
               copied.ok ? "ok" : "error",
             );
           } catch (error) {
+            setFeedback(`已启用 ${p.name} 接入，但${pluginErrorText(error, "复制安装提示词失败")}`, true);
             ctx.toast(
               `已启用 ${p.name} 接入，但${pluginErrorText(error, "复制安装提示词失败")}`,
               "error",
             );
           }
         })
-        .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 连接失败`), "error"))
-        .finally(() => {
-          trigger.disabled = false;
-        });
+        .catch((error) => {
+          const message = pluginErrorText(error, `${p.name} 连接失败`);
+          setFeedback(message, true);
+          ctx.toast(message, "error");
+        })
+        .finally(finishPending);
       return;
     }
     void ctx.bridge
       .setAgentLink(p.id)
-      .then(() =>
-        ctx.toast(
-          p.installed ? `已启用 ${p.name} 接入` : `已安装并启用 ${p.name} 接入`,
-          "ok",
-        ),
-      )
-      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 连接失败`), "error"))
-      .finally(() => {
-        trigger.disabled = false;
-      });
+      .then((status) => {
+        current = status;
+        const message = p.installed ? `已启用 ${p.name} 接入` : `已安装并启用 ${p.name} 接入`;
+        setFeedback(message);
+        ctx.toast(message, "ok");
+      })
+      .catch((error) => {
+        const message = pluginErrorText(error, `${p.name} 连接失败`);
+        setFeedback(message, true);
+        ctx.toast(message, "error");
+      })
+      .finally(finishPending);
   };
 
-  const startDisconnect = (p: AgentPluginView, trigger?: HTMLButtonElement): void => {
-    if (trigger) trigger.disabled = true;
+  const startDisconnect = (p: AgentPluginView): void => {
+    if (pendingAction) return;
+    setPending(p.id, "unlink");
+    setFeedback(`正在断开 ${p.name}…`);
     void ctx.bridge
       .setAgentLink(null)
-      .then(() => ctx.toast(`已断开 ${p.name}`, "ok"))
-      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 断开失败`), "error"))
-      .finally(() => {
-        if (trigger) trigger.disabled = false;
-      });
+      .then((status) => {
+        current = status;
+        setFeedback(`已断开 ${p.name}`);
+        ctx.toast(`已断开 ${p.name}`, "ok");
+      })
+      .catch((error) => {
+        const message = pluginErrorText(error, `${p.name} 断开失败`);
+        setFeedback(message, true);
+        ctx.toast(message, "error");
+      })
+      .finally(finishPending);
   };
 
-  const startUninstall = (p: AgentPluginView, trigger: HTMLButtonElement): void => {
-    trigger.disabled = true;
-    void ctx.bridge
-      .runAgentPluginAction(p.id, "uninstall")
-      .then((result) => ctx.toast(result.message, result.ok ? "ok" : "error"))
-      .catch((error) => ctx.toast(pluginErrorText(error, `${p.name} 卸载失败`), "error"))
-      .finally(() => {
-        trigger.disabled = false;
-      });
+  const focusKey = (control: HTMLElement): string => {
+    const container = control.closest<HTMLElement>("[data-agent-key]");
+    return JSON.stringify([
+      container?.dataset.agentKey ?? control.dataset.pluginId,
+      control.dataset.pluginAction ?? control.getAttribute("aria-label") ?? control.textContent,
+    ]);
   };
 
   const openList = (): void => {
+    const returnId = selected;
     selected = undefined;
     sig = "";
     if (current) render(current);
+    body.scrollTop = listScroll;
+    const original = [...body.querySelectorAll<HTMLButtonElement>("button[data-agent-detail]")]
+      .find((control) => control.dataset.agentDetail === returnId);
+    original?.focus();
   };
 
   const openDetail = (id: string): void => {
+    listScroll = body.scrollTop;
     selected = id;
     sig = "";
     if (current) render(current);
+    body.scrollTop = 0;
+    body.querySelector<HTMLButtonElement>(".agent-detail-back button")?.focus({ preventScroll: true });
   };
+
+  body.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !selected) return;
+    event.preventDefault();
+    openList();
+  });
 
   const render = (status: DebugStatus): void => {
     current = status;
     const agents = status.agents;
     const linkedId = agents?.linkedAdapterId ?? null;
-    const nextSig = JSON.stringify({ selected, agents: agents ?? null });
-    if (nextSig === sig) return;
+    const chosen = selected ? agents?.plugins.find((plugin) => plugin.id === selected) : undefined;
+    const linkedName = agents?.adapters.find((adapter) => adapter.id === linkedId)?.displayName ?? linkedId;
+    const nextSig = JSON.stringify({
+      selected,
+      enabled: agents?.enabled,
+      linkedId,
+      linkedName,
+      focus: chosen ? agents?.focusKey : undefined,
+      plugins: (chosen ? [chosen] : agents?.plugins)?.map((plugin) => ({
+        ...plugin,
+        status: undefined,
+        sessions: chosen ? plugin.sessions : undefined,
+        approvals: chosen ? plugin.approvals : undefined,
+      })),
+    });
+    if (nextSig === sig) {
+      for (const line of body.querySelectorAll<HTMLElement>("[data-plugin-status]")) {
+        const plugin = agents?.plugins.find((item) => item.id === line.dataset.pluginStatus);
+        if (plugin && line.textContent !== plugin.status) line.textContent = plugin.status;
+      }
+      return;
+    }
     sig = nextSig;
+    const focused = document.activeElement;
+    const key = focused instanceof HTMLElement && body.contains(focused) ? focusKey(focused) : undefined;
+    const scrollTop = body.scrollTop;
     body.replaceChildren();
 
     if (!agents) {
       header.setNote("尚未初始化");
       body.append(
-        emptyState({ icon: "puzzle", title: "Agent 未就绪", note: "主进程还没装配 Agent 接入。" }),
+        emptyState({ icon: "puzzle", title: "Agent 接入尚未就绪", note: "请稍后点击「刷新状态」重新读取插件列表。" }),
       );
-      return;
-    }
-
-    const chosen = selected ? agents.plugins.find((p) => p.id === selected) : undefined;
-    if (chosen) {
+      if (key) refresh.focus();
+    } else if (chosen) {
       header.setNote(`${chosen.name} · ${chosen.kind === "observer" ? "只读观察" : "主动上报"}`);
       renderDetail(status, chosen);
-      return;
+    } else {
+      selected = undefined;
+      header.setNote(agents.enabled ? "一次只连接一个 Agent，切换将断开原连接" : "已关闭");
+      renderList(status);
     }
-    selected = undefined;
-
-    header.setNote(
-      agents.enabled
-        ? linkedId
-          ? `已链接 ${agents.adapters.find((a) => a.id === linkedId)?.displayName ?? linkedId}`
-          : "未链接 Agent · 自动流转"
-        : "已关闭",
-    );
-    renderList(status);
+    body.scrollTop = scrollTop;
+    if (key && agents) {
+      const replacement = [...body.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")]
+        .find((control) => focusKey(control) === key);
+      const fallback = body.querySelector<HTMLButtonElement>(".agent-detail-back button, .agent-hero .switch");
+      (replacement ?? fallback)?.focus({ preventScroll: true });
+    }
   };
 
   const renderList = (status: DebugStatus): void => {
@@ -2012,7 +2345,22 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     const master = toggle({
       label: "启用 Agent 接入",
       onChange: (on) => {
-        void ctx.bridge.setAgentsEnabled(on).catch(() => ctx.toast("切换失败", "error"));
+        if (pendingAction) {
+          master.set(!on);
+          return;
+        }
+        setPending("page", "master");
+        setFeedback(on ? "正在开启接入…" : "正在暂停接入…");
+        void ctx.bridge.setAgentsEnabled(on)
+          .then((next) => {
+            current = next;
+            setFeedback(on ? "Agent 接入已开启" : "Agent 接入已暂停");
+          })
+          .catch((error) => {
+            master.set(!on);
+            setFeedback(pluginErrorText(error, "无法切换 Agent 接入，请重试。"), true);
+          })
+          .finally(finishPending);
       },
     });
     master.set(agents.enabled);
@@ -2027,8 +2375,11 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
           ? `已安装 ${installedCount} 个插件，当前未连接 Agent`
           : "尚未启用接入插件；连接时按各插件自己的方式准备";
     body.append(
-      card("agent-hero", settingRow({ title: "Agent 接入", sub: linkedSummary, control: master.el })),
+      card("agent-hero", settingRow({ title: "启用 Agent 接入", sub: linkedSummary, control: identifyAction(master.el, "page", "master") })),
     );
+    if (!agents.plugins.length) {
+      body.append(emptyState({ icon: "puzzle", title: "暂无可用插件", note: "点击「刷新状态」重新读取可用插件。" }));
+    }
 
     const groups: { kind: AgentPluginKind; label: string; note: string }[] = [
       {
@@ -2039,13 +2390,14 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       {
         kind: "reporter",
         label: "主动上报插件",
-        note: "由对应 Agent 自己的插件主动上报，连接方式由该插件声明",
+        note: "由 Agent 自己安装插件并上报状态",
       },
     ];
     for (const group of groups) {
       const items = agents.plugins.filter((p) => p.kind === group.kind);
       if (items.length === 0) continue;
-      body.append(sectionLabel(`${group.label} · ${group.note}`));
+      body.append(h("div", { class: "agent-group-heading" },
+        h("h2", { text: group.label }), h("span", { text: group.note })));
       const list = h("div", { class: "agent-link-list" });
       for (const p of items) list.append(pluginRow(p, status));
       body.append(list);
@@ -2056,51 +2408,46 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   /** 一行插件：名称 + 类型 + 状态；点整行进详情，行尾只放最常用的动作。 */
   const pluginRow = (p: AgentPluginView, status: DebugStatus): HTMLElement => {
     const agents = status.agents!;
-    const row = h("div", { class: `agent-link-card${p.linked ? " active" : ""}` });
+    const row = h("article", {
+      class: `agent-link-card${p.linked ? " active" : ""}`,
+      dataset: { agentKey: p.id },
+      ariaLabel: p.name,
+    });
     const copy = h("div", { class: "agent-link-copy" });
     const titleRow = h("div", { class: "agent-link-title-row" });
     const state = pluginStatusState(p, agents.enabled);
     titleRow.append(
       h("span", { class: "agent-link-name", text: p.name }),
-      badge(p.kind === "observer" ? "观察者" : "主动上报", p.kind === "observer" ? "muted" : "default"),
       badge(state.text, state.tone),
     );
-    copy.append(titleRow, h("p", { class: "agent-link-state", text: p.status }));
+    copy.append(titleRow, h("p", { class: "agent-link-state", text: p.status, dataset: { pluginStatus: p.id } }));
+    if (p.error) copy.append(h("p", { class: "agent-link-error", text: p.error }));
 
     const tail = h("div", { class: "agent-row-actions" });
     if (p.linked && p.actions.includes("unlink")) {
       if (p.install.type === "prompt" && p.actions.includes("copy-prompt")) {
         tail.append(copyPromptButton(p, "primary"));
       }
-      let disconnect: HTMLButtonElement;
-      disconnect = button({
+      const disconnect = button({
         label: "断开",
         variant: "field",
-        onClick: () => startDisconnect(p, disconnect),
+        onClick: () => startDisconnect(p),
       });
-      tail.append(disconnect);
+      tail.append(identifyAction(disconnect, p.id, "unlink"));
     } else if (!p.linked && p.actions.includes("link")) {
-      let link: HTMLButtonElement;
-      link = agents.enabled
-        ? button({
-            label: pluginConnectLabel(p),
-            variant: p.installed ? "field" : "primary",
-            onClick: () => startConnect(p, link),
-          })
-        : button({
-            label: "先开启总闸",
-            variant: "field",
-            disabled: true,
-            onClick: () => {},
-          });
-      tail.append(link);
-    } else if (!agents.enabled) {
-      tail.append(button({ label: "先开启总闸", variant: "field", disabled: true, onClick: () => {} }));
+      const link = button({
+        label: agents.enabled ? pluginConnectLabel(p) : "先开启接入",
+        variant: agents.enabled && !p.installed ? "primary" : "field",
+        disabled: !agents.enabled,
+        onClick: () => startConnect(p),
+      });
+      tail.append(identifyAction(link, p.id, "link"));
     }
 
-    tail.append(
-      button({ label: "详情", variant: "ghost", icon: "right", onClick: () => openDetail(p.id) }),
-    );
+    const detail = button({ label: "详情", variant: "ghost", icon: "right", onClick: () => openDetail(p.id) });
+    detail.dataset.agentDetail = p.id;
+    detail.setAttribute("aria-label", `${p.name} 详情`);
+    tail.append(detail);
     // 整行可点：把点击从按钮冒泡上去会重复触发，所以只让空白区域进详情。
     row.addEventListener("click", (e) => {
       if ((e.target as HTMLElement).closest("button")) return;
@@ -2155,6 +2502,9 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       body.append(card("plugin-card", h("p", { class: "plugin-error", text: p.error })));
     }
 
+    const acts = h("div", { class: "field-row plugin-actions", role: "group", ariaLabel: `${p.name} 插件操作` });
+    actionsFor(p, acts, agents.enabled);
+    if (acts.childNodes.length) body.append(acts);
     body.append(agentOverview(p));
 
     const appendGuide = (): void => {
@@ -2212,10 +2562,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       body.append(appendSessionSection(p, agents.focusKey, ctx));
     }
 
-    const acts = h("div", { class: "field-row plugin-actions" });
-    actionsFor(p, acts, agents.enabled);
-    if (acts.childNodes.length) body.append(acts);
-
     if (guideFirst) appendGuide();
     if (p.sessions.length === 0) {
       body.append(appendSessionSection(p, agents.focusKey, ctx));
@@ -2226,34 +2572,23 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   /** 详情页操作全部由插件描述里的 actions 驱动，渲染层不认识具体 Agent。 */
   const actionsFor = (p: AgentPluginView, host: HTMLElement, enabled: boolean): void => {
     if (p.actions.includes("link") && !p.linked) {
-      let link: HTMLButtonElement;
-      link = button({
+      const link = button({
         label: enabled ? pluginConnectLabel(p) : "先开启 Agent 接入",
         variant: "primary",
         disabled: !enabled,
         onClick: () => {
-          if (enabled) startConnect(p, link);
+          if (enabled) startConnect(p);
         },
       });
-      host.append(link);
+      host.append(identifyAction(link, p.id, "link"));
     }
     if (p.actions.includes("unlink") && p.linked) {
-      let disconnect: HTMLButtonElement;
-      disconnect = button({
+      const disconnect = button({
         label: "断开",
         variant: "field",
-        onClick: () => startDisconnect(p, disconnect),
+        onClick: () => startDisconnect(p),
       });
-      host.append(disconnect);
-    }
-    if (p.actions.includes("uninstall") && p.installed) {
-      let uninstall: HTMLButtonElement;
-      uninstall = button({
-        label: p.linked ? "断开并卸载" : "卸载插件",
-        variant: "ghost",
-        onClick: () => startUninstall(p, uninstall),
-      });
-      host.append(uninstall);
+      host.append(identifyAction(disconnect, p.id, "unlink"));
     }
 
     for (const action of ["check", "install", "copy-prompt", "open", "open-folder"] as const) {
@@ -2261,8 +2596,7 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       const label = pluginActionLabel(p, action);
       const install = action === "install";
       const copy = action === "copy-prompt";
-      let btn: HTMLButtonElement;
-      btn = button({
+      const btn = button({
         label,
         variant: copy
           ? p.linked && !p.connected
@@ -2271,15 +2605,24 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
           : action === "check"
             ? "field"
             : install
-              ? "field"
+              ? p.updateAvailable ? "primary" : "field"
               : "ghost",
         icon:
           action === "check" ? "repeat" : install ? "download" : copy ? "copy" : undefined,
         onClick: () => {
-          runPluginAction(p, action, label, btn);
+          runPluginAction(p, action, label);
         },
       });
-      host.append(btn);
+      host.append(identifyAction(btn, p.id, action));
+    }
+    if (p.actions.includes("uninstall") && p.installed) {
+      const label = p.linked ? "断开并卸载" : "卸载插件";
+      const uninstall = button({
+        label,
+        variant: "ghost",
+        onClick: () => runPluginAction(p, "uninstall", label),
+      });
+      host.append(identifyAction(uninstall, p.id, "uninstall"));
     }
   };
 
@@ -2413,7 +2756,9 @@ function agentFact(
 
 function agentOverview(p: AgentPluginView): HTMLElement {
   const facts = h("dl", { class: "agent-fact-grid" });
-  facts.append(agentFact("运行状态", p.status, { wide: true }));
+  const runtime = agentFact("运行状态", p.status, { wide: true });
+  runtime.querySelector("dd")!.dataset.pluginStatus = p.id;
+  facts.append(runtime);
   if (p.version) facts.append(agentFact("已装版本", p.version));
   if (p.updateAvailable && p.latestVersion) {
     facts.append(agentFact("可更新版本", `最新 v${p.latestVersion}`));
@@ -2525,6 +2870,7 @@ function sessionCard(
           : "muted";
   const cardEl = h("article", {
     class: `agent-session-card${s.key === focusKey ? " focused" : ""}`,
+    dataset: { agentKey: `session:${s.key}` },
   });
   const head = h("header", { class: "agent-session-head" });
   const identity = h("div", { class: "agent-session-identity" });
@@ -2605,7 +2951,7 @@ function approvalCard(
   ctx: ViewContext,
   showSession: boolean,
 ): HTMLElement {
-  const el = h("div", { class: "agent-approval-card" });
+  const el = h("div", { class: "agent-approval-card", dataset: { agentKey: `approval:${ap.id}` } });
   const head = h("div", { class: "agent-approval-head" });
   head.append(
     h("p", {
@@ -4547,11 +4893,24 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     h("div", { class: "about-brand-name", text: "灵坞 Lumi" }),
     h("div", { class: "about-brand-line", text: "A little world of digital life." }),
   );
+  const chatHttpStatus = h("span", {
+    id: "s-chat-http-status",
+    class: "badge muted",
+    text: "未启动",
+  });
+  const chatHttpRow = settingRow({
+    id: "s-chat-http-row",
+    title: "本地对话接口",
+    sub: "仅本机回环调用，需 X-Lingwu-Bridge 请求头，不提供截图或工具",
+    control: chatHttpStatus,
+  });
   const aboutCard = card(
     "settings-group",
     aboutBrand,
     divider(),
     settingRow({ title: "版本", sub: "更新后会显示实际生效的版本", control: version }),
+    divider(),
+    chatHttpRow,
     divider(),
     diagnosticsRow,
     divider(),
@@ -4675,10 +5034,23 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
   return {
     el,
+    openSection(section) {
+      const tab = tabSpecs.find((spec) => spec.key === section);
+      if (tab) activate(tab.key, false);
+    },
     update(status: DebugStatus) {
       last = status;
       renderSaveError(status.settingsSaveError);
       renderModel(status.model);
+      if (status.chatHttp) {
+        chatHttpStatus.textContent = `127.0.0.1:${status.chatHttp.port}`;
+        chatHttpStatus.className = "badge accent";
+        chatHttpStatus.title = status.chatHttp.protocol;
+      } else {
+        chatHttpStatus.textContent = "未启动";
+        chatHttpStatus.className = "badge muted";
+        chatHttpStatus.title = "端口可能已被占用，详情见诊断记录";
+      }
       const modelTabDot = tabDots.get("model");
       if (modelTabDot) {
         const attention = Boolean(
@@ -5606,31 +5978,24 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   });
   const header = pageHeader({
     title: "对话",
-    note: "本次会话 · 切换角色或重启会清空",
+    note: "切换数字人或重启后清空",
     actions: clear,
   });
-  const hint = h("p", {
-    id: "chat-hint",
-    class: "chat-hint",
-    text: "正在读取模型状态…",
-  });
   const castBar = h("div", { class: "chat-cast" });
-  const castOrb = h("span", { class: "chat-cast-orb", ariaHidden: "true" });
-  castOrb.append(h("span", { class: "chat-cast-core" }));
-  const castCopy = h("div", { class: "chat-cast-copy" });
-  const castLabel = h("span", { class: "chat-cast-label", text: "正在对话的数字人" });
+  const castLabel = h("label", { class: "chat-cast-label", text: "对话对象" });
+  castLabel.htmlFor = "chat-role-select";
   const castSelect = h("select", {
     id: "chat-role-select",
     class: "text-input chat-role-select",
     ariaLabel: "切换对话中的数字人",
   });
-  castCopy.append(castLabel, castSelect);
   const castHint = h("span", {
     id: "chat-role-note",
     class: "chat-cast-note",
-    text: "切换后会清空本次对话",
+    role: "status",
   });
-  castBar.append(castOrb, castCopy, castHint);
+  castSelect.setAttribute("aria-describedby", castHint.id);
+  castBar.append(castLabel, castSelect, castHint);
   const castConfirm = h("div", {
     id: "chat-role-confirm",
     class: "chat-role-confirm",
@@ -5686,7 +6051,108 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     class: "chat-context",
     hidden: true,
   });
-  const log = h("div", { class: "view-scroll chat-log", id: "chat-log" });
+  const statusHint = h("span", {
+    id: "chat-hint",
+    class: "chat-hint",
+    text: "正在读取模型状态…",
+  });
+  const statusAction = button({
+    id: "chat-status-action",
+    label: "打开模型设置",
+    variant: "link",
+    onClick: () => {
+      if (loadFailed) void loadChat();
+      else if (!hasRole) ctx.go("library", "digital-humans");
+      else ctx.go("settings", "model");
+    },
+  });
+  statusAction.hidden = true;
+  const contextToggle = button({
+    id: "chat-context-toggle",
+    label: "对话信息",
+    variant: "ghost",
+    icon: "chevron-down",
+    onClick: () => setContextOpen(contextBar.hidden),
+  });
+  contextToggle.setAttribute("aria-controls", contextBar.id);
+  contextToggle.setAttribute("aria-expanded", "false");
+  contextToggle.hidden = true;
+  castBar.append(contextToggle);
+  const statusLine = h("div", { class: "chat-status-line" }, statusHint, statusAction);
+  const visionState = h("span", {
+    id: "chat-vision-state",
+    class: "chat-vision-state",
+    role: "status",
+    text: "未开启",
+  });
+  const visionToggle = toggle({
+    id: "chat-vision-toggle",
+    label: "让角色看到当前页面",
+    onChange: (on) => {
+      includeScreen = on;
+      syncVision();
+      input.focus();
+    },
+  });
+  const visionAction = button({
+    id: "chat-vision-action",
+    label: "去授权",
+    variant: "link",
+    onClick: () => {
+      if (!hasRole) ctx.go("library", "digital-humans");
+      else if (!current.vision?.visionReady) ctx.go("settings", "model");
+      else ctx.go("capabilities", "authorization");
+    },
+  });
+  const visionBar = h(
+    "div",
+    { id: "chat-vision", class: "chat-vision" },
+    h(
+      "div",
+      { class: "chat-vision-copy" },
+      h("span", { class: "chat-vision-label", text: "看当前页面" }),
+      visionState,
+    ),
+    visionAction,
+    h("span", { class: "chat-vision-switch" }, visionToggle.el),
+  );
+  const scrollRegion = h("div", { class: "chat-scroll-region" });
+  const log = h("div", {
+    class: "view-scroll chat-log",
+    id: "chat-log",
+    role: "log",
+    ariaLabel: "本次对话记录",
+    ariaLive: "polite",
+  });
+  log.tabIndex = 0;
+  log.setAttribute("aria-relevant", "additions");
+  const latest = button({
+    id: "chat-latest",
+    label: "回到最新消息",
+    icon: "chevron-down",
+    variant: "field",
+    onClick: () => {
+      scrollToEnd();
+      log.focus({ preventScroll: true });
+    },
+  });
+  latest.hidden = true;
+  const emptyTitle = h("p", { class: "chat-empty-title" });
+  const emptyNote = h("p", { class: "chat-empty-note" });
+  const prompts = h("div", { class: "chat-prompts", role: "group", ariaLabel: "选择一句开场白" });
+  for (const prompt of ["在吗？", "介绍一下你自己吧", "想聊聊今天的事"]) {
+    prompts.append(button({
+      label: prompt,
+      variant: "field",
+      onClick: () => {
+        if (input.value || input.readOnly || input.disabled) return;
+        input.value = prompt;
+        refreshDraft();
+        input.focus();
+      },
+    }));
+  }
+  const empty = h("div", { class: "chat-empty" }, emptyTitle, emptyNote, prompts);
   const typingStatus = h("div", {
     id: "chat-typing",
     class: "chat-typing",
@@ -5705,53 +6171,216 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     role: "status",
     hidden: true,
   });
+  const retry = button({
+    id: "chat-retry",
+    label: "重新发送",
+    variant: "field",
+    onClick: () => void sendMessage(),
+  });
+  retry.hidden = true;
+  const feedbackRow = h("div", { class: "chat-feedback-row", hidden: true }, feedback, retry);
   const input = h("textarea", {
     id: "chat-input",
     class: "chat-input",
     ariaLabel: "对话输入",
   });
-  input.placeholder = "和它说句话…（Enter 发送，Shift+Enter 换行）";
+  input.placeholder = "和它说句话…";
   input.rows = 2;
+  input.setAttribute("aria-describedby", "chat-help chat-count");
   const send = button({
     id: "chat-send",
     label: "发送",
     variant: "primary",
     onClick: () => void sendMessage(),
   });
-  const composer = h("div", { class: "chat-composer" }, input, send);
+  const composer = h("div", { class: "chat-composer", id: "chat-composer" }, input, send);
+  const composerHelp = h("span", {
+    id: "chat-help",
+    class: "chat-composer-help",
+    text: "Enter 发送 · Shift+Enter 换行",
+  });
+  const counter = h("span", { id: "chat-count", class: "chat-count" });
+  const composerFooter = h("div", { class: "chat-composer-footer" }, composerHelp, typingStatus, counter);
+  const composerRegion = h("div", { class: "chat-composer-region" }, feedbackRow, composer, composerFooter);
+  const sessionHead = h("div", { class: "chat-session-head" }, castBar, statusLine, contextBar);
+  scrollRegion.append(log, latest);
   el.append(
     header.el,
-    castBar,
+    sessionHead,
     castConfirm,
-    hint,
-    contextBar,
     clearConfirm,
-    log,
-    typingStatus,
-    feedback,
-    composer,
+    visionBar,
+    scrollRegion,
+    composerRegion,
   );
 
   let current: ChatView = { messages: [], modelReady: false };
-  let busy = false;
+  let operation: "load" | "send" | "clear" | undefined;
   let switchingRole = false;
   let pendingRoleId: string | undefined;
-  let clearPending = false;
   let latestStatus: DebugStatus | undefined;
   let lastChatKey = "";
   let lastIdentityAt: number | undefined;
-  let sendLabel: HTMLSpanElement | undefined = send.querySelector("span") ?? undefined;
+  let hasRole = false;
+  let loadFailed = false;
+  let composing = false;
+  let revision = 0;
+  let followLatest = true;
+  let draftLength = 0;
+  let includeScreen = false;
+  let visionRefreshSequence = 0;
+  let visionKey = "";
+  let visionRefreshInFlight = false;
+  const maxChars = 2000;
+  const sendLabel = send.querySelector("span")!;
+  const statusActionLabel = statusAction.querySelector("span")!;
   /** 逐字输出：同一时间只有一条在铺，发新消息会打断上一条。 */
   const typewriter = createTypewriter();
   clear.disabled = true;
+  visionToggle.el.disabled = true;
 
   /** "打字中"一行分两段：等模型回是"正在想"，铺字是"正在说"。 */
   const typingLabel = typingStatus.querySelector<HTMLSpanElement>("#chat-typing-label");
-  const setTyping = (on: boolean, phase: "thinking" | "speaking" = "speaking"): void => {
+  const setTyping = (
+    on: boolean,
+    phase: "thinking" | "viewing" | "speaking" = "speaking",
+  ): void => {
     typingStatus.dataset.on = on ? "1" : "0";
     typingStatus.setAttribute("aria-hidden", on ? "false" : "true");
-    if (typingLabel) typingLabel.textContent = phase === "thinking" ? "正在想…" : "正在说…";
+    composerHelp.hidden = on;
+    if (typingLabel) {
+      typingLabel.textContent =
+        phase === "thinking" ? "正在想…" : phase === "viewing" ? "正在看你的页面…" : "正在说…";
+    }
   };
+
+  function setContextOpen(open: boolean): void {
+    contextBar.hidden = !open;
+    contextToggle.setAttribute("aria-expanded", String(open));
+  }
+
+  function scrollToEnd(): void {
+    followLatest = true;
+    latest.hidden = true;
+    log.scrollTop = log.scrollHeight;
+  }
+
+  log.addEventListener("scroll", () => {
+    followLatest = log.scrollHeight - log.clientHeight - log.scrollTop < 24;
+    latest.hidden = followLatest;
+  });
+  new ResizeObserver(() => {
+    if (followLatest && !el.hidden) scrollToEnd();
+  }).observe(log);
+
+  function refreshDraft(): void {
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight + 2}px`;
+    draftLength = Array.from(input.value.trim()).length;
+    counter.textContent = draftLength > maxChars
+      ? `请再删 ${draftLength - maxChars} 个字`
+      : `${draftLength} / ${maxChars}`;
+    counter.classList.toggle("error", draftLength > maxChars);
+    input.setAttribute("aria-invalid", String(draftLength > maxChars));
+    syncControls();
+  }
+
+  function syncControls(): void {
+    const loading = operation === "load";
+    const sending = operation === "send";
+    const locked = Boolean(operation || switchingRole || pendingRoleId || !clearConfirm.hidden);
+    const ready = hasRole && current.modelReady && !loadFailed;
+    input.disabled = !ready || loading || switchingRole;
+    input.readOnly = locked;
+    send.disabled = locked || !ready || composing || !draftLength || draftLength > maxChars;
+    sendLabel.textContent = sending ? "发送中…" : "发送";
+    retry.disabled = send.disabled;
+    clear.disabled = locked || !current.messages.length;
+    clear.setAttribute("aria-expanded", String(!clearConfirm.hidden));
+    castSelect.disabled = locked || loadFailed || (latestStatus?.roleInstances?.length ?? 0) <= 1;
+    const visionReady = Boolean(current.vision?.visionReady);
+    const authorizationReady = Boolean(current.vision?.authorizationReady);
+    const visionAvailable = ready && hasRole && visionReady && authorizationReady;
+    if (!visionAvailable && includeScreen) includeScreen = false;
+    visionToggle.set(includeScreen);
+    visionToggle.el.disabled = locked || !ready || !hasRole || !visionReady || !authorizationReady;
+    visionAction.hidden =
+      !hasRole || (visionReady && authorizationReady) || locked;
+    visionAction.disabled = locked;
+    visionAction.querySelector("span")!.textContent = !hasRole
+      ? "选择数字人"
+      : !authorizationReady
+        ? "去授权"
+        : "去测试";
+    visionBar.dataset.on = String(includeScreen);
+    visionBar.dataset.ready = String(visionAvailable);
+    visionState.textContent = !visionReady
+      ? "需要先完成看图测试"
+      : !authorizationReady
+        ? "需要先在「能力 → 授权」选择页面"
+        : `${current.vision?.targetNames[0] ?? "已授权页面"} · 每次发送时查看`;
+    prompts.hidden = !ready || locked || Boolean(input.value);
+    log.setAttribute("aria-busy", String(loading));
+  }
+
+  function syncSession(): void {
+    const persona = current.personaName || current.context?.personaName;
+    const model = latestStatus?.model?.config?.model;
+    const loading = operation === "load";
+    const ready = hasRole && current.modelReady && !loadFailed;
+    statusAction.hidden = loading || ready;
+    statusActionLabel.textContent = loadFailed ? "重新读取" : !hasRole ? "选择数字人" : "打开模型设置";
+    statusHint.textContent = loading ? "正在读取会话…"
+      : loadFailed ? "未能读取本次会话"
+      : !hasRole ? "还没有正在使用的数字人"
+      : !ready ? "请先在模型设置中完成文本能力测试"
+      : [persona, model].filter(Boolean).join(" · ") || "可以开始对话了";
+    statusHint.title = statusHint.textContent;
+    statusLine.classList.toggle("attention", !ready && !loading);
+    if (current.messages.length === 0) {
+      emptyTitle.textContent = loading ? "正在读取会话…"
+        : loadFailed ? "对话暂时不可用"
+        : !hasRole ? "选择一位数字人"
+        : !ready ? "连接模型后即可对话" : "还没开口";
+      emptyNote.textContent = loading ? ""
+        : loadFailed ? "请重新读取会话。"
+        : !hasRole ? "可在角色页创建或启用数字人。"
+        : !ready ? "请使用你自己的模型服务，灵坞不会自动切换服务。"
+        : "可以聊聊今天的事，或选一句开场白填入输入框。";
+      if (empty.parentElement !== log) log.replaceChildren(empty);
+    }
+    syncControls();
+  }
+
+  function syncVision(): void {
+    syncControls();
+    if (!includeScreen) {
+      syncSession();
+      return;
+    }
+    const target = current.vision?.targetNames[0] ?? "已授权页面";
+    statusHint.textContent = `本轮会查看「${target}」`;
+    statusHint.title = statusHint.textContent;
+  }
+
+  async function refreshVisionContext(): Promise<void> {
+    if (operation || switchingRole || pendingRoleId || !hasRole || visionRefreshInFlight) {
+      return;
+    }
+    visionRefreshInFlight = true;
+    const sequence = ++visionRefreshSequence;
+    try {
+      const view = await ctx.bridge.getChat();
+      if (sequence !== visionRefreshSequence || operation || switchingRole || pendingRoleId) {
+        return;
+      }
+      applyVision(view);
+    } catch {
+      /* 授权刷新失败不覆盖当前会话；发送时仍会由主进程重新校验。 */
+    } finally {
+      if (sequence === visionRefreshSequence) visionRefreshInFlight = false;
+    }
+  }
 
   const syncCast = (status: DebugStatus): void => {
     const instances = status.roleInstances ?? [];
@@ -5783,28 +6412,22 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       pendingRoleId = undefined;
       castConfirm.hidden = true;
     }
-    castSelect.value = active?.roleId ?? "";
-    castSelect.disabled = switchingRole || Boolean(pendingRoleId) || instances.length <= 1;
-    castHint.textContent =
-      instances.length <= 1
-        ? "再创造一位数字人后可在这里切换"
-        : switchingRole
-          ? "正在切换…"
-          : pendingRoleId
-            ? "等待确认是否清空对话"
-            : "切换后会清空本次对话";
+    if (castSelect.value !== (active?.roleId ?? "")) castSelect.value = active?.roleId ?? "";
+    castHint.textContent = switchingRole ? "正在切换…" : pendingRoleId ? "等待确认" : "";
+    syncControls();
   };
 
   castSelect.addEventListener("change", () => {
     const roleId = castSelect.value;
-    if (!roleId || switchingRole) return;
+    if (!roleId || castSelect.disabled) return;
     const activeId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
     if (roleId === activeId) return;
-    if (current.messages.length > 0) {
+    if (current.messages.length > 0 || input.value.trim()) {
       const target = latestStatus?.roleInstances?.find((item) => item.roleId === roleId);
       const name = target?.identityName || target?.packageName || "新的数字人";
       pendingRoleId = roleId;
-      castConfirmCopy.textContent = `切换到「${name}」会开始一段新对话；当前 ${current.messages.length} 条消息将被清空。`;
+      const warning = current.messages.length > 0 ? `当前 ${current.messages.length} 条消息将被清空。` : "";
+      castConfirmCopy.textContent = `切换到「${name}」会开始一段新对话。${warning}${input.value.trim() ? "未发送的草稿也将清空。" : ""}`;
       castConfirm.hidden = false;
       if (latestStatus) syncCast(latestStatus);
       castConfirmCancel.focus();
@@ -5834,15 +6457,11 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     showFeedback("");
     void ctx.bridge
       .useRoleInstance(roleId)
-      .then(async (status) => {
-        latestStatus = status;
-        syncCast(status);
-        await loadChat();
-        const active = status.roleInstances?.find((item) => item.roleId === roleId);
-        ctx.toast(
-          `已切换到「${active?.identityName || active?.packageName || "数字人"}」`,
-          "ok",
-        );
+      .then((status) => {
+        const active = status.roleInstances?.find((item) => item.active);
+        if (active?.roleId !== roleId) throw new Error("数字人未切换，请重试");
+        update(status);
+        ctx.toast(`已切换到「${active.identityName || active.packageName}」`, "ok");
       })
       .catch((error) => {
         if (latestStatus) syncCast(latestStatus);
@@ -5854,71 +6473,62 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       .finally(() => {
         switchingRole = false;
         if (latestStatus) syncCast(latestStatus);
+        if (!el.hidden && document.activeElement === document.body) castSelect.focus();
       });
   }
 
-  const showFeedback = (text: string, tone?: "ok" | "error"): void => {
+  const showFeedback = (text: string, tone?: "ok" | "error", canRetry = false): void => {
     feedback.textContent = text;
     feedback.classList.toggle("ok", tone === "ok");
     feedback.classList.toggle("error", tone === "error");
     feedback.hidden = !text;
-  };
-  const syncClearControl = (): void => {
-    clear.disabled = busy || current.messages.length === 0;
-    clear.setAttribute("aria-expanded", String(clearPending));
+    feedbackRow.hidden = !text;
+    retry.hidden = !canRetry;
   };
   const openClearConfirm = (): void => {
-    if (busy || current.messages.length === 0) return;
-    clearPending = true;
+    if (clear.disabled) return;
     clearConfirmCopy.textContent = `将清空当前 ${current.messages.length} 条消息，且无法恢复。`;
     clearConfirm.hidden = false;
-    syncClearControl();
+    syncControls();
     clearConfirmCancel.focus();
   };
   const closeClearConfirm = (restoreFocus = true): void => {
-    clearPending = false;
     clearConfirm.hidden = true;
-    syncClearControl();
+    syncControls();
     if (restoreFocus) clear.focus();
-  };
-  const setBusy = (next: boolean): void => {
-    busy = next;
-    send.disabled = next || !current.modelReady;
-    input.disabled = next || !current.modelReady;
-    if (sendLabel) sendLabel.textContent = next ? "发送中…" : "发送";
-    syncClearControl();
   };
 
   const renderMessage = (message: ChatView["messages"][number]): HTMLElement => {
+    const name = message.role === "user" ? "我" : current.context?.identityName || current.context?.characterName || "数字人";
+    const time = new Date(message.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const meta = h("span", { class: "chat-message-meta", text: `${name} · ${time}` });
     const bubble = h("div", {
       class: "chat-message",
       dataset: { role: message.role },
       text: message.text,
     });
-    return bubble;
+    return h("div", { class: "chat-turn", dataset: { id: message.id, role: message.role } }, meta, bubble);
   };
 
-  const render = (view: ChatView): void => {
-    current = view;
-    typewriter.cancel();
-    setTyping(false);
-    if (view.messages.length === 0 && clearPending) closeClearConfirm(false);
-    log.replaceChildren();
-    if (view.messages.length === 0) {
-      log.append(
-        h("div", { class: "chat-empty" },
-          h("p", { class: "chat-empty-title", text: "还没开口" }),
-          h("p", { class: "chat-empty-note", text: "说一句「在吗」，看看它怎么回答。" }),
-        ),
-      );
-    } else {
-      for (const message of view.messages) log.append(renderMessage(message));
-    }
-    hint.textContent = view.modelReady
-      ? (view.personaName ? `正在和「${view.personaName}」对话` : "正在和当前角色对话")
-      : "文本能力未通过检查，先在设置 → 模型里验证后再对话。";
+  function applyVision(view: ChatView): void {
+    const nextKey = [
+      view.vision?.visionReady ?? false,
+      view.vision?.authorizationReady ?? false,
+      ...(view.vision?.targetNames ?? []),
+    ].join("|");
+    if (visionKey === nextKey) return;
+    visionKey = nextKey;
+    current = { ...current, vision: view.vision };
+    syncVision();
+  }
+
+  const render = (view: ChatView, replyId?: string): void => {
+    current = { ...view };
+    applyVision(view);
+    syncSession();
     const context = view.context;
     contextBar.replaceChildren();
+    contextToggle.hidden = !context;
     if (context) {
       const item = (label: string, value: string): HTMLElement => {
         const el = h("span", { class: "chat-context-item" });
@@ -5935,134 +6545,237 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         item("性格", `${context.personaName} · ${context.personaType}`),
         item("信息", context.info.length ? context.info.join(" · ") : "暂无"),
       );
-      contextBar.hidden = false;
     } else {
-      contextBar.hidden = true;
+      setContextOpen(false);
     }
-    setBusy(false);
-    log.scrollTop = log.scrollHeight;
+    if (!view.messages.length) return;
+    empty.remove();
+    const retained = new Set(view.messages.map((message) => message.id));
+    for (const turn of log.querySelectorAll<HTMLElement>(".chat-turn")) {
+      if (!retained.has(turn.dataset.id!)) turn.remove();
+    }
+    for (const [index, message] of view.messages.entries()) {
+      const existing = log.children.item(index) as HTMLElement | null;
+      if (existing?.dataset.id === message.id) continue;
+      const turn = renderMessage(message);
+      log.insertBefore(turn, existing);
+      if (message.id === replyId && document.documentElement.dataset.motion !== "reduce" &&
+          !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        void animateReply(turn.querySelector<HTMLElement>(".chat-message")!, message.text);
+      }
+    }
+    if (followLatest) scrollToEnd();
+    else latest.hidden = false;
+    if (includeScreen) syncVision();
   };
 
-  /**
-   * 只把新回复逐字铺出来，其余消息沿用现有 DOM。
-   *
-   * 这样"发出去 → 等 → 逐字出现"是一条连续动作，历史不会被整体重建闪一下。
-   * 逐字期间不锁输入：用户可以直接发下一句，新消息会打断上一条的节奏。
-   */
-  const renderReplyProgressive = async (view: ChatView, replyId: string): Promise<void> => {
-    current = view;
-    if (view.messages.length === 0) {
-      render(view);
-      return;
-    }
-    // 把用户那条及之前的消息补齐；最后一条（当前回复）稍后逐字铺。
-    const last = view.messages[view.messages.length - 1]!;
-    log.replaceChildren();
-    for (const message of view.messages.slice(0, -1)) log.append(renderMessage(message));
-    const bubble = h("div", {
-      class: "chat-message typing",
-      dataset: { role: last.role },
+  async function animateReply(bubble: HTMLElement, text: string): Promise<void> {
+    const request = revision;
+    const observer = new ResizeObserver(() => {
+      if (request === revision && followLatest && !el.hidden) scrollToEnd();
     });
-    log.append(bubble);
-    log.scrollTop = log.scrollHeight;
-    syncClearControl();
+    observer.observe(bubble);
+    bubble.classList.add("typing");
+    bubble.setAttribute("aria-label", text);
     setTyping(true, "speaking");
-    await typewriter.type(bubble, last.text);
+    await typewriter.type(bubble, text);
+    observer.disconnect();
     bubble.classList.remove("typing");
+    if (request !== revision) return;
     setTyping(false);
-    // 逐字结束前若会话已变化（切换角色/清空），不要再覆盖状态。
-    if (current.messages[current.messages.length - 1]?.id !== replyId) return;
-    log.scrollTop = log.scrollHeight;
-  };
+    if (followLatest) scrollToEnd();
+  }
 
   async function loadChat(): Promise<void> {
+    const request = ++revision;
+    typewriter.finish();
+    setTyping(false);
+    operation = "load";
+    loadFailed = false;
+    showFeedback("");
+    syncSession();
     try {
-      render(await ctx.bridge.getChat());
+      const view = await ctx.bridge.getChat();
+      if (request !== revision) return;
+      operation = undefined;
+      render(view);
     } catch (error) {
+      if (request !== revision) return;
+      operation = undefined;
+      loadFailed = true;
+      syncSession();
       showFeedback(`读取对话失败：${error instanceof Error ? error.message : String(error)}`, "error");
     }
   }
 
   async function sendMessage(): Promise<void> {
-    if (busy || !current.modelReady) return;
+    if (send.disabled || composing) return;
     const text = input.value.trim();
-    if (!text) return;
-    if (clearPending) closeClearConfirm(false);
-    // 打断上一条逐字输出；新回复会接着铺。
+    if (!text || Array.from(text).length > maxChars) return;
+    const withScreen = includeScreen;
+    const request = ++revision;
     typewriter.finish();
-    setBusy(true);
-    // 请求在飞的这段时间显式给出"正在想"，而不是只把按钮改成发送中。
-    setTyping(true, "thinking");
+    input.focus();
+    operation = "send";
+    syncControls();
+    setTyping(true, withScreen ? "viewing" : "thinking");
     showFeedback("");
+    scrollToEnd();
     try {
-      const result = await ctx.bridge.sendChat(text);
+      const result = await ctx.bridge.sendChat({
+        text,
+        includeScreen: withScreen,
+      });
+      if (request !== revision) return;
+      setTyping(false);
       if (result.ok && result.chat && result.reply) {
         input.value = "";
-        // 请求已回，输入框立刻放开；逐字输出期间仍可继续说下一句。
-        setBusy(false);
-        await renderReplyProgressive(result.chat, result.reply.id);
+        refreshDraft();
+        render(result.chat, result.reply.id);
+        if (withScreen && result.includedScreen) {
+          showFeedback(
+            `本轮已查看「${result.screenTargetName ?? "已授权页面"}」，画面只用于这一问。`,
+            "ok",
+          );
+          void refreshVisionContext();
+        }
       } else {
-        setTyping(false);
         if (result.chat) render(result.chat);
-        showFeedback(result.message || "这次没有回复", "error");
+        showFeedback(result.message || "这次没有回复", "error", current.modelReady);
+        if (withScreen) {
+          includeScreen = false;
+          syncVision();
+        }
       }
     } catch (error) {
+      if (request !== revision) return;
       setTyping(false);
-      showFeedback(`发送失败：${error instanceof Error ? error.message : String(error)}`, "error");
+      showFeedback(`发送失败：${error instanceof Error ? error.message : String(error)}`, "error", true);
+      if (withScreen) {
+        includeScreen = false;
+        syncVision();
+      }
     } finally {
-      setTyping(false);
-      setBusy(false);
+      if (request === revision) {
+        operation = undefined;
+        syncControls();
+      }
     }
   }
 
   async function clearChat(): Promise<void> {
-    if (busy) return;
+    if (operation || clearConfirm.hidden) return;
+    const request = ++revision;
+    operation = "clear";
     closeClearConfirm(false);
+    typewriter.finish();
+    setTyping(false);
+    showFeedback("正在清空…");
     try {
-      render(await ctx.bridge.clearChat());
-      showFeedback("已清空本次会话", "ok");
+      const view = await ctx.bridge.clearChat();
+      if (request !== revision) return;
+      render(view);
+      scrollToEnd();
+      ctx.toast("已清空本次会话", "ok");
+      showFeedback("");
     } catch (error) {
+      if (request !== revision) return;
       showFeedback(`清空失败：${error instanceof Error ? error.message : String(error)}`, "error");
     } finally {
-      syncClearControl();
+      if (request === revision) {
+        operation = undefined;
+        syncControls();
+        if (!el.hidden && document.activeElement === document.body) input.focus();
+      }
     }
   }
 
+  input.addEventListener("compositionstart", () => {
+    composing = true;
+    syncControls();
+  });
+  input.addEventListener("compositionend", () => {
+    composing = false;
+    refreshDraft();
+  });
   input.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.key !== "Enter" || event.shiftKey || composing || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    void sendMessage();
+    if (!event.repeat) void sendMessage();
+  });
+  el.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing || composing) return;
+    if (pendingRoleId) cancelRoleSwitch();
+    else if (!clearConfirm.hidden) closeClearConfirm();
+    else if (!contextBar.hidden) {
+      setContextOpen(false);
+      contextToggle.focus();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
   });
 
-  // 输入框随内容长高，最多到 CSS 上限后内滚。
   input.addEventListener("input", () => {
-    input.style.height = "auto";
-    input.style.height = `${Math.min(input.scrollHeight, 132)}px`;
+    if (!retry.hidden) showFeedback("");
+    refreshDraft();
   });
-  void loadChat();
 
-  return {
-    el,
-    update(status: DebugStatus) {
-      latestStatus = status;
-      syncCast(status);
-      const characterId = status.character?.id;
-      const activeRoleId = status.roleInstances?.find((item) => item.active)?.roleId;
-      const nextChatKey = `${characterId ?? ""}|${activeRoleId ?? ""}`;
-      if (nextChatKey !== lastChatKey) {
-        lastChatKey = nextChatKey;
-        void loadChat();
-      }
-      if (status.identity?.updatedAt !== lastIdentityAt) {
-        lastIdentityAt = status.identity?.updatedAt;
-        void loadChat();
-      }
-      const ready = status.model?.capabilities.text.status === "verified";
+  function update(status: DebugStatus): void {
+    latestStatus = status;
+    const active = status.roleInstances?.find((item) => item.active);
+    hasRole = Boolean(active || (!status.roleInstances && status.character));
+    const nextKey = `${status.character?.id ?? ""}|${active?.roleId ?? ""}|${active?.personaId ?? ""}`;
+    const sessionChanged = nextKey !== lastChatKey;
+    if (sessionChanged) {
+      lastChatKey = nextKey;
+      current = { messages: [], modelReady: false };
+      includeScreen = false;
+      visionKey = "";
+      pendingRoleId = undefined;
+      castConfirm.hidden = clearConfirm.hidden = true;
+      contextToggle.hidden = true;
+      setContextOpen(false);
+      contextBar.replaceChildren();
+      followLatest = true;
+      latest.hidden = true;
+      composing = false;
+      input.value = "";
+      refreshDraft();
+    }
+    syncCast(status);
+    if (sessionChanged || (status.identity?.updatedAt !== lastIdentityAt && !operation)) {
+      lastIdentityAt = status.identity?.updatedAt;
+      void loadChat().then(() => refreshVisionContext());
+      return;
+    }
+    if (status.model && !operation) {
+      const ready = status.model.capabilities.text.status === "verified";
       if (ready !== current.modelReady) {
-        render({ ...current, modelReady: ready });
+        current = { ...current, modelReady: ready };
+        syncSession();
       }
-    },
-  };
+    }
+    const visionReady = status.model?.capabilities.vision.status === "verified";
+    if (status.model && current.vision && visionReady !== current.vision.visionReady) {
+      const nextVision = { ...current.vision, visionReady };
+      current = {
+        ...current,
+        vision: nextVision,
+      };
+      visionKey = [
+        nextVision.visionReady,
+        nextVision.authorizationReady,
+        ...nextVision.targetNames,
+      ].join("|");
+      syncVision();
+    }
+    if (!status.model && current.vision && current.vision.visionReady) {
+      current = { ...current, vision: { ...current.vision, visionReady: false } };
+      syncVision();
+    }
+  }
+
+  return { el, update, refresh: refreshVisionContext };
 }
 
 export function createEmptyView(ctx: ViewContext): ViewInstance {

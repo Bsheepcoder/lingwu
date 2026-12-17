@@ -38,6 +38,11 @@ export interface LifecycleActor {
   name?: string;
 }
 
+export interface LifecycleScope {
+  actorId?: string;
+  observers?: LifecycleObserverPreferences;
+}
+
 const MAX_EVENTS = 80;
 const MAX_TEXT = 240;
 const OBSERVER_STAGES: readonly LifecycleObserverStage[] = [
@@ -125,14 +130,12 @@ const OPERATION_TITLE: Record<ModelCallEvent["operation"], string> = {
 export class LifecycleStore {
   private events: LifecycleEventView[] = [];
   private nextId = 1;
-  private observing: LifecycleObservationView | undefined;
-  private totals = {
-    calls: 0,
-    promptTokens: 0,
-    completionTokens: 0,
-    totalTokens: 0,
-  };
-  private updatedAt = 0;
+  private readonly observing = new Map<string, LifecycleObservationView>();
+  private readonly totals = new Map<
+    string,
+    { calls: number; promptTokens: number; completionTokens: number; totalTokens: number }
+  >();
+  private readonly updatedAt = new Map<string, number>();
 
   constructor(private readonly now: () => number = () => Date.now()) {}
 
@@ -159,7 +162,8 @@ export class LifecycleStore {
       ...(usageOf(input.usage) ? { usage: usageOf(input.usage) } : {}),
     };
     this.events = [event, ...this.events].slice(0, MAX_EVENTS);
-    this.updatedAt = at;
+    const scope = input.actorId ?? actor?.id ?? "";
+    this.updatedAt.set(scope, at);
     return { ...event, ...(event.usage ? { usage: { ...event.usage } } : {}) };
   }
 
@@ -168,12 +172,20 @@ export class LifecycleStore {
     actor?: LifecycleActor,
     model?: string,
   ): LifecycleEventView {
+    const scope = actor?.id ?? "";
     const usage = usageOf(call.usage);
     if (usage) {
-      this.totals.calls += 1;
-      this.totals.promptTokens += usage.promptTokens;
-      this.totals.completionTokens += usage.completionTokens;
-      this.totals.totalTokens += usage.totalTokens;
+      const totals = this.totals.get(scope) ?? {
+        calls: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+      };
+      totals.calls += 1;
+      totals.promptTokens += usage.promptTokens;
+      totals.completionTokens += usage.completionTokens;
+      totals.totalTokens += usage.totalTokens;
+      this.totals.set(scope, totals);
     }
     const detail = call.ok
       ? usage
@@ -194,24 +206,31 @@ export class LifecycleStore {
     );
   }
 
-  observe(observation: LifecycleObservationView): void {
-    this.observing = {
+  observe(observation: LifecycleObservationView, actorId = ""): void {
+    this.observing.set(actorId, {
       ...observation,
       ...(clean(observation.targetName) ? { targetName: clean(observation.targetName) } : {}),
       summary: clean(observation.summary) ?? "已取得窗口画面",
-    };
-    this.updatedAt = this.now();
+    });
+    this.updatedAt.set(actorId, this.now());
   }
 
-  status(prefs: LifecycleObserverPreferences = {}): LifecycleStatus {
+  status(
+    prefs: LifecycleObserverPreferences = {},
+    scope?: LifecycleScope,
+  ): LifecycleStatus {
     const now = this.now();
-    if (this.observing && this.observing.expiresAt <= now) {
-      this.observing = undefined;
+    const scoped = scope?.actorId !== undefined;
+    const scopedKey = scope?.actorId ?? "";
+    const observerPrefs = prefs;
+    for (const [key, observation] of this.observing) {
+      if (observation.expiresAt <= now) this.observing.delete(key);
     }
     const visibleEvents = this.events
       .filter((event) => {
+        if (scope?.actorId !== undefined && event.actorId !== scope.actorId) return false;
         const stage = STAGE_OBSERVER[event.stage];
-        return !stage || prefs[stage]?.enabled !== false;
+        return !stage || observerPrefs[stage]?.enabled !== false;
       })
       .map((event) => {
         const stage = STAGE_OBSERVER[event.stage];
@@ -219,16 +238,20 @@ export class LifecycleStore {
           ...event,
           ...(event.usage ? { usage: { ...event.usage } } : {}),
         };
-        if (stage && prefs[stage]?.detail === "summary") {
+        if (stage && observerPrefs[stage]?.detail === "summary") {
           delete copy.detail;
           delete copy.reason;
         }
         return copy;
       });
     const observers: LifecycleObserverView[] = OBSERVER_STAGES.map((stage) => {
-      const events = this.events.filter((event) => STAGE_OBSERVER[event.stage] === stage);
+      const events = this.events.filter(
+        (event) =>
+          (scope?.actorId === undefined || event.actorId === scope.actorId) &&
+          STAGE_OBSERVER[event.stage] === stage,
+      );
       const latest = events[0];
-      const pref = prefs[stage];
+      const pref = observerPrefs[stage];
       return {
         stage,
         ...OBSERVER_META[stage],
@@ -243,21 +266,42 @@ export class LifecycleStore {
           : {}),
       };
     });
+    const activeObservation = scoped
+      ? this.observing.get(scopedKey)
+      : [...this.observing.values()].sort((a, b) => b.observedAt - a.observedAt)[0];
+    const totals = scoped
+      ? (this.totals.get(scopedKey) ?? {
+          calls: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+        })
+      : [...this.totals.values()].reduce(
+          (sum, item) => ({
+            calls: sum.calls + item.calls,
+            promptTokens: sum.promptTokens + item.promptTokens,
+            completionTokens: sum.completionTokens + item.completionTokens,
+            totalTokens: sum.totalTokens + item.totalTokens,
+          }),
+          { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        );
     return {
       events: visibleEvents,
       observers,
-      totals: { ...this.totals },
-      ...(this.observing
+      totals,
+      ...(activeObservation
         ? {
             observing: {
-              ...this.observing,
-              ...(this.observing.targetName
-                ? { targetName: this.observing.targetName }
+              ...activeObservation,
+              ...(activeObservation.targetName
+                ? { targetName: activeObservation.targetName }
                 : {}),
             },
           }
         : {}),
-      updatedAt: this.updatedAt,
+      updatedAt: scoped
+        ? (this.updatedAt.get(scopedKey) ?? 0)
+        : Math.max(0, ...this.updatedAt.values()),
     };
   }
 }

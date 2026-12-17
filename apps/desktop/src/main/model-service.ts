@@ -45,7 +45,7 @@ import {
   parseModelConfigInput,
   parseModelImage,
 } from "./model-target";
-import type { ModelConfigView } from "../shared/model";
+import type { ModelConfigView, ModelImageInput } from "../shared/model";
 
 interface PersistedCheck {
   status: "verified" | "failed";
@@ -596,7 +596,11 @@ export class ModelService {
    * 角色对话：只有文本能力通过检查才发起请求；不带工具、不读取文件。
    * 调用方负责限定消息长度与历史条数。
    */
-  async chat(messages: readonly ChatTurn[], signal?: AbortSignal): Promise<ModelChatResult> {
+  async chat(
+    messages: readonly ChatTurn[],
+    signal?: AbortSignal,
+    image?: ModelImageInput,
+  ): Promise<ModelChatResult> {
     if (!Array.isArray(messages) || messages.length === 0) {
       throw new ModelInputError("对话消息不能为空");
     }
@@ -607,6 +611,25 @@ export class ModelService {
         message: "文本能力尚未通过检查，请先在设置 → 模型里验证",
       };
     }
+    if (image) {
+      if (this.checks.vision?.status !== "verified") {
+        return {
+          ok: false,
+          code: "unavailable",
+          message: "视觉能力尚未通过检查，无法查看页面",
+        };
+      }
+      try {
+        image = parseModelImage(image);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "页面图片格式无效";
+        return {
+          ok: false,
+          code: "invalid_response",
+          message,
+        };
+      }
+    }
     const prepared = await this.snapshotTarget(false);
     if (!prepared.ok) {
       return { ok: false, code: "unavailable", message: prepared.message };
@@ -615,6 +638,7 @@ export class ModelService {
       messages,
       { config: prepared.config, credential: prepared.credential },
       signal,
+      image,
     );
     this.noteCall("chat", result);
     if (this.generation !== prepared.generation) {

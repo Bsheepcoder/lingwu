@@ -45,6 +45,9 @@ const composerNote = document.getElementById("composer-note") as HTMLSpanElement
 const composerClose = document.getElementById("composer-close") as HTMLButtonElement;
 const composerLog = document.getElementById("composer-log") as HTMLDivElement;
 const composerStatus = document.getElementById("composer-status") as HTMLDivElement;
+const composerVision = document.getElementById("composer-vision") as HTMLDivElement;
+const composerVisionToggle = document.getElementById("composer-vision-toggle") as HTMLButtonElement;
+const composerVisionState = document.getElementById("composer-vision-state") as HTMLSpanElement;
 const composerForm = document.getElementById("composer-form") as HTMLFormElement;
 const composerInput = document.getElementById("composer-input") as HTMLTextAreaElement;
 const composerSend = document.getElementById("composer-send") as HTMLButtonElement;
@@ -594,6 +597,26 @@ let typingCancel: (() => void) | undefined;
 /** 已落定的会话消息；逐字更新只改最后一条的文本。 */
 let chatMessages: ChatMessageView[] = [];
 let chatContextKey = "";
+let composerVisionReady = false;
+let composerVisionAuthorized = false;
+let composerVisionTarget = "";
+let composerIncludeScreen = false;
+
+function syncComposerVision(): void {
+  const available = composerVisionReady && composerVisionAuthorized;
+  if (!available) composerIncludeScreen = false;
+  composerVisionToggle.disabled = !available || composerBusy || composerInput.disabled;
+  composerVisionToggle.setAttribute("aria-pressed", String(composerIncludeScreen));
+  composerVision.dataset.on = String(composerIncludeScreen);
+  composerVision.dataset.ready = String(available);
+  composerVisionState.textContent = !composerVisionReady
+    ? "需要先完成看图测试"
+    : !composerVisionAuthorized
+      ? "需要在面板「能力 → 授权」选择页面"
+      : composerVisionTarget
+        ? `发送时查看 · ${composerVisionTarget}`
+        : "发送时查看当前页面";
+}
 
 async function openComposer(): Promise<void> {
   if (composerOpen) return;
@@ -637,6 +660,11 @@ function closeComposer(): void {
 
 function wireComposer(): void {
   composerClose.addEventListener("click", () => closeComposer());
+  composerVisionToggle.addEventListener("click", () => {
+    if (composerVisionToggle.disabled) return;
+    composerIncludeScreen = !composerIncludeScreen;
+    syncComposerVision();
+  });
 
   composerForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -682,6 +710,7 @@ function setComposerBusy(next: boolean): void {
   composerSend.disabled = next || composerInput.disabled;
   composerStatus.dataset.state = next ? "typing" : "idle";
   composerStatus.setAttribute("aria-hidden", next ? "false" : "true");
+  syncComposerVision();
 }
 
 /** 用已落定的消息整体重画。 */
@@ -735,6 +764,10 @@ function applyChat(view: PetChatView): void {
     : "先在面板「设置 → 模型」通过文本检查";
   composerInput.disabled = !view.modelReady;
   composerSend.disabled = !view.modelReady || composerBusy;
+  composerVisionReady = Boolean(view.vision?.visionReady);
+  composerVisionAuthorized = Boolean(view.vision?.authorizationReady);
+  composerVisionTarget = view.vision?.targetNames[0] ?? "";
+  syncComposerVision();
 
   chatMessages = view.messages;
   if (view.messages.length === 0) {
@@ -836,15 +869,26 @@ async function sendComposerMessage(): Promise<void> {
   setComposerBusy(true);
 
   try {
-    const result = await bridge.sendChat(value);
+    const result = await bridge.sendChat({ text: value, includeScreen: composerIncludeScreen });
     if (result.chat) applyChat(result.chat);
     if (result.ok) {
+      if (result.includedScreen) {
+        composerNote.textContent = `本轮已查看「${result.screenTargetName ?? "当前页面"}」`;
+      }
       typeOutLastMessage();
     } else {
       composerNote.textContent = result.message ?? "这次没有回复";
+      if (composerIncludeScreen) {
+        composerIncludeScreen = false;
+        syncComposerVision();
+      }
     }
   } catch (error) {
     composerNote.textContent = `发送失败：${error instanceof Error ? error.message : String(error)}`;
+    if (composerIncludeScreen) {
+      composerIncludeScreen = false;
+      syncComposerVision();
+    }
   } finally {
     if (!typingCancel) setComposerBusy(false);
   }
