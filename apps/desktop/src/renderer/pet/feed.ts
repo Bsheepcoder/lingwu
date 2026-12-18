@@ -19,7 +19,8 @@ class DropInputError extends Error {}
 function sameRole(first: RoleStamp | undefined, second: RoleStamp | undefined): boolean {
   return first?.roleId === second?.roleId &&
     first?.activationEpoch === second?.activationEpoch &&
-    first?.profileRevision === second?.profileRevision;
+    first?.profileRevision === second?.profileRevision &&
+    first?.runtimeNonce === second?.runtimeNonce;
 }
 
 function imageMime(file: File): FeedImageMime | undefined {

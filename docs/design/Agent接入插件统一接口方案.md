@@ -36,7 +36,7 @@ export interface AgentConnectionPlugin {
 
 - `descriptor`：插件类型（`observer` / `reporter`）、说明、观察位置或安装步骤、声明动作、动作文案、能力（`approvals` / `cancel-session`）。
 - `inspect`：读取本插件状态；返回统一字段（状态文案、安装/连接态、版本、最新版本、可更新、待外部安装/重启、错误、审批、是否可终止会话）。插件内部自行决定读哪个文件、调哪个桥接或服务。
-- `prepare`：首次连接时按需安装；观察器准备本机接入，open-vetta 下载并校验 `.vettapkg`。失败不写安装账本，也不改链接。
+- `prepare`：首次连接时按需准备本机观察器；失败不写安装账本，也不改链接。open-vetta 是 `prompt` 模式，不调用 `prepare`，启用后只等待 Agent 侧安装并握手，通过 `copy-prompt` 单独提供安装提示词，不在灵坞本机下载或写入 `.vettapkg`。
 - `execute`：执行该插件声明的增强动作（检查、下载/安装桥接、打开等）；`link` / `unlink` / `uninstall` 由安装生命周期总控处理，不进入插件通用动作分发。
 - `uninstall`：卸载本机插件资源；总控会先断开并停止适配器，再删除安装账本。
 
@@ -81,7 +81,7 @@ IPC `agents:plugin-action` 只调用这个分发器，主进程不再维护按 A
 |---|---|---|---|---|
 | DeepSeek Harness | `observer` | `plugins/deepseek-harness.ts`：按需安装本机观察插件，只读 `~/.dsh/storages/session_projcache/sessions`，可选 `lingwu-plugin-dsh` 桥接增强 | `link` / `unlink` / `uninstall` / `check` / `install` / `open` / `cancel-session` | 本地 profile + `DshBridgeClient` 实时快照 |
 | Codex | `observer` | `plugins/observer.ts`（默认）：按需安装本机观察插件，只读 `~/.codex/sessions/rollout-*.jsonl` | `link` / `unlink` / `uninstall` | 适配器文件观察状态 |
-| open-vetta | `reporter` | `plugins/open-vetta.ts`：按需下载校验 `lingwu-plugin-vetta` 安装包，再在 Vetta 宿主安装后主动上报 | `link` / `unlink` / `uninstall` / `check` / `install` / `open-folder` | 仅信插件握手返回的版本 + Release 清单 |
+| open-vetta | `reporter` | `plugins/open-vetta.ts`：复制安装提示词，由 Agent 按仓库说明获取 `lingwu-plugin-vetta`、在 Vetta 宿主安装后主动上报 | `link` / `unlink` / `uninstall` / `check` / `copy-prompt` | 仅信插件握手返回的版本 + Release 清单 |
 
 边界：
 

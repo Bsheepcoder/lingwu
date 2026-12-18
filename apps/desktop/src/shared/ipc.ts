@@ -6,12 +6,16 @@
 
 import type {
   AgentConfidence,
+  AgentCatalogSnapshot,
+  AgentRecommendationRequest,
+  AgentRecommendationResult,
   PersonaPreset,
   PersonaProfile,
   PersonaTraitKey,
   PersonaTraits,
   PersonaType,
   UnifiedState,
+  WorkRunStatus,
 } from "@desktop-pet/core";
 import type { AgentIconDataUrl } from "./agent-icons";
 import type { PerceptionSnapshot, PlacementCommand } from "./perception";
@@ -58,6 +62,18 @@ import type {
 } from "./model";
 
 export type { UnifiedState };
+export type {
+  AgentCatalogEntry,
+  AgentCatalogItem,
+  AgentCatalogSnapshot,
+  AgentCost,
+  AgentDataPolicy,
+  AgentLocalFact,
+  AgentPlatform,
+  AgentRecommendationCandidate,
+  AgentRecommendationResult,
+  AgentRecommendationRequest,
+} from "@desktop-pet/core";
 export type { AgentIconDataUrl } from "./agent-icons";
 export type { PerceptionSnapshot, PlacementCommand } from "./perception";
 export type {
@@ -107,6 +123,7 @@ export interface RoleStamp {
   readonly roleId: string;
   readonly activationEpoch: number;
   readonly profileRevision: number;
+  readonly runtimeNonce: string;
 }
 
 /** 主 → 桌宠页：唯一的状态入口。 */
@@ -518,6 +535,23 @@ export interface AgentStatus {
   /** 接入插件目录：观察者插件与主动上报插件统一成一张列表。 */
   plugins: AgentPluginView[];
 }
+
+export interface AgentRecommendationInput extends AgentRecommendationRequest {
+  expectedRoleStamp: RoleStamp;
+}
+
+export interface WorkHistoryRunView {
+  title: string;
+  status: WorkRunStatus;
+  updatedAt: number;
+  reconcileRequired: boolean;
+  chargeStatus?: "pending" | "disputed" | "settled" | "released";
+}
+
+export type WorkHistoryResult =
+  | { kind: "ready"; roleStamp: RoleStamp; runs: WorkHistoryRunView[]; totalRuns: number; globalActiveRuns: number }
+  | { kind: "role-changed" }
+  | { kind: "error" };
 
 /**
  * 接入插件的两类形态。
@@ -1558,6 +1592,13 @@ export interface DebugBridge {
   setAgentLink(adapterId: string | null): Promise<DebugStatus>;
   /** 兼容旧调用：等价于 setAgentLink(id) / 断开当前 id。 */
   setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus>;
+  /** 读取有来源的 Agent 产品目录，并叠加当前本机连接事实。 */
+  getAgentCatalog(): Promise<AgentCatalogSnapshot>;
+  /** 按任务硬约束推荐可了解或可手动交接的 Agent。 */
+  recommendAgents(input: AgentRecommendationInput): Promise<AgentRecommendationResult>;
+  /** 只把用户编辑后的任务说明写入剪贴板，不创建任务或改变 Agent 连接。 */
+  copyAgentTaskDraft(text: string, expectedRoleStamp: RoleStamp): Promise<AgentCommandResult>;
+  getWorkHistory?(expectedRoleStamp: RoleStamp): Promise<WorkHistoryResult>;
   /**
    * 执行某个 Agent 插件声明的动作（检查更新、复制提示词、安装、打开、终止会话）。
    * 主进程按 pluginId 路由到各 Agent 自己的实现，面板与 IPC 契约保持统一。

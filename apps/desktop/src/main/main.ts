@@ -32,6 +32,7 @@ import {
   BUILTIN_ACTIONS,
   UNIFIED_STATES,
   isPersonaType,
+  normalizeAgentRecommendationRequest,
   type AuthorizationScope,
   type AuthorizationUsage,
   type OneTimeAuthorization,
@@ -107,6 +108,11 @@ import {
   FEED_MAX_IMAGE_BYTES,
 } from "../shared/feed";
 import { createAgentHost } from "./agents";
+import {
+  agentChatContextSummary,
+  buildAgentChatContext,
+  type AgentChatContext,
+} from "./agents/chat-context";
 import { buildAgentPlugins } from "./agents/plugin-view";
 import { AgentPluginLifecycle } from "./agents/plugin-lifecycle";
 import { AgentPluginStore } from "./agents/plugin-store";
@@ -118,6 +124,15 @@ import {
 import { DshBridgeClient } from "./agents/dsh-bridge";
 import { DshPluginService } from "./agents/dsh-plugin";
 import { PluginVettaService, removeLegacyPluginDownloads } from "./agents/plugin-vetta";
+import {
+  agentPlatformForNode,
+  buildHostAgentCatalogSnapshot,
+  recommendHostAgents,
+} from "./work/agent-catalog";
+import { validateAgentTaskDraftText } from "./work/agent-task-draft";
+import { TaskLedgerStore, workLedgerPath } from "./work/task-ledger-store";
+import { WorkExecutionService } from "./work/work-execution-service";
+import { buildWorkHistory } from "./work/work-history";
 import { loadSkillResource, skillWithCharacterContext } from "./character-skill";
 import { buildAgentBubble } from "../shared/bubble";
 import { createCharacterScaffold, createRepoFromCharacter, validateScaffoldInput } from "./character-scaffold";
@@ -169,6 +184,7 @@ import type {
   AgentStatus,
   PersonaStudioStatus,
   RoleStamp,
+  WorkHistoryResult,
 } from "../shared/ipc";
 import type { ModelImageInput, ModelStatus } from "../shared/model";
 import { parseRepoAddress } from "../shared/repo-address";
@@ -569,6 +585,13 @@ function boot(): void {
     beforeRemove: (id) => authorizations.revokeObservations(id),
     onMirrorError: (error) => diagnostics.error("character-selection-mirror", error),
   });
+  const work = new WorkExecutionService({
+    store: new TaskLedgerStore(workLedgerPath(userData), ({ event }) => diagnostics.error(event)),
+    guard: {
+      currentRole: () => roles.isChanging() ? undefined : roles.current()?.stamp,
+      authorize: () => ({ ok: false, reason: "尚无已核验执行器" }),
+    },
+  });
   const currentRole = () => roles.current()?.role;
   const currentRoleId = (): string => {
     const role = roles.current();
@@ -624,11 +647,18 @@ function boot(): void {
     };
   };
 
+  let agentChatContextProvider: (() => AgentChatContext | undefined) | undefined;
+  const currentAgentInfo = (): string[] => {
+    const info = systemFacts.snapshot().map((fact) => fact.summary);
+    const summary = agentChatContextSummary(agentChatContextProvider?.());
+    return summary ? [...info, summary] : info;
+  };
   const currentActor = (includeFacts = true): ChatActor | undefined => {
     const view = host.getView();
     const active = roles.current();
     if (!view || !active?.persona || roles.isChanging()) return undefined;
     const { role, persona, identity } = active;
+    const agentContext = includeFacts ? agentChatContextProvider?.() : undefined;
     return {
       characterId: role.id,
       personaId: persona.id,
@@ -638,6 +668,7 @@ function boot(): void {
       personaName: persona.name,
       personaType: personaType(persona.profile),
       ...(includeFacts ? { facts: systemFacts.snapshot().map((fact) => fact.summary) } : {}),
+      ...(agentContext ? { agentContext } : {}),
       identity: {
         ...(identity ? { name: identity.name } : {}),
         ...(identity?.title ? { title: identity.title } : {}),
@@ -1119,7 +1150,7 @@ function boot(): void {
         personaType: actor.personaType ?? "—",
         ...(actor.identity?.name ? { identityName: actor.identity.name } : {}),
         ...(actor.identity?.title ? { identityTitle: actor.identity.title } : {}),
-        info: systemFacts.snapshot().map((fact) => fact.summary),
+        info: currentAgentInfo(),
       },
       vision: {
         visionReady: status.capabilities.vision.status === "verified",
@@ -1707,6 +1738,7 @@ function boot(): void {
       copyText: (text) => clipboard.writeText(text),
     },
   });
+  agentChatContextProvider = () => buildAgentChatContext(agents.status());
   const syncDshBridge = (): void => {
     const current = agents.status();
     if (current.enabled && current.linkedAdapterId === "deepseek-harness") dshBridge.start();
@@ -1738,31 +1770,83 @@ function boot(): void {
    * 插件 inspect 会读磁盘（DSH profile / 插件事务恢复），状态推送又可能在一次交互里
    * 连续触发多次，所以短 TTL（500ms）复用最近一次结果；切换链接/插件动作会显式作废。
    */
-  let agentPluginsCache: { at: number; pending: Promise<AgentStatus["plugins"]> } | undefined;
+  let agentPluginsCache:
+    | { at: number; generation: number; pending: Promise<AgentStatus["plugins"]> }
+    | undefined;
+  let agentPluginsLatest:
+    | { plugins: AgentStatus["plugins"]; observedAt: number }
+    | undefined;
+  let agentPluginsGeneration = 0;
   const invalidateAgentPlugins = (): void => {
+    agentPluginsGeneration += 1;
     agentPluginsCache = undefined;
   };
-  const agentStateWithPlugins = async (): Promise<AgentStatus> => {
-    const now = Date.now();
-    if (!agentPluginsCache || now - agentPluginsCache.at >= 500) {
-      agentPluginsCache = {
-        at: now,
-        pending: buildAgentPlugins({
-          agents: agents.status(),
-          definitions: agents.pluginDefinitions(),
-          isPluginInstalled: (id) => agentPluginLifecycle.isInstalled(id),
-        }),
-      };
-    }
-    const cache = agentPluginsCache;
-    const plugins = await cache.pending;
-    const latest = agents.status();
-    if (cache !== agentPluginsCache) return latest;
-    return { ...latest, plugins: plugins.map(plugin => ({
+  const mergeAgentPlugins = (
+    state: AgentStatus,
+    plugins: AgentStatus["plugins"],
+  ): AgentStatus => ({
+    ...state,
+    plugins: plugins.map((plugin) => ({
       ...plugin,
-      sessions: latest.sessions.filter(session => session.adapterId === plugin.id)
-        .sort((left, right) => Number(right.active) - Number(left.active) || right.updatedAt - left.updatedAt),
-    })) };
+      sessions: state.sessions
+        .filter((session) => session.adapterId === plugin.id)
+        .sort(
+          (left, right) =>
+            Number(right.active) - Number(left.active) || right.updatedAt - left.updatedAt,
+        ),
+    })),
+  });
+  /**
+   * 取一次有效插件观察。显式刷新始终重新 inspect；普通状态推送在 500ms 内复用。
+   * 观察进行期间若发生连接/安装变更，丢弃旧结果并重新读取，不把延迟完成当作当前事实。
+   */
+  const observeAgentPlugins = async (
+    fresh: boolean,
+  ): Promise<{ plugins: AgentStatus["plugins"]; observedAt: number } | undefined> => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const now = Date.now();
+      if (fresh || !agentPluginsCache || now - agentPluginsCache.at >= 500) {
+        agentPluginsCache = {
+          at: now,
+          generation: agentPluginsGeneration,
+          pending: buildAgentPlugins({
+            agents: agents.status(),
+            definitions: agents.pluginDefinitions(),
+            isPluginInstalled: (id) => agentPluginLifecycle.isInstalled(id),
+          }),
+        };
+      }
+      const cache = agentPluginsCache;
+      let plugins: AgentStatus["plugins"];
+      try {
+        plugins = await cache.pending;
+      } catch (error) {
+        if (cache === agentPluginsCache) agentPluginsCache = undefined;
+        throw error;
+      }
+      if (cache !== agentPluginsCache || cache.generation !== agentPluginsGeneration) {
+        continue;
+      }
+      const observation = { plugins, observedAt: Date.now() };
+      agentPluginsLatest = observation;
+      return observation;
+    }
+    return fresh ? undefined : agentPluginsLatest;
+  };
+  const agentStateWithPlugins = async (fresh = false): Promise<AgentStatus> => {
+    const observed = await observeAgentPlugins(fresh);
+    const latest = agents.status();
+    return observed ? mergeAgentPlugins(latest, observed.plugins) : latest;
+  };
+  const agentWorkState = async (
+    fresh = false,
+  ): Promise<{ state: AgentStatus; observedAt: number }> => {
+    const observed = await observeAgentPlugins(fresh);
+    if (!observed) throw new Error("未能读取 Agent 接入状态，请稍后重试");
+    return {
+      state: mergeAgentPlugins(agents.status(), observed.plugins),
+      observedAt: observed.observedAt,
+    };
   };
 
   // 应用本体自动更新：GitHub Releases（Bsheepcoder/lingwu）。
@@ -3601,6 +3685,68 @@ function boot(): void {
     await panel?.pushStatus();
     return status();
   });
+
+  ipcMain.handle("agents:catalog", async () => {
+    const { state: agentState, observedAt } = await agentWorkState(true);
+    return buildHostAgentCatalogSnapshot({
+      now: Date.now(),
+      platform: agentPlatformForNode(process.platform),
+      status: agentState,
+      plugins: agentState.plugins,
+      pluginsObservedAt: observedAt,
+    });
+  });
+
+  ipcMain.handle("work:history", async (_event, expected: unknown): Promise<WorkHistoryResult> => {
+    const stamp = roles.current()?.stamp;
+    if (!stamp || !roles.isCurrent(expected)) return { kind: "role-changed" };
+    try {
+      const projection = await work.readProjection(stamp);
+      if (!projection.ok || !roles.isCurrent(stamp)) return { kind: "role-changed" };
+      return buildWorkHistory(stamp, projection.value);
+    } catch {
+      return { kind: roles.isCurrent(stamp) ? "error" : "role-changed" };
+    }
+  });
+
+  ipcMain.handle("agents:recommend", async (_e, raw: unknown) => {
+    const expected =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as { expectedRoleStamp?: unknown }).expectedRoleStamp
+        : undefined;
+    roles.requireCurrent(expected);
+    const request = normalizeAgentRecommendationRequest(raw);
+    if (!request) throw new Error("推荐条件不合法，请检查任务、范围与预算");
+    const { state: agentState, observedAt } = await agentWorkState();
+    roles.requireCurrent(expected);
+    return recommendHostAgents({
+      request,
+      now: Date.now(),
+      platform: agentPlatformForNode(process.platform),
+      status: agentState,
+      plugins: agentState.plugins,
+      pluginsObservedAt: observedAt,
+    });
+  });
+
+  ipcMain.handle(
+    "agents:copy-task-draft",
+    async (_e, text: unknown, expected: unknown) => {
+      roles.requireCurrent(expected);
+      const invalid = validateAgentTaskDraftText(text);
+      if (invalid) return { ok: false, message: invalid };
+      roles.requireCurrent(expected);
+      try {
+        await clipboard.writeText(text as string);
+      } catch (error) {
+        return {
+          ok: false,
+          message: `复制任务说明失败：${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+      return { ok: true, message: "已复制任务说明；未创建任务，也未发送给 Agent" };
+    },
+  );
 
   ipcMain.handle(
     "agents:plugin-action",

@@ -76,8 +76,10 @@ import {
 } from "./components";
 import { parseRepoAddress, repoAddressOf } from "../../shared/repo-address";
 import { desktopBounds, type PetPresence } from "../../shared/perception";
+import { createAgentRecommendView } from "./agent-recommend-view";
 import { createLibraryView as createLibraryViewImpl } from "./library-view";
 import { createTypewriter } from "./typewriter";
+import { createWorkHistoryView } from "./work-history-view";
 
 export interface ViewContext {
   bridge: DebugBridge;
@@ -96,6 +98,7 @@ export interface ViewContext {
 export interface ViewInstance {
   el: HTMLElement;
   update: (status: DebugStatus) => void;
+  deactivate?: () => void;
   openSection?: (section: string) => void;
   hasUnsavedDrafts?: () => boolean;
   flushDrafts?: () => Promise<boolean>;
@@ -2055,15 +2058,26 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
  */
 export function createPluginsView(ctx: ViewContext): ViewInstance {
   const el = makeView("plugins");
+  type AgentPageTab = "connect" | "recommend" | "work";
+  let activeTab: AgentPageTab = "connect";
+  const recommendView = createAgentRecommendView(ctx);
+  const workHistoryView = createWorkHistoryView(ctx.bridge, () => {
+    switchTab("recommend");
+    tabs.el.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus();
+  });
   const refresh = button({
     label: "刷新状态",
     variant: "field",
     icon: "repeat",
-    onClick: () => void refreshStatus(),
+    onClick: () => {
+      if (activeTab === "recommend") void recommendView.refresh();
+      else if (activeTab === "work") void workHistoryView.refresh();
+      else void refreshStatus();
+    },
   });
   const header = pageHeader({
-    title: "Agent 接入",
-    note: "同一时间只链接一个 Agent",
+    title: "Agent",
+    note: "接入 · 只读选型",
     actions: refresh,
   });
   const body = h("div", { class: "view-scroll plugin-body" });
@@ -2073,13 +2087,64 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     role: "status",
     hidden: true,
   });
-  el.append(header.el, feedback, body);
+  const connectPane = h("div", {
+    class: "agent-pane",
+    dataset: { agentPane: "connect" },
+  });
+  connectPane.append(feedback, body);
+  const tabs = segmented<AgentPageTab>({
+    value: "connect",
+    ariaLabel: "Agent 页面",
+    options: [
+      { value: "connect", label: "接入" },
+      { value: "recommend", label: "帮我选" },
+      { value: "work", label: "委托记录" },
+    ],
+    onChange: (next) => switchTab(next),
+  });
+  tabs.el.classList.add("segmented-fit");
+  const tabBar = h("div", { class: "agent-page-tabs" }, tabs.el);
+  recommendView.el.hidden = true;
+  el.append(header.el, tabBar, connectPane, recommendView.el, workHistoryView.el);
 
   let selected: string | undefined;
   let sig = "";
   let current: DebugStatus | undefined;
   let pendingAction: { pluginId: string; action: string } | undefined;
   let listScroll = 0;
+
+  function switchTab(next: AgentPageTab): void {
+    if (activeTab === next) return;
+    activeTab = next;
+    tabs.set(next);
+    const recommend = next === "recommend";
+    const work = next === "work";
+    connectPane.hidden = next !== "connect";
+    recommendView.el.hidden = !recommend;
+    recommendView.setActive(recommend);
+    workHistoryView.el.hidden = !work;
+    workHistoryView.setActive(work && !el.hidden);
+    feedback.hidden = next !== "connect" || !feedback.textContent;
+    const label = refresh.querySelector<HTMLSpanElement>("span");
+    if (label) label.textContent = recommend ? "刷新目录" : work ? "刷新记录" : "刷新状态";
+    refresh.setAttribute(
+      "aria-label",
+      recommend ? "刷新 Agent 目录" : work ? "刷新委托记录" : "刷新 Agent 接入状态",
+    );
+    if (recommend) {
+      header.setNote("只读选型 · 只复制说明，不连接、不派单");
+      if (current) recommendView.update(current);
+      void recommendView.refresh();
+    } else if (work) {
+      header.setNote("当前数字人的委托记录");
+    } else if (current) {
+      sig = "";
+      render(current);
+    } else {
+      header.setNote("尚未初始化");
+    }
+  }
+
   const setFeedback = (text: string, error = false): void => {
     feedback.textContent = text;
     feedback.hidden = !text;
@@ -2285,6 +2350,8 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
 
   const render = (status: DebugStatus): void => {
     current = status;
+    recommendView.update(status);
+    if (activeTab !== "connect") return;
     const agents = status.agents;
     const linkedId = agents?.linkedAdapterId ?? null;
     const chosen = selected ? agents?.plugins.find((plugin) => plugin.id === selected) : undefined;
@@ -2626,7 +2693,20 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     }
   };
 
-  return { el, update: (status) => render(status) };
+  return {
+    el,
+    update: (status) => {
+      workHistoryView.update(status.roleStamp);
+      workHistoryView.setActive(activeTab === "work");
+      render(status);
+    },
+    deactivate: () => workHistoryView.setActive(false),
+    openSection: (section) => {
+      if (section === "recommend" || section === "choose") switchTab("recommend");
+      else if (section === "connect") switchTab("connect");
+      else if (section === "work") switchTab("work");
+    },
+  };
 }
 
 type PluginBadgeTone = "default" | "accent" | "muted" | "warning";
@@ -6246,6 +6326,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   let memoryRevision: number | undefined;
   let visionRefreshSequence = 0;
   let visionKey = "";
+  let contextKey = "";
   let visionRefreshInFlight = false;
   const maxChars = 2000;
   const sendLabel = send.querySelector("span")!;
@@ -6397,6 +6478,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         return;
       }
       applyVision(view);
+      applyContext(view.context);
     } catch {
       /* 授权刷新失败不覆盖当前会话；发送时仍会由主进程重新校验。 */
     } finally {
@@ -6550,12 +6632,11 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     syncVision();
   }
 
-  const render = (view: ChatView, replyId?: string): void => {
-    if (view.memoryRevision !== undefined && memoryRevision !== undefined && view.memoryRevision < memoryRevision) return;
-    current = { ...view };
-    applyVision(view);
-    syncSession();
-    const context = view.context;
+  function applyContext(context: ChatView["context"]): void {
+    const nextKey = JSON.stringify(context ?? null);
+    if (contextKey === nextKey) return;
+    contextKey = nextKey;
+    current = { ...current, context };
     contextBar.replaceChildren();
     contextToggle.hidden = !context;
     if (context) {
@@ -6577,6 +6658,14 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     } else {
       setContextOpen(false);
     }
+  }
+
+  const render = (view: ChatView, replyId?: string): void => {
+    if (view.memoryRevision !== undefined && memoryRevision !== undefined && view.memoryRevision < memoryRevision) return;
+    current = { ...view };
+    applyVision(view);
+    syncSession();
+    applyContext(view.context);
     if (!view.messages.length) return;
     empty.remove();
     const retained = new Set(view.messages.map((message) => message.id));
@@ -6773,6 +6862,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       pendingRoleId = undefined;
       castConfirm.hidden = clearConfirm.hidden = true;
       contextToggle.hidden = true;
+      contextKey = "";
       setContextOpen(false);
       contextBar.replaceChildren();
       followLatest = true;

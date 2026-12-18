@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { PetFeedService } from "../dist/main/pet-feed-service.js";
 import { FEED_MAX_DROP_BYTES, FEED_MAX_DROP_ITEMS } from "../dist/shared/feed.js";
 
-const stamp = { roleId: "first", activationEpoch: 1, profileRevision: 0 };
+const stamp = { roleId: "first", activationEpoch: 1, profileRevision: 0, runtimeNonce: "runtime-1" };
 
 function deferred() {
   let resolve;

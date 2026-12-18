@@ -26,6 +26,7 @@ import {
   DEEPSEEK_HARNESS_ICON,
   OPEN_VETTA_ICON,
 } from "../dist/shared/agent-icons.js";
+import { BUILTIN_AGENT_CATALOG_RAW } from "../dist/shared/agent-catalog-data.js";
 import {
   PERSONA_DIMENSIONS,
   PERSONA_PRESETS,
@@ -489,6 +490,12 @@ const initialStatus = {
       createdAt: NOW - 10_000,
     },
   ],
+  roleStamp: {
+    roleId: "role-dafiyu",
+    activationEpoch: 1,
+    profileRevision: 0,
+    runtimeNonce: "mock-runtime-1",
+  },
   identity: {
     roleId: "role-dafiyu",
     identityId: "identity-1",
@@ -707,6 +714,7 @@ const initialStatus = {
 const preloadSource = `
 const initial = ${JSON.stringify(initialStatus)};
 const characterViews = ${JSON.stringify(characterViews)};
+const agentCatalogEntries = ${JSON.stringify(BUILTIN_AGENT_CATALOG_RAW)};
 const clone = (value) => structuredClone(value);
 const merge = (base, patch) => {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
@@ -757,10 +765,20 @@ let mockChatMessages = [];
 let feedAddedSeq = 0;
 const mockFeeds = new Map([[status.feed.roleId, status.feed]]);
 let finishFeedClipboard;
+let finishAgentCopy;
+let finishAgentCatalog;
+let finishWorkHistory;
 let finishFeedRemove;
 let mockObservation;
 const MOCK_PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const activeRole = () => (status.roleInstances ?? []).find((item) => item.active);
+const bumpedProfileStamp = () =>
+  status.roleStamp
+    ? {
+        ...status.roleStamp,
+        profileRevision: status.roleStamp.profileRevision + 1,
+      }
+    : undefined;
 const mockPersonaProfile = (type) => {
   const preset =
     status.personaStudio?.presets?.find((item) => item.id === type) ||
@@ -806,6 +824,147 @@ const chatVision = () => {
           : "整屏（主显示器）"
         : item.targetName || "已授权窗口",
     ),
+  };
+};
+const roleStampMatches = (expected) =>
+  Boolean(
+    expected &&
+    status.roleStamp &&
+    expected.roleId === status.roleStamp.roleId &&
+    expected.activationEpoch === status.roleStamp.activationEpoch &&
+    expected.profileRevision === status.roleStamp.profileRevision &&
+    expected.runtimeNonce === status.roleStamp.runtimeNonce
+  );
+const mockAgentPlatform = () => {
+  const platform = status.perception?.system?.platform;
+  return platform === "darwin" ? "macos" : platform === "win32" ? "windows" : "linux";
+};
+const mockAgentCatalog = () => {
+  const now = Date.now();
+  const plugins = status.agents?.plugins ?? [];
+  const adapters = status.agents?.adapters ?? [];
+  const enabled = status.agents?.enabled === true;
+  const items = agentCatalogEntries.map((entry) => {
+    const plugin = plugins.find((item) => item.id === entry.id);
+    const adapter = adapters.find((item) => item.id === entry.id);
+    const linked = enabled && status.agents?.linkedAdapterId === entry.id;
+    const connected = linked && (
+      plugin ? plugin.connected === true : adapter?.running === true
+    );
+    return {
+      entry: clone(entry),
+      local: {
+        catalogId: entry.id,
+        connectorSupported: Boolean(plugin || adapter),
+        connectorInstalled: plugin?.installed === true,
+        linked,
+        connected,
+        productInstalled: "unknown",
+        observedAt: now,
+      },
+      stale: false,
+    };
+  });
+  return {
+    schema: 1,
+    revision: "mock-catalog-v1",
+    platform: mockAgentPlatform(),
+    generatedAt: now,
+    items,
+  };
+};
+const mockRecommendAgents = (input) => {
+  if (
+    input.budget &&
+    (typeof input.budget.unit !== "string" || !input.budget.unit.trim())
+  ) {
+    throw new Error("推荐条件不合法：预算必须填写计价单位");
+  }
+  const snapshot = mockAgentCatalog();
+  const required = Array.isArray(input.requiredCapabilities) ? input.requiredCapabilities : [];
+  const excluded = [];
+  const candidates = snapshot.items.flatMap((item) => {
+    const reasons = [];
+    if (!item.entry.platforms.includes(snapshot.platform)) {
+      reasons.push("当前平台不在目录声明的支持范围");
+    }
+    if (required.some((id) => !item.entry.capabilities.some((capability) => capability.id === id))) {
+      reasons.push("缺少所需能力");
+    }
+    if (input.dataScope === "local-only" && item.entry.dataPolicy.kind !== "local-only") {
+      reasons.push("数据去向未核实为仅本机，不能按仅本机推荐");
+    }
+    if (input.budget) reasons.push("费用未知或声明已过期，无法确认是否在预算内");
+    if (input.handoff === "automatic") reasons.push("尚未接通可核验的执行器，不能自动执行");
+    if (reasons.length) {
+      excluded.push({ catalogId: item.entry.id, name: item.entry.name, reasons });
+      return [];
+    }
+    const level = input.handoff === "learn-only" ? "learn-only" : "manual-handoff";
+    const localReason = item.local.linked && item.local.connected
+      ? "当前已链接且已连接；是否执行仍由你在 Agent 中确认"
+      : item.local.connectorSupported
+        ? "支持灵坞接入，当前未连接；连接后可在 Lumi 查看只读进度"
+        : "尚无灵坞观察通道；本次只能手动复制说明";
+    const brief = [
+      \`目标 Agent：\${item.entry.name}\`,
+      "",
+      "任务：",
+      input.task,
+      "",
+      "范围与限制：",
+      "- 本次只生成说明，由你手动复制并交给目标 Agent；Lumi 不会提交、启动、批准、取消或跟踪执行。",
+      "- 开始前请由你在目标 Agent 中确认任务、数据、费用和权限。",
+    ].join("\\n");
+    return [{
+      item,
+      level,
+      reasons: [
+        "目录声明支持当前平台：" + snapshot.platform,
+        localReason,
+        "费用未知，不代表免费",
+      ],
+      limitations: [...item.entry.limitations],
+      taskBrief: brief,
+    }];
+  });
+  const missingRequirements = [];
+  if (input.handoff === "automatic") {
+    missingRequirements.push("阶段④只支持了解或手动复制，尚无已核验的执行器");
+  }
+  if (candidates.length === 0) {
+    for (const entry of excluded) {
+      for (const reason of entry.reasons) {
+        if (!missingRequirements.includes(reason)) missingRequirements.push(reason);
+      }
+    }
+  }
+  candidates.sort((left, right) => {
+    const score = (candidate) =>
+      candidate.item.local.connected
+        ? 0
+        : candidate.item.local.linked
+          ? 1
+          : candidate.item.local.connectorInstalled
+            ? 2
+            : candidate.item.local.connectorSupported
+              ? 3
+              : 4;
+    return score(left) - score(right) || left.item.entry.name.localeCompare(right.item.entry.name);
+  });
+  return {
+    generatedAt: snapshot.generatedAt,
+    platform: snapshot.platform,
+    request: {
+      task: input.task,
+      requiredCapabilities: required,
+      dataScope: input.dataScope,
+      handoff: input.handoff,
+      ...(input.budget ? { budget: input.budget } : {}),
+    },
+    candidates,
+    excluded,
+    missingRequirements,
   };
 };
 
@@ -902,6 +1061,12 @@ const bridge = new Proxy({
         personaName: target.personaName,
         personaType: target.personaType,
         name: target.identityName ?? target.packageName,
+      },
+      roleStamp: {
+        roleId: target.roleId,
+        activationEpoch: (status.roleStamp?.activationEpoch ?? 0) + 1,
+        profileRevision: status.roleStamp?.profileRevision ?? 0,
+        runtimeNonce: status.roleStamp?.runtimeNonce ?? "mock-runtime-1",
       },
       settings: { ...status.settings, characterId: target.packageId },
     };
@@ -1014,6 +1179,7 @@ const bridge = new Proxy({
     const role = activeRole();
     status = {
       ...status,
+      ...(status.roleStamp ? { roleStamp: bumpedProfileStamp() } : {}),
       identity: { ...status.identity, ...patch, updatedAt: Date.now() },
       roleInstances: (status.roleInstances ?? []).map((item) =>
         role && item.roleId === role.roleId
@@ -1040,8 +1206,11 @@ const bridge = new Proxy({
   async updateIdentityProfile(identityId, patch) {
     record("updateIdentityProfile", [identityId, patch]);
     if (behavior.identityUpdateError) throw new Error(behavior.identityUpdateError);
+    const affectsActive =
+      status.identity?.identityId === identityId || activeRole()?.identityId === identityId;
     status = {
       ...status,
+      ...(affectsActive ? { roleStamp: bumpedProfileStamp() } : {}),
       identityProfiles: (status.identityProfiles ?? []).map((item) =>
         item.id === identityId ? { ...item, ...patch, updatedAt: Date.now() } : item,
       ),
@@ -1055,8 +1224,10 @@ const bridge = new Proxy({
   },
   async deleteIdentityProfile(identityId) {
     record("deleteIdentityProfile", [identityId]);
+    const affectsActive = activeRole()?.identityId === identityId;
     status = {
       ...status,
+      ...(affectsActive ? { roleStamp: bumpedProfileStamp() } : {}),
       identityProfiles: (status.identityProfiles ?? []).filter((item) => item.id !== identityId),
       roleInstances: (status.roleInstances ?? []).map((item) =>
         item.identityId === identityId ? { ...item, identityId: undefined, identityName: undefined } : item,
@@ -1068,12 +1239,14 @@ const bridge = new Proxy({
   async bindRoleIdentity(roleId, identityId) {
     record("bindRoleIdentity", [roleId, identityId]);
     const profile = (status.identityProfiles ?? []).find((item) => item.id === identityId);
+    const affectsActive = activeRole()?.roleId === roleId;
     const roles = (status.roleInstances ?? []).map((item) =>
       item.roleId === roleId ? { ...item, identityId: identityId ?? undefined, identityName: profile?.name } : item,
     );
     const active = roles.find((item) => item.active);
     status = {
       ...status,
+      ...(affectsActive ? { roleStamp: bumpedProfileStamp() } : {}),
       roleInstances: roles,
       identity: active ? { ...status.identity, identityId: active.identityId, name: profile?.name, title: profile?.title } : status.identity,
     };
@@ -1203,11 +1376,13 @@ const bridge = new Proxy({
     if (behavior.renamePersonaError) throw new Error(behavior.renamePersonaError);
     const persona = status.personaStudio?.personas.find((item) => item.id === personaId);
     if (persona && name.trim()) persona.name = name.trim();
+    if (activeRole()?.personaId === personaId) status.roleStamp = bumpedProfileStamp();
     emit();
     return snapshot();
   },
   async deletePersona(personaId) {
     record("deletePersona", [personaId]);
+    if (activeRole()?.personaId === personaId) status.roleStamp = bumpedProfileStamp();
     const studio = status.personaStudio;
     if (studio) {
       studio.personas = studio.personas.filter((item) => item.id !== personaId);
@@ -1237,6 +1412,7 @@ const bridge = new Proxy({
         }
       }
     }
+    if (activeRole()?.personaId === update.personaId) status.roleStamp = bumpedProfileStamp();
     emit();
     return snapshot();
   },
@@ -1247,8 +1423,10 @@ const bridge = new Proxy({
   async bindRolePersona(roleId, personaId) {
     record("bindRolePersona", [roleId, personaId]);
     const persona = status.personaStudio?.personas.find((item) => item.id === personaId);
+    const affectsActive = activeRole()?.roleId === roleId;
     status = {
       ...status,
+      ...(affectsActive ? { roleStamp: bumpedProfileStamp() } : {}),
       roleInstances: (status.roleInstances ?? []).map((item) =>
         item.roleId === roleId
           ? {
@@ -1499,6 +1677,64 @@ const bridge = new Proxy({
   },
   async setAgentAdapterEnabled(id, on) {
     return bridge.setAgentLink(on ? id : status.agents?.linkedAdapterId === id ? null : status.agents?.linkedAdapterId ?? null);
+  },
+  async getAgentCatalog() {
+    record("getAgentCatalog");
+    const snapshot = mockAgentCatalog();
+    if (behavior.holdAgentCatalog) {
+      await new Promise((resolve) => {
+        finishAgentCatalog = resolve;
+      });
+      finishAgentCatalog = undefined;
+    }
+    if (behavior.agentCatalogError) {
+      throw new Error(behavior.agentCatalogError);
+    }
+    return snapshot;
+  },
+  async getWorkHistory(expected) {
+    record("getWorkHistory", [expected]);
+    if (!roleStampMatches(expected)) return { kind: "role-changed" };
+    const runs = clone(behavior.workHistoryByRole?.[expected.roleId] ?? []);
+    const result = {
+      kind: "ready",
+      roleStamp: clone(expected),
+      runs,
+      totalRuns: runs.length,
+      globalActiveRuns: behavior.globalActiveWorkRuns ?? 0,
+    };
+    if (behavior.holdWorkHistory) {
+      await new Promise((resolve) => { finishWorkHistory = resolve; });
+      finishWorkHistory = undefined;
+    }
+    return result;
+  },
+  async recommendAgents(input) {
+    record("recommendAgents", [input]);
+    await wait(20);
+    if (!roleStampMatches(input.expectedRoleStamp)) {
+      throw new Error("当前数字人或设定已切换，请刷新后重试");
+    }
+    return mockRecommendAgents(input);
+  },
+  async copyAgentTaskDraft(text, expected) {
+    record("copyAgentTaskDraft", [text, expected]);
+    if (behavior.holdAgentCopy) {
+      await new Promise((resolve) => {
+        finishAgentCopy = resolve;
+      });
+      finishAgentCopy = undefined;
+    }
+    if (!roleStampMatches(expected)) {
+      return { ok: false, message: "当前数字人或设定已切换，请刷新后重试" };
+    }
+    if (behavior.agentCopyError) {
+      return { ok: false, message: behavior.agentCopyError };
+    }
+    if (!text.trim() || [...text].length > 12000) {
+      return { ok: false, message: "任务说明为空或过长" };
+    }
+    return { ok: true, message: "已复制任务说明；未创建任务，也未发送给 Agent" };
   },
   async runAgentPluginAction(pluginId, action, payload) {
     record("runAgentPluginAction", [pluginId, action, ...(payload ? [payload] : [])]);
@@ -2140,6 +2376,8 @@ const bridge = new Proxy({
   },
 }, {
   get(target, prop) {
+    if (prop === "copyAgentTaskDraft" && behavior.legacyAgentCopyMissing) return undefined;
+    if (prop === "getWorkHistory" && behavior.legacyWorkHistoryMissing) return undefined;
     if (prop in target) return target[prop];
     return () => undefined;
   },
@@ -2159,6 +2397,9 @@ window.__mock = {
   },
   pushStatus: (patch) => update(patch),
   releaseFeedClipboard: () => finishFeedClipboard?.(),
+  releaseAgentCopy: () => finishAgentCopy?.(),
+  releaseAgentCatalog: () => finishAgentCatalog?.(),
+  releaseWorkHistory: () => finishWorkHistory?.(),
   releaseFeedRemove: () => finishFeedRemove?.(),
   toast: (text, kind = "ok") => {
     queueMicrotask(() => {
@@ -3674,6 +3915,552 @@ try {
     await waitFor(`document.querySelector(".view-scenes:not([hidden])")`);
     await evalJs(`document.querySelector(".view-scenes .page-back").click()`);
     await waitFor(`document.querySelector(".view-library:not([hidden])")`);
+  });
+
+  await step("Agent 帮我选：目录事实、约束缺项、手动复制与角色隔离", async () => {
+    const original = await evalJs(`window.__mock.status()`);
+    const originalAgents = original.agents;
+    assert.equal(originalAgents.enabled, true);
+    assert.equal(originalAgents.linkedAdapterId, "deepseek-harness");
+    const actionCountsBefore = {
+      setAgentLink: (await callsOf("setAgentLink")).length,
+      setAgentsEnabled: (await callsOf("setAgentsEnabled")).length,
+      runAgentPluginAction: (await callsOf("runAgentPluginAction")).length,
+      copyAgentTaskDraft: (await callsOf("copyAgentTaskDraft")).length,
+    };
+    const setValue = (id, value) =>
+      evalJs(`(() => {
+        const control = document.getElementById(${JSON.stringify(id)});
+        if (!control) throw new Error("找不到控件 " + ${JSON.stringify(id)});
+        control.value = ${JSON.stringify(value)};
+        control.dispatchEvent(new Event("input", { bubbles: true }));
+        control.dispatchEvent(new Event("change", { bubbles: true }));
+        return control.value;
+      })()`);
+    const submitAndWait = async (count) => {
+      await evalJs(`document.getElementById("agent-recommend-submit").click()`);
+      await waitCall("recommendAgents", count);
+      await waitFor(`(() => {
+        const feedback = document.getElementById("agent-recommend-feedback")?.textContent ?? "";
+        return !feedback.includes("正在按目录声明") && (
+          document.querySelectorAll(".agent-recommend-card").length > 0 ||
+          document.getElementById("agent-recommend-missing") !== null
+        );
+      })()`);
+    };
+
+    await evalJs(`document.querySelector('.primary-nav [data-go="plugins"]').click()`);
+    await waitFor(`document.querySelector(".view-plugins:not([hidden])")`);
+    assert.equal(
+      await evalJs(
+        `document.querySelector('.agent-page-tabs .segmented-option[aria-pressed="true"]')?.textContent.trim()`,
+      ),
+      "接入",
+      "Agent 页默认仍停留在接入分区",
+    );
+    await evalJs(`(() => {
+      const target = [...document.querySelectorAll(".agent-page-tabs .segmented-option")].find(
+        (item) => item.textContent.trim() === "帮我选",
+      );
+      if (!target) throw new Error("找不到帮我选标签");
+      target.click();
+    })()`);
+    await waitFor(
+      `document.querySelector('[data-agent-pane="recommend"]:not([hidden])')?.dataset.loaded === "true"`,
+    );
+    assert.equal(
+      await evalJs(
+        `document.querySelector('.agent-page-tabs .segmented-option[aria-pressed="true"]')?.textContent.trim()`,
+      ),
+      "帮我选",
+    );
+
+    const catalog = await evalJs(`({
+      cards: [...document.querySelectorAll(".agent-catalog-card")].map((card) => ({
+        id: card.dataset.catalogId,
+        text: card.textContent,
+      })),
+      status: document.getElementById("agent-catalog-status")?.textContent ?? "",
+      overflow: document.querySelector(".agent-recommend-body").scrollWidth >
+        document.querySelector(".agent-recommend-body").clientWidth + 1,
+    })`);
+    assert.equal(catalog.cards.length, 5);
+    assert.equal(catalog.overflow, false, "推荐和目录不应产生横向滚动");
+    assert.match(catalog.status, /安装、链接与连接分开显示/);
+    const catalogDsh = catalog.cards.find((card) => card.id === "deepseek-harness");
+    assert.ok(catalogDsh, "目录应包含 DeepSeek Harness");
+    assert.match(catalogDsh.text, /DeepSeek Harness 项目仓库/);
+    assert.match(catalogDsh.text, /https:\/\/github\.com\/deepseek-ai\/deepseek-harness/);
+    assert.match(catalogDsh.text, /核对于 \d{4}-\d{2}-\d{2}/);
+    assert.match(catalogDsh.text, /费用\s*未知 · 取决于所选模型服务、套餐与用量/);
+    assert.match(catalogDsh.text, /本机安装状态未知 · 已启用灵坞接入并连接/);
+    assert.equal(
+      catalog.cards.every((card) => /费用\s*未知/.test(card.text)),
+      true,
+      "未核实或无来源的费用必须明确显示未知",
+    );
+    assert.equal(
+      catalog.cards.some((card) => card.text.includes("已核实免费")),
+      false,
+    );
+
+    await evalJs(`window.__mock.setBehavior({ agentCatalogError: "模拟目录失败" })`);
+    await evalJs(`(() => {
+      const button = [...document.querySelectorAll(".view-plugins:not([hidden]) button")].find(
+        (item) => item.textContent.trim().includes("刷新目录"),
+      );
+      if (!button) throw new Error("找不到刷新目录按钮");
+      button.click();
+    })()`);
+    await waitFor(
+      `document.querySelector('[data-agent-pane="recommend"]')?.dataset.loaded === "error"`,
+    );
+    const failedCatalog = await evalJs(`({
+      cards: document.querySelectorAll(".agent-catalog-card").length,
+      feedback: document.getElementById("agent-recommend-feedback")?.textContent ?? "",
+      status: document.getElementById("agent-catalog-status")?.textContent ?? "",
+    })`);
+    assert.equal(failedCatalog.cards, 5, "目录刷新失败时应保留上次有效目录");
+    assert.match(failedCatalog.feedback, /模拟目录失败/);
+    assert.match(failedCatalog.status, /刷新失败/);
+    await evalJs(`window.__mock.setBehavior({ agentCatalogError: undefined })`);
+    await evalJs(`(() => {
+      const button = [...document.querySelectorAll(".view-plugins:not([hidden]) button")].find(
+        (item) => item.textContent.trim().includes("刷新目录"),
+      );
+      if (!button) throw new Error("找不到刷新目录按钮");
+      button.click();
+    })()`);
+    await waitFor(
+      `document.querySelector('[data-agent-pane="recommend"]')?.dataset.loaded === "true"`,
+    );
+
+    await setValue("agent-recommend-task", "只在本机分析日志，不外发");
+    await setValue("agent-recommend-handoff", "manual-handoff");
+    await setValue("agent-recommend-data-scope", "local-only");
+    let recommendCount = (await callsOf("recommendAgents")).length;
+    await submitAndWait(recommendCount + 1);
+    recommendCount += 1;
+    const localOnly = await evalJs(`({
+      cards: document.querySelectorAll(".agent-recommend-card").length,
+      copy: document.querySelectorAll("[data-agent-copy]").length,
+      missing: document.getElementById("agent-recommend-missing")?.textContent ?? "",
+      feedback: document.getElementById("agent-recommend-feedback")?.textContent ?? "",
+    })`);
+    assert.equal(localOnly.cards, 0);
+    assert.equal(localOnly.copy, 0);
+    assert.match(localOnly.missing, /仅本机/);
+    assert.match(localOnly.feedback, /没有符合全部条件/);
+
+    await setValue("agent-recommend-data-scope", "unspecified");
+    await setValue("agent-recommend-budget", "20");
+    await setValue("agent-recommend-budget-unit", "");
+    await evalJs(`document.getElementById("agent-recommend-submit").click()`);
+    await waitFor(
+      `document.getElementById("agent-recommend-feedback")?.textContent.includes("计价单位")`,
+    );
+    assert.equal(
+      (await callsOf("recommendAgents")).length,
+      recommendCount,
+      "缺少计价单位时不应发起推荐",
+    );
+    assert.equal(await evalJs(`document.activeElement?.id`), "agent-recommend-budget-unit");
+
+    await setValue("agent-recommend-budget-unit", "次任务");
+    await submitAndWait(recommendCount + 1);
+    recommendCount += 1;
+    const budgetCall = (await callsOf("recommendAgents")).at(-1);
+    assert.deepEqual(budgetCall.args[0].budget, {
+      max: 20,
+      currency: "CNY",
+      unit: "次任务",
+    });
+    const budgeted = await evalJs(`({
+      cards: document.querySelectorAll(".agent-recommend-card").length,
+      missing: document.getElementById("agent-recommend-missing")?.textContent ?? "",
+    })`);
+    assert.equal(budgeted.cards, 0);
+    assert.match(budgeted.missing, /费用未知/);
+    assert.match(budgeted.missing, /预算/);
+
+    await setValue("agent-recommend-task", "排查当前项目的构建错误，只修改必要文件");
+    await setValue("agent-recommend-budget", "");
+    await setValue("agent-recommend-budget-unit", "次任务");
+    await submitAndWait(recommendCount + 1);
+    recommendCount += 1;
+    const candidates = await evalJs(`({
+      cards: [...document.querySelectorAll(".agent-recommend-card")].map((card) => ({
+        id: card.dataset.candidateId,
+        text: card.textContent,
+        local: card.querySelector("[data-candidate-local]")?.textContent ?? "",
+      })),
+      copy: document.querySelectorAll("[data-agent-copy]").length,
+      overflow: document.querySelector(".agent-recommend-body").scrollWidth >
+        document.querySelector(".agent-recommend-body").clientWidth + 1,
+    })`);
+    assert.equal(candidates.cards.length, 5);
+    assert.equal(candidates.cards[0].id, "deepseek-harness", "已连接 Agent 应排在候选首位");
+    assert.equal(candidates.copy, 5);
+    assert.equal(candidates.overflow, false);
+    assert.match(candidates.cards[0].text, /可手动交接/);
+    assert.match(candidates.cards[0].text, /为什么可选/);
+    assert.match(candidates.cards[0].text, /当前已链接且已连接/);
+    assert.match(candidates.cards[0].text, /费用\s*未知/);
+    assert.match(candidates.cards[0].text, /DeepSeek Harness 项目仓库/);
+    assert.match(candidates.cards[0].local, /已启用灵坞接入并连接/);
+
+    const stamp = await evalJs(`window.__mock.status().roleStamp`);
+    const editedBrief = "手动改写的交接说明\n只复制这段原文，不要执行。";
+    await evalJs(`(() => {
+      const brief = document.querySelector('[data-agent-brief="deepseek-harness"]');
+      if (!brief) throw new Error("找不到可编辑任务说明");
+      brief.value = ${JSON.stringify(editedBrief)};
+      brief.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    const copyButtonState = await evalJs(`(() => {
+      const button = document.querySelector('[data-agent-copy="deepseek-harness"]');
+      return { disabled: button?.disabled, cards: document.querySelectorAll(".agent-recommend-card").length };
+    })()`);
+    assert.equal(copyButtonState.disabled, false);
+    assert.equal(copyButtonState.cards, 5);
+    await evalJs(`document.querySelector('[data-agent-copy="deepseek-harness"]').click()`);
+    await waitCall("copyAgentTaskDraft", actionCountsBefore.copyAgentTaskDraft + 1);
+    const copyCall = (await callsOf("copyAgentTaskDraft")).at(-1);
+    assert.deepEqual(copyCall.args, [editedBrief, stamp]);
+    await waitFor(
+      `document.getElementById("agent-recommend-feedback")?.textContent.includes("未创建任务")`,
+    );
+    assert.match(
+      await evalJs(`document.getElementById("toast").textContent`),
+      /已复制任务说明；未创建任务，也未发送给 Agent/,
+    );
+    assert.deepEqual(
+      await evalJs(`window.__mock.status().agents`),
+      originalAgents,
+      "推荐与复制不应改变连接或启用状态",
+    );
+
+    await evalJs(`window.__mock.setBehavior({ legacyAgentCopyMissing: true })`);
+    await evalJs(`document.querySelector('[data-agent-copy="deepseek-harness"]').click()`);
+    await waitFor(
+      `document.getElementById("agent-recommend-feedback")?.textContent.includes("当前版本不支持复制")`,
+    );
+    assert.equal(
+      await evalJs(`(() => {
+        const button = document.querySelector('[data-agent-copy="deepseek-harness"]');
+        return {
+          disabled: button?.disabled,
+          busy: button?.getAttribute("aria-busy"),
+          readOnly: document.querySelector('[data-agent-brief="deepseek-harness"]')?.readOnly,
+        };
+      })()`).then((state) => state.disabled === false && state.busy === null && state.readOnly === false),
+      true,
+      "旧 preload 缺少复制接口时应降级提示，不锁死编辑区或按钮",
+    );
+    await evalJs(`window.__mock.setBehavior({ legacyAgentCopyMissing: false })`);
+
+    await evalJs(`(() => {
+      window.__mock.setBehavior({
+        holdAgentCopy: true,
+        agentCopyError: "模拟剪贴板失败",
+      });
+      document.querySelector('[data-agent-copy="deepseek-harness"]').click();
+      window.__mock.pushStatus({ agents: { enabled: false } });
+    })()`);
+    await waitFor(
+      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("接入插件已安装，当前未连接")`,
+    );
+    assert.equal(
+      await evalJs(`document.querySelector('[data-agent-copy="deepseek-harness"]')?.getAttribute("aria-busy")`),
+      "true",
+      "在途复制应先保持锁定，等待真实回执",
+    );
+    await evalJs(`window.__mock.releaseAgentCopy()`);
+    await waitFor(`document.getElementById("toast").textContent.includes("模拟剪贴板失败")`);
+    await waitFor(`document.querySelectorAll(".agent-recommend-card").length === 0`);
+    const failedCopyFeedback = await evalJs(
+      `document.getElementById("agent-recommend-feedback")?.textContent ?? ""`,
+    );
+    assert.match(failedCopyFeedback, /本机 Agent 接入状态已变化/);
+    assert.match(failedCopyFeedback, /重新推荐/);
+    assert.doesNotMatch(failedCopyFeedback, /已复制/, "复制失败不得被状态变化改写成已复制");
+    await evalJs(`window.__mock.setBehavior({ holdAgentCopy: false, agentCopyError: undefined })`);
+    assert.doesNotMatch(
+      await evalJs(`document.querySelector('[data-catalog-id="deepseek-harness"]').textContent`),
+      /已启用灵坞接入并连接/,
+    );
+    const disabledCatalog = await evalJs(`window.debug.getAgentCatalog()`);
+    const disabledDsh = disabledCatalog.items.find((item) => item.entry.id === "deepseek-harness");
+    assert.equal(disabledDsh.local.linked, false, "总闸关闭时残留 plugin.linked 不应生效");
+    assert.equal(disabledDsh.local.connected, false, "总闸关闭时残留 plugin.connected 不应生效");
+
+    await evalJs(`window.__mock.pushStatus({ agents: { enabled: true } })`);
+    await waitFor(
+      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("已启用灵坞接入并连接")`,
+    );
+    const linkedDisconnected = {
+      ...originalAgents,
+      plugins: originalAgents.plugins.map((plugin) =>
+        plugin.id === "deepseek-harness" ? { ...plugin, connected: false } : plugin,
+      ),
+    };
+    await evalJs(`window.__mock.pushStatus({ agents: ${JSON.stringify(linkedDisconnected)} })`);
+    await waitFor(
+      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("已启用灵坞接入，等待连接")`,
+    );
+    assert.doesNotMatch(
+      await evalJs(`document.querySelector('[data-catalog-id="deepseek-harness"]').textContent`),
+      /已启用灵坞接入并连接/,
+      "已链接但当前断连时，不应沿用旧目录的连接状态",
+    );
+    await evalJs(`window.__mock.pushStatus({ agents: ${JSON.stringify(originalAgents)} })`);
+    await waitFor(
+      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("已启用灵坞接入并连接")`,
+    );
+    const unlinkedAgents = { ...originalAgents, linkedAdapterId: null };
+    await evalJs(`window.__mock.pushStatus({ agents: ${JSON.stringify(unlinkedAgents)} })`);
+    await waitFor(
+      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("接入插件已安装，当前未连接")`,
+    );
+    const unlinkedCatalog = await evalJs(`window.debug.getAgentCatalog()`);
+    const unlinkedDsh = unlinkedCatalog.items.find((item) => item.entry.id === "deepseek-harness");
+    assert.equal(unlinkedDsh.local.linked, false, "未链接时残留 plugin.linked 不应生效");
+    assert.equal(unlinkedDsh.local.connected, false, "未链接时残留 plugin.connected 不应生效");
+    await submitAndWait(recommendCount + 1);
+    recommendCount += 1;
+    const unlinkedCandidate = await evalJs(`({
+      local: document.querySelector('[data-candidate-id="deepseek-harness"] [data-candidate-local]')?.textContent ?? "",
+      text: document.querySelector('[data-candidate-id="deepseek-harness"]')?.textContent ?? "",
+    })`);
+    assert.match(unlinkedCandidate.local, /接入插件已安装，当前未连接/);
+    assert.doesNotMatch(unlinkedCandidate.text, /当前已链接且已连接/);
+
+    await evalJs(`window.__mock.pushStatus({ agents: ${JSON.stringify(originalAgents)} })`);
+    await waitFor(
+      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("已启用灵坞接入并连接")`,
+    );
+
+    await submitAndWait(recommendCount + 1);
+    recommendCount += 1;
+    const oldRequest = (await callsOf("recommendAgents")).at(-1).args[0];
+    const oldStamp = await evalJs(`window.__mock.status().roleStamp`);
+    const oldBrief = "切换角色前的任务说明，不应被新角色复制。";
+    await evalJs(`(() => {
+      const brief = document.querySelector('[data-agent-brief="deepseek-harness"]');
+      brief.value = ${JSON.stringify(oldBrief)};
+      brief.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+
+    const activeInstance =
+      original.roleInstances.find((item) => item.active) ?? original.roleInstances[0];
+    const temporaryRole = {
+      ...activeInstance,
+      roleId: "role-recommend-switch",
+      packageName: "切换验证角色",
+      identityName: "切换验证数字人",
+      active: true,
+    };
+    const switchedRoles = {
+      roleInstances: [
+        ...original.roleInstances.map((item) => ({ ...item, active: false })),
+        temporaryRole,
+      ],
+      roleStamp: {
+        roleId: temporaryRole.roleId,
+        activationEpoch: oldStamp.activationEpoch + 1,
+        profileRevision: oldStamp.profileRevision,
+        runtimeNonce: oldStamp.runtimeNonce,
+      },
+      identity: {
+        ...original.identity,
+        roleId: temporaryRole.roleId,
+        packageId: temporaryRole.packageId,
+        characterName: temporaryRole.packageName,
+        name: temporaryRole.identityName,
+      },
+    };
+    await evalJs(`window.__mock.pushStatus(${JSON.stringify(switchedRoles)})`);
+    await waitFor(
+      `document.getElementById("agent-recommend-feedback")?.textContent.includes("数字人已切换")`,
+    );
+    const afterSwitch = await evalJs(`({
+      task: document.getElementById("agent-recommend-task").value,
+      resultsHidden: document.getElementById("agent-recommend-results").hidden,
+      cards: document.querySelectorAll(".agent-recommend-card").length,
+      catalog: document.querySelectorAll(".agent-catalog-card").length,
+    })`);
+    assert.equal(afterSwitch.task, "", "切人后应清空上一角色的任务说明");
+    assert.equal(afterSwitch.resultsHidden, true);
+    assert.equal(afterSwitch.cards, 0);
+    assert.equal(afterSwitch.catalog, 5, "切人不应清空公共目录");
+
+    const staleCopy = await evalJs(
+      `window.debug.copyAgentTaskDraft(${JSON.stringify(oldBrief)}, ${JSON.stringify(oldStamp)})`,
+    );
+    assert.equal(staleCopy.ok, false);
+    assert.match(staleCopy.message, /切换/);
+    const staleRecommend = await evalJs(`window.debug.recommendAgents(${JSON.stringify(oldRequest)})
+      .then(() => ({ ok: true }), (error) => ({ ok: false, message: String(error?.message ?? error) }))`);
+    assert.equal(staleRecommend.ok, false);
+    assert.match(staleRecommend.message, /切换/);
+
+    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
+      roleInstances: original.roleInstances,
+      roleStamp: original.roleStamp,
+      identity: original.identity,
+    })})`);
+    await waitFor(
+      `window.__mock.status().roleStamp?.roleId === ${JSON.stringify(original.roleStamp.roleId)}`,
+    );
+    assert.deepEqual(await evalJs(`window.__mock.status().agents`), originalAgents);
+
+    const profileCount = (await callsOf("recommendAgents")).length;
+    await setValue("agent-recommend-task", "修改角色设定前生成的交接说明");
+    await setValue("agent-recommend-handoff", "manual-handoff");
+    await submitAndWait(profileCount + 1);
+    const profileStamp = await evalJs(`window.__mock.status().roleStamp`);
+    const profileBrief = "设定变更前复制的任务说明，不应继续有效。";
+    await evalJs(`(() => {
+      const brief = document.querySelector('[data-agent-brief="deepseek-harness"]');
+      brief.value = ${JSON.stringify(profileBrief)};
+      brief.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    const profileIdentityId = original.identity?.identityId ?? activeInstance.identityId;
+    assert.ok(profileIdentityId, "应有当前身份用于设定修订回归");
+    await evalJs(
+      `window.debug.updateIdentityProfile(${JSON.stringify(profileIdentityId)}, { description: "只读推荐设定修订验证" })`,
+    );
+    await waitFor(
+      `document.getElementById("agent-recommend-task").value === "" &&
+       document.querySelectorAll(".agent-recommend-card").length === 0 &&
+       window.__mock.status().roleStamp?.profileRevision === ${profileStamp.profileRevision + 1}`,
+    );
+    assert.match(
+      await evalJs(`document.getElementById("agent-recommend-feedback")?.textContent ?? ""`),
+      /设定已更新/,
+    );
+    const staleProfileCopy = await evalJs(
+      `window.debug.copyAgentTaskDraft(${JSON.stringify(profileBrief)}, ${JSON.stringify(profileStamp)})`,
+    );
+    assert.equal(staleProfileCopy.ok, false, "设定修订前的 roleStamp 不得继续复制草稿");
+    assert.match(staleProfileCopy.message, /切换/);
+    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
+      identity: original.identity,
+      identityProfiles: original.identityProfiles,
+      roleInstances: original.roleInstances,
+      roleStamp: original.roleStamp,
+    })})`);
+    await waitFor(
+      `window.__mock.status().roleStamp?.profileRevision === ${original.roleStamp.profileRevision}`,
+    );
+
+    const runtimeStamp = await evalJs(`window.__mock.status().roleStamp`);
+    const staleRuntimeBrief = "进程重启前生成的交接说明，不应继续有效。";
+    await setValue("agent-recommend-task", "模拟进程重启前的任务条件");
+    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
+      roleStamp: { ...runtimeStamp, runtimeNonce: "mock-runtime-2" },
+    })})`);
+    await waitFor(
+      `document.getElementById("agent-recommend-task").value === "" &&
+       window.__mock.status().roleStamp?.runtimeNonce === "mock-runtime-2"`,
+    );
+    assert.match(
+      await evalJs(`document.getElementById("agent-recommend-feedback")?.textContent ?? ""`),
+      /数字人已切换/,
+    );
+    const staleRuntimeCopy = await evalJs(
+      `window.debug.copyAgentTaskDraft(${JSON.stringify(staleRuntimeBrief)}, ${JSON.stringify(runtimeStamp)})`,
+    );
+    assert.equal(staleRuntimeCopy.ok, false, "进程级 nonce 变化前的 roleStamp 不得继续复制草稿");
+    assert.match(staleRuntimeCopy.message, /切换/);
+    await evalJs(`window.__mock.pushStatus(${JSON.stringify({ roleStamp: runtimeStamp })})`);
+    await waitFor(
+      `window.__mock.status().roleStamp?.runtimeNonce === ${JSON.stringify(runtimeStamp.runtimeNonce)}`,
+    );
+
+    assert.equal(
+      (await callsOf("setAgentLink")).length,
+      actionCountsBefore.setAgentLink,
+      "推荐与复制不应调用 Agent 连接",
+    );
+    assert.equal(
+      (await callsOf("setAgentsEnabled")).length,
+      actionCountsBefore.setAgentsEnabled,
+      "推荐与复制不应切换 Agent 总闸",
+    );
+    assert.equal(
+      (await callsOf("runAgentPluginAction")).length,
+      actionCountsBefore.runAgentPluginAction,
+      "推荐与复制不应调用插件动作",
+    );
+
+    await evalJs(`(() => {
+      const target = [...document.querySelectorAll(".agent-page-tabs .segmented-option")].find(
+        (item) => item.textContent.trim() === "接入",
+      );
+      if (!target) throw new Error("找不到接入标签");
+      target.click();
+    })()`);
+    await waitFor(`document.querySelector('[data-agent-pane="connect"]:not([hidden])')`);
+    await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
+  });
+
+  await step("Agent 委托记录在切换角色时舍弃旧响应并兼容旧 preload", async () => {
+    const original = await evalJs("window.__mock.status()");
+    const stamp = original.roleStamp;
+    const title = "原角色的委托标题";
+    const row = { title, status: "unknown", updatedAt: Date.now(), reconcileRequired: true };
+    const historyPane = '[data-agent-pane="work"]:not([hidden])';
+    const stateIs = (state) => `document.querySelector('${historyPane}')?.dataset.state === ${JSON.stringify(state)}`;
+    const refreshHistory = () => evalJs(`document.querySelector('[aria-label="刷新委托记录"]').click()`);
+    await evalJs(`window.__mock.setBehavior(${JSON.stringify({
+      workHistoryByRole: { [stamp.roleId]: [row] },
+      globalActiveWorkRuns: 1,
+    })})`);
+    await clickText(".agent-page-tabs", "委托记录");
+    await waitFor(stateIs("ready"));
+    assert.deepEqual((await callsOf("getWorkHistory")).at(-1).args, [stamp]);
+    assert.ok((await evalJs(`document.querySelector('[data-work-run="unknown"]')?.textContent`)).includes(title));
+
+    await evalJs("window.__mock.setBehavior({ holdWorkHistory: true })");
+    const readCount = (await callsOf("getWorkHistory")).length;
+    await refreshHistory();
+    await waitCall("getWorkHistory", readCount + 1);
+    await waitFor(stateIs("loading"));
+    assert.equal(await evalJs("document.querySelectorAll('[data-work-run]').length"), 0);
+
+    const temporaryRoleId = "role-work-switch";
+    const switchedStamp = { ...stamp, roleId: temporaryRoleId, activationEpoch: stamp.activationEpoch + 1 };
+    const temporaryRole = { ...original.roleInstances.find((role) => role.active), roleId: temporaryRoleId };
+    await evalJs(`window.__mock.setBehavior({ holdWorkHistory: false })`);
+    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
+      roleStamp: switchedStamp,
+      roleInstances: [...original.roleInstances.map((role) => ({ ...role, active: false })), temporaryRole],
+      identity: { ...original.identity, roleId: temporaryRoleId },
+    })})`);
+    await waitFor(stateIs("empty"));
+    assert.deepEqual((await callsOf("getWorkHistory")).at(-1).args, [switchedStamp]);
+    const afterLate = await evalJs(`(async () => {
+      window.__mock.releaseWorkHistory();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const pane = document.querySelector('${historyPane}');
+      return { state: pane.dataset.state, text: pane.textContent, rows: pane.querySelectorAll('[data-work-run]').length };
+    })()`);
+    assert.equal(afterLate.state, "empty");
+    assert.equal(afterLate.rows, 0);
+    assert.ok(!afterLate.text.includes(title));
+
+    await evalJs("window.__mock.setBehavior({ legacyWorkHistoryMissing: true })");
+    await refreshHistory();
+    await waitFor(stateIs("unavailable"));
+    assert.match(await evalJs('document.getElementById("work-history-status")?.textContent ?? ""'), /当前版本/);
+    await clickText(".agent-page-tabs", "接入");
+    await evalJs("window.__mock.setBehavior({ legacyWorkHistoryMissing: false, workHistoryByRole: {}, globalActiveWorkRuns: 0 })");
+    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
+      roleStamp: stamp,
+      roleInstances: original.roleInstances,
+      identity: original.identity,
+    })})`);
   });
 
   await step("Agent 接入：专属图标、会话隔离、审批与插件动作", async () => {

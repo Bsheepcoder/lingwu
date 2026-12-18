@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { RoleStamp } from "../shared/ipc";
 import type { CharacterIdentity, CharacterIdentityProfile, CharacterPersonaRecord, CharacterProfileStore } from "./character-profile-store";
 import type { ImportedCharacter } from "./character-store";
@@ -30,6 +32,7 @@ export class RoleRuntime {
   private intent = 0;
   private queue: Promise<void> = Promise.resolve();
   private changing = false;
+  private readonly runtimeNonce = randomUUID();
 
   constructor(private readonly options: RoleRuntimeOptions) {}
 
@@ -72,7 +75,7 @@ export class RoleRuntime {
     const candidate = expected as Partial<RoleStamp>;
     const { stamp } = this.active;
     return candidate.roleId === stamp.roleId && candidate.activationEpoch === stamp.activationEpoch &&
-      candidate.profileRevision === stamp.profileRevision;
+      candidate.profileRevision === stamp.profileRevision && candidate.runtimeNonce === stamp.runtimeNonce;
   }
 
   requireCurrent(expected: unknown): RoleStamp {
@@ -108,6 +111,7 @@ export class RoleRuntime {
       roleId: role.id,
       activationEpoch: (previous?.stamp.activationEpoch ?? 0) + Number(switched),
       profileRevision: (previous?.stamp.profileRevision ?? 0) + Number(edited),
+      runtimeNonce: this.runtimeNonce,
     });
     this.active = Object.freeze({ ...resolved, stamp, installationId: character.view.id,
       assetRevision: (previous?.assetRevision ?? 0) + Number(refresh) });

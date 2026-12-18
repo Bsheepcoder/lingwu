@@ -92,8 +92,8 @@ const altCharacter = {
   groups: ["work", "alert"],
   scenes: [],
 };
-const initialFeedRole = { roleId: "mock-role-1", activationEpoch: 1, profileRevision: 1 };
-const alternateFeedRole = { roleId: "mock-role-2", activationEpoch: 2, profileRevision: 1 };
+const initialFeedRole = { roleId: "mock-role-1", activationEpoch: 1, profileRevision: 1, runtimeNonce: "mock-runtime-1" };
+const alternateFeedRole = { roleId: "mock-role-2", activationEpoch: 2, profileRevision: 1, runtimeNonce: "mock-runtime-1" };
 
 const preloadSource = `const { contextBridge, ipcRenderer } = require("electron");
 const clone = (value) => value === undefined ? undefined : structuredClone(value);
@@ -207,7 +207,8 @@ ipcMain.on("mock-feed-results", event => {
 });
 function hasFeedRole(stamp) {
   return !!stamp && stamp.roleId === mockRoleStamp?.roleId &&
-    stamp.activationEpoch === mockRoleStamp.activationEpoch && stamp.profileRevision === mockRoleStamp.profileRevision;
+    stamp.activationEpoch === mockRoleStamp.activationEpoch && stamp.profileRevision === mockRoleStamp.profileRevision &&
+    stamp.runtimeNonce === mockRoleStamp.runtimeNonce;
 }
 ipcMain.handle("mock-feed-drop", async (_event, inputs, stamp) => {
   if (holdNextFeedDrop) {
@@ -796,6 +797,21 @@ try {
     assert.equal(await evalJs(`document.getElementById("pet-feed-feedback").textContent`), "");
     assert.deepEqual(await evalJs(`window.__petTest.feedResults()`), saved);
     await switchFeedRole(initialFeedRole);
+    await emit({
+      type: "feed-feedback",
+      stamp: initialFeedRole,
+      feedback: { ok: true, message: "当前实例回执" },
+    });
+    await waitFor(`document.getElementById("pet-feed-feedback").textContent === "当前实例回执"`);
+    await emit({
+      type: "feed-feedback",
+      stamp: { ...initialFeedRole, runtimeNonce: "mock-runtime-stale" },
+      feedback: { ok: true, message: "错配回执" },
+    });
+    assert.equal(
+      await evalJs(`document.getElementById("pet-feed-feedback").textContent`),
+      "当前实例回执",
+    );
     await emit({ type: "set-bubble" });
   });
 

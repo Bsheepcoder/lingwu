@@ -6,7 +6,10 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type {
   AgentCommandResult,
+  AgentCatalogSnapshot,
   AgentPluginActionId,
+  AgentRecommendationInput,
+  AgentRecommendationResult,
   AppUpdateStatus,
   ApplyResult,
   CharacterScaffoldInput,
@@ -53,6 +56,7 @@ import type {
   AppearancePatch,
   ThemePref,
   UnifiedState,
+  WorkHistoryResult,
 } from "../shared/ipc";
 
 const bridge: DebugBridge = {
@@ -216,6 +220,14 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("agents:set-link", adapterId) as Promise<DebugStatus>,
   setAgentAdapterEnabled: (id: string, on: boolean) =>
     ipcRenderer.invoke("agents:adapter-enabled", id, on) as Promise<DebugStatus>,
+  getAgentCatalog: () =>
+    ipcRenderer.invoke("agents:catalog") as Promise<AgentCatalogSnapshot>,
+  recommendAgents: (input: AgentRecommendationInput) =>
+    ipcRenderer.invoke("agents:recommend", input) as Promise<AgentRecommendationResult>,
+  copyAgentTaskDraft: (text: string, expected) =>
+    ipcRenderer.invoke("agents:copy-task-draft", text, expected) as Promise<AgentCommandResult>,
+  getWorkHistory: (expected) =>
+    ipcRenderer.invoke("work:history", expected) as Promise<WorkHistoryResult>,
   runAgentPluginAction: (
     pluginId: string,
     action: AgentPluginActionId,

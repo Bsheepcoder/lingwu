@@ -48,7 +48,7 @@ function decision(authorization, over = {}) {
 
 async function setup(dir, over = {}) {
   const state = {
-    stamp: { roleId: "role-1", activationEpoch: 1, profileRevision: 1 },
+    stamp: { roleId: "role-1", activationEpoch: 1, profileRevision: 1, runtimeNonce: "runtime-1" },
     fingerprint: "model-a",
     now: over.now ?? 10_000,
   };
@@ -124,6 +124,11 @@ test("最近主动观察只用原始回执；切换模型、换人或撤权后�
       () => { state.fingerprint = "model-b"; },
       () => { state.stamp = { ...initial, activationEpoch: 3 }; },
       () => { state.stamp = { ...initial, profileRevision: 2 }; },
+      () => { state.stamp = { ...initial, runtimeNonce: "runtime-2" }; },
+      () => {
+        const { runtimeNonce: _runtimeNonce, ...withoutNonce } = initial;
+        state.stamp = withoutNonce;
+      },
       () => authorizations.revoke(auth.id),
     ]) {
       state.stamp = initial;
@@ -256,6 +261,7 @@ test("验证窗口尚未完成时取消、切人再切回、换模型或网关�
       () => gateway.invalidate(),
       () => { state.stamp = { ...state.stamp, activationEpoch: state.stamp.activationEpoch + 2 }; },
       () => { state.stamp = { ...state.stamp, profileRevision: state.stamp.profileRevision + 1 }; },
+      () => { state.stamp = { ...state.stamp, runtimeNonce: "runtime-2" }; },
       () => { state.fingerprint = "model-b"; },
       () => controller.abort(),
     ]) {

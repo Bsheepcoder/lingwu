@@ -185,7 +185,8 @@ function handle(cmd: PetCommand): void {
     petFeed.setRole(cmd.stamp);
     if (!cmd.stamp || composerStamp?.roleId !== cmd.stamp.roleId ||
         composerStamp.activationEpoch !== cmd.stamp.activationEpoch ||
-        composerStamp.profileRevision !== cmd.stamp.profileRevision) {
+        composerStamp.profileRevision !== cmd.stamp.profileRevision ||
+        composerStamp.runtimeNonce !== cmd.stamp.runtimeNonce) {
       closeComposer();
     }
     return;

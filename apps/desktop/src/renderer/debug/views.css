@@ -3518,6 +3518,347 @@
 	border-color: var(--primary);
 }
 
+.agent-page-tabs {
+	display: flex;
+	flex: none;
+	align-items: center;
+	padding: 0 var(--space-4);
+}
+
+.agent-pane,
+.agent-recommend-pane {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--space-3);
+	min-height: 0;
+}
+
+.agent-recommend-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	align-items: stretch;
+	justify-content: flex-start;
+	padding: 0 2px var(--space-4);
+}
+
+.agent-recommend-form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	padding: var(--space-4);
+}
+
+.agent-recommend-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-2) var(--space-3);
+}
+
+.agent-recommend-head-copy {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 220px;
+}
+
+.agent-recommend-section-title {
+	margin: 0;
+	color: var(--fg);
+	font-family: var(--font-display);
+	font-size: var(--text-lead);
+	font-weight: 600;
+	line-height: 1.35;
+}
+
+.agent-recommend-help {
+	margin: 0;
+	overflow-wrap: anywhere;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+}
+
+.agent-recommend-role-guard {
+	margin: 0;
+	padding: var(--space-2) var(--space-3);
+	border-left: 2px solid var(--warning);
+	border-radius: var(--radius-xs);
+	background: var(--panel-2);
+	color: var(--fg);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+
+.agent-recommend-form-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: var(--space-3);
+}
+
+.agent-recommend-field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.agent-recommend-field.wide {
+	grid-column: 1 / -1;
+}
+
+.agent-recommend-label {
+	color: var(--muted);
+	font-size: var(--text-caption);
+	font-weight: 600;
+	line-height: 1.4;
+}
+
+.agent-recommend-control {
+	width: 100%;
+}
+
+.agent-recommend-textarea {
+	width: 100%;
+	min-height: 88px;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+	color: var(--fg);
+	font: inherit;
+	line-height: 1.55;
+	resize: vertical;
+	user-select: text;
+}
+
+.agent-recommend-brief {
+	min-height: 156px;
+}
+
+.agent-budget-control {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 84px minmax(0, 1.4fr);
+	gap: var(--space-2);
+}
+
+.agent-recommend-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.agent-recommend-actions > .agent-recommend-help {
+	flex: 1;
+	min-width: 220px;
+}
+
+.agent-recommend-section {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.agent-catalog-list,
+.agent-recommend-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-width: 0;
+}
+
+.agent-catalog-card,
+.agent-recommend-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-width: 0;
+	padding: var(--space-3) var(--space-4);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.agent-catalog-head,
+.agent-recommend-card-head {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--space-3);
+	min-width: 0;
+}
+
+.agent-recommend-title-wrap {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.agent-recommend-name-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-2);
+}
+
+.agent-recommend-title {
+	margin: 0;
+	color: var(--fg);
+	font-size: var(--text-base);
+	font-weight: 600;
+	line-height: 1.4;
+}
+
+.agent-recommend-summary {
+	margin: 0;
+	overflow-wrap: anywhere;
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.55;
+}
+
+.agent-catalog-tags {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-1);
+}
+
+.agent-catalog-facts,
+.agent-recommend-facts {
+	margin: var(--space-1) 0 0;
+}
+
+.agent-catalog-facts .agent-fact:last-child,
+.agent-recommend-facts .agent-fact:last-child {
+	grid-column: 1 / -1;
+}
+
+.agent-catalog-limitations {
+	margin: 0;
+	overflow-wrap: anywhere;
+	color: var(--quiet);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+}
+
+.agent-recommend-local {
+	margin: 0;
+	overflow-wrap: anywhere;
+	color: var(--muted);
+	font-size: var(--text-caption);
+	line-height: 1.5;
+}
+
+.agent-recommend-points-block {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+	min-width: 0;
+}
+
+.agent-recommend-points,
+.agent-recommend-missing-list {
+	margin: 0;
+	padding-left: var(--space-4);
+	color: var(--muted);
+	font-size: var(--text-body);
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+
+.agent-recommend-missing-list {
+	color: var(--fg);
+}
+
+.agent-recommend-points li + li,
+.agent-recommend-missing-list li + li {
+	margin-top: var(--space-1);
+}
+
+.agent-recommend-learn-note {
+	margin: 0;
+	padding: var(--space-2) var(--space-3);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-sm);
+	background: var(--panel-2);
+	color: var(--muted);
+	font-size: var(--text-caption);
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+
+.agent-recommend-draft {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	min-width: 0;
+	padding-top: var(--space-3);
+	border-top: 1px solid var(--line);
+}
+
+.agent-recommend-copy-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--space-3);
+}
+
+.agent-recommend-copy-row > .agent-recommend-help {
+	flex: 1;
+	min-width: 220px;
+}
+
+.agent-recommend-empty {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-4);
+	border: 1px dashed var(--line-strong);
+	border-radius: var(--radius-md);
+	background: var(--panel);
+}
+
+.work-history-body {
+	padding-bottom: var(--space-4);
+}
+
+.work-history-availability {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--space-3);
+	padding: var(--space-3) var(--space-4);
+}
+
+.work-history-availability .setting-copy {
+	flex-basis: min(100%, 220px);
+}
+
+.work-history-availability .setting-sub {
+	white-space: normal;
+}
+
+.work-history-body > .agent-session-empty,
+.work-history-list {
+	margin: 0;
+}
+
+.work-history-list {
+	padding: 0;
+	list-style: none;
+}
+
 /* ── 设置 ─────────────────────────────────────────────── */
 
 .view-settings {

@@ -934,7 +934,8 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     const previousFeedRoleId = feedData?.roleId;
     modelTarget = status.modelTarget;
     const roleChanged = activeRoleId !== active?.roleId || activeStamp?.activationEpoch !== status.roleStamp?.activationEpoch ||
-      activeStamp?.profileRevision !== status.roleStamp?.profileRevision;
+      activeStamp?.profileRevision !== status.roleStamp?.profileRevision ||
+      activeStamp?.runtimeNonce !== status.roleStamp?.runtimeNonce;
     activeStamp = status.roleStamp;
     if (roleChanged) {
       if (activeRoleId) {

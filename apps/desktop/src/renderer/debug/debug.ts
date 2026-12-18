@@ -326,6 +326,7 @@ function targetFor(status: DebugStatus): ViewInstance | undefined {
 }
 
 function show(next: PanelView | "empty"): void {
+  activeView()?.deactivate?.();
   shown = next;
   document.body.dataset.view = next;
   for (const [name, view] of viewCache) view.el.hidden = name !== next;

@@ -10,3 +10,6 @@ export * from "./model-context";
 export * from "./initiative";
 export * from "./decision";
 export * from "./feed";
+export * from "./agent-recommendation";
+export * from "./work-ledger";
+export * from "./work-ledger-ops";

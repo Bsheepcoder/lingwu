@@ -1828,7 +1828,8 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       const previousRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
       const targetChanged = latestStatus?.modelTarget !== status.modelTarget ||
         latestStatus?.roleStamp?.activationEpoch !== status.roleStamp?.activationEpoch ||
-        latestStatus?.roleStamp?.profileRevision !== status.roleStamp?.profileRevision;
+        latestStatus?.roleStamp?.profileRevision !== status.roleStamp?.profileRevision ||
+        latestStatus?.roleStamp?.runtimeNonce !== status.roleStamp?.runtimeNonce;
       latestStatus = status;
       const activeRoleId = status.roleInstances?.find((item) => item.active)?.roleId;
       allowProactive.el.disabled = !status.modelTarget;

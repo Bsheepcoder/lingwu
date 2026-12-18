@@ -210,7 +210,8 @@ export class ObservationGateway {
     return () => {
       const current = this.options.current();
       return !!current && epoch === this.epoch && current.roleId === expected?.roleId &&
-        current.activationEpoch === expected.activationEpoch && current.profileRevision === expected.profileRevision;
+        current.activationEpoch === expected.activationEpoch && current.profileRevision === expected.profileRevision &&
+        current.runtimeNonce === expected.runtimeNonce;
     };
   }
 

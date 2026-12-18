@@ -171,6 +171,87 @@ ${probe}
     report.push({ view, data });
   }
 
+  // Agent 页默认停在接入列表：显式进入「帮我选」并等目录读取完成，避免只量到首屏标签。
+  await switchAuditView("plugins");
+  await wait(250);
+  const recommendState = (await panel.evaluate(`(async () => {
+    const tabs = document.querySelector(".agent-page-tabs");
+    const target = [...(tabs?.querySelectorAll(".segmented-option") ?? [])]
+      .find(el => el.textContent.trim() === "帮我选");
+    if (!target) return { loaded: "missing-tab" };
+    target.click();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const pane = document.querySelector('[data-agent-pane="recommend"]:not([hidden])');
+      if (pane?.dataset.loaded === "true" || pane?.dataset.loaded === "error") {
+        return {
+          loaded: pane.dataset.loaded,
+          cards: document.querySelectorAll(".agent-catalog-card").length,
+          status: document.getElementById("agent-catalog-status")?.textContent ?? "",
+        };
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return { loaded: "timeout" };
+  })()`)) as
+    | { loaded?: string; cards?: number; status?: string }
+    | undefined;
+  if (
+    recommendState?.loaded !== "true" ||
+    !recommendState.cards ||
+    String(recommendState.status ?? "").includes("刷新失败")
+  ) {
+    throw new Error(
+      `Agent 推荐目录加载失败：${JSON.stringify(recommendState)}`,
+    );
+  }
+  await wait(250);
+  const recommendData = await panel.evaluate(`(() => {
+${probe}
+})()`);
+  const recommendPng = await panel.capturePng();
+  if (recommendPng) {
+    await writeFile(path.join(opts.outDir, "plugins-recommend.png"), recommendPng);
+  }
+  report.push({
+    view: "plugins/recommend",
+    activeView: "plugins",
+    data: recommendData,
+  });
+
+  const workState = await panel.evaluate(`(async () => {
+    const tab = [...document.querySelectorAll(".agent-page-tabs .segmented-option")]
+      .find(el => el.textContent.trim() === "委托记录");
+    if (!tab) return "missing-tab";
+    tab.click();
+    const label = document.createRange();
+    label.selectNodeContents(tab.querySelector("span"));
+    const labelRects = label.getClientRects();
+    const buttonRect = tab.getBoundingClientRect();
+    if (labelRects.length !== 1 || labelRects[0].left < buttonRect.left || labelRects[0].right > buttonRect.right) {
+      return "tab-label-overflow";
+    }
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const state = document.querySelector('[data-agent-pane="work"]:not([hidden])')?.dataset.state;
+      if (state === "ready" || state === "empty" || state === "unavailable" || state === "error") {
+        return state;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return "timeout";
+  })()`);
+  if (workState !== "ready" && workState !== "empty") {
+    throw new Error(`委托记录加载失败：${String(workState)}`);
+  }
+  await wait(250);
+  const workData = await panel.evaluate(`(() => {
+${probe}
+})()`);
+  const workPng = await panel.capturePng();
+  if (workPng) await writeFile(path.join(opts.outDir, "plugins-work.png"), workPng);
+  report.push({ view: "plugins/work", activeView: "plugins", data: workData });
+
   // 能力页其余分区各自量一遍：能力清单、MCP（授权 Tab 会触发系统窗口列表，交给离线 mock 回归覆盖）。
   await switchAuditView("capabilities");
   await wait(250);

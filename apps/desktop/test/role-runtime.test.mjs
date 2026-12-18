@@ -115,11 +115,43 @@ test("同包多个实例：切回原实例也拒绝旧请求，资源刷新保�
   assert.equal(runtime.isCurrent(undefined), false);
   assert.equal(selection.activeRoleId, first.role.id);
   const active = runtime.current();
+  assert.equal(typeof active.stamp.runtimeNonce, "string");
   assert.equal(runtime.isCurrent({ ...active.stamp }), true);
+  assert.equal(runtime.isCurrent({ ...active.stamp, runtimeNonce: "wrong-runtime" }), false);
+  const { runtimeNonce: _runtimeNonce, ...withoutNonce } = active.stamp;
+  assert.equal(runtime.isCurrent(withoutNonce), false);
   await runtime.refresh(body("fish"));
   assert.equal(runtime.isCurrent(active.stamp), true);
+  assert.equal(runtime.current().stamp.runtimeNonce, active.stamp.runtimeNonce);
   assert.ok(runtime.current().assetRevision > active.assetRevision);
   assert.equal(changed.length, 3);
+});
+
+test("同一角色在进程重启后即使代次重复也拒绝旧 RoleStamp", async context => {
+  const { runtime, profiles, selection } = await setup(context);
+  await runtime.activatePackage(body("fish"));
+  const original = runtime.current();
+  const restarted = new RoleRuntime({
+    profiles,
+    settings: {
+      all: () => ({ ...selection }),
+      async commitRoleSelection(characterId, activeRoleId) {
+        Object.assign(selection, { characterId, activeRoleId, roleSelectionVersion: 1 });
+      },
+    },
+    load: async id => body(id),
+    present() {},
+    onChanged() {},
+  });
+  await restarted.restore(async () => undefined);
+  const next = restarted.current();
+  assert.equal(next.role.id, original.role.id);
+  assert.equal(next.stamp.roleId, original.stamp.roleId);
+  assert.equal(next.stamp.activationEpoch, original.stamp.activationEpoch);
+  assert.equal(next.stamp.profileRevision, original.stamp.profileRevision);
+  assert.notEqual(next.stamp.runtimeNonce, original.stamp.runtimeNonce);
+  assert.equal(restarted.isCurrent(original.stamp), false);
+  assert.equal(restarted.isCurrent(next.stamp), true);
 });
 
 test("共享身份原地修改作废旧上下文，其他实例独立编辑不会影响当前角色", async context => {

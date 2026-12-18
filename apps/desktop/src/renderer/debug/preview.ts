@@ -9,8 +9,11 @@
 import type {
   ActionView,
   AppearancePatch,
+  AgentCatalogSnapshot,
   AgentPluginActionId,
   AgentPluginView,
+  AgentRecommendationInput,
+  AgentRecommendationResult,
   AgentSessionSummary,
   CharacterScaffoldInput,
   AppUpdateStatus,
@@ -37,13 +40,19 @@ import type {
 } from "../../shared/ipc";
 import { migrateLegacyAppearance, normalizeAppearance } from "../../shared/appearance";
 import {
+  AGENT_BRIEF_MAX_CHARS,
+  buildAgentCatalogSnapshot,
   PERSONA_DIMENSIONS,
   PERSONA_PRESETS,
   createPersonaProfile,
   isPersonaType,
+  parseAgentCatalog,
   personaType,
+  recommendAgents,
   updatePersonaTraits,
+  workRoleStampEquals,
 } from "@desktop-pet/core";
+import { BUILTIN_AGENT_CATALOG_RAW } from "../../shared/agent-catalog-data";
 import type { PerceptionSnapshot } from "../../shared/perception";
 import {
   CODEX_ICON,
@@ -53,6 +62,7 @@ import {
 
 /** 预览服务把 resources/characters 挂在 /media 下，所以浏览器里也能播真动画。 */
 const MEDIA = "/media/dafiyu";
+const PREVIEW_RUNTIME_NONCE = "preview-runtime-1";
 
 const ACTIONS: Record<string, ActionView[]> = {
   idle: [
@@ -263,6 +273,50 @@ const PREVIEW_PLUGINS: AgentPluginView[] = [
   },
 ];
 
+function previewAgentPlatform(status: DebugStatus): "macos" | "windows" | "linux" {
+  const platform = status.perception?.system.platform;
+  return platform === "darwin" ? "macos" : platform === "win32" ? "windows" : "linux";
+}
+
+function bumpPreviewProfileRevision(previous: DebugStatus, next: DebugStatus): DebugStatus {
+  if (!previous.roleStamp) return next;
+  return {
+    ...next,
+    roleStamp: {
+      ...previous.roleStamp,
+      profileRevision: previous.roleStamp.profileRevision + 1,
+    },
+  };
+}
+
+function previewAgentCatalog(status: DebugStatus, now = Date.now()): AgentCatalogSnapshot {
+  const entries = parseAgentCatalog(BUILTIN_AGENT_CATALOG_RAW, now);
+  const agents = status.agents;
+  const plugins = agents?.plugins ?? [];
+  const adapters = agents?.adapters ?? [];
+  const enabled = agents?.enabled === true;
+  const facts = entries.map((entry) => {
+    const plugin = plugins.find((item) => item.id === entry.id);
+    const adapter = adapters.find((item) => item.id === entry.id);
+    const linked = enabled && agents?.linkedAdapterId === entry.id;
+    return {
+      catalogId: entry.id,
+      connectorSupported: Boolean(plugin || adapter),
+      connectorInstalled: plugin?.installed === true,
+      linked,
+      connected: linked && (plugin ? plugin.connected === true : adapter?.running === true),
+      productInstalled: "unknown" as const,
+      observedAt: now,
+    };
+  });
+  return buildAgentCatalogSnapshot({
+    entries,
+    facts,
+    now,
+    platform: previewAgentPlatform(status),
+  });
+}
+
 /** 预览用的固定快照：一块主屏、角色落在右下角。 */
 const PERCEPTION: PerceptionSnapshot = {
   schema: 1,
@@ -403,6 +457,12 @@ function initialStatus(
         createdAt: now - 3_600_000,
       },
     ],
+    roleStamp: {
+      roleId: "preview-role",
+      activationEpoch: 1,
+      profileRevision: 0,
+      runtimeNonce: PREVIEW_RUNTIME_NONCE,
+    },
     identityProfiles: [
       {
         id: "preview-identity-xiaofei",
@@ -1245,7 +1305,7 @@ export function createPreviewBridge(): PreviewBridge {
       };
       const identityProfiles = status.identityProfiles ?? [];
       const targetId = current.identityId ?? role?.identityId;
-      status = {
+      status = bumpPreviewProfileRevision(status, {
         ...status,
         identityProfiles: targetId
           ? identityProfiles.map((profile) =>
@@ -1264,7 +1324,7 @@ export function createPreviewBridge(): PreviewBridge {
             ? { ...item, identityName: patch.name?.trim() || undefined }
             : item,
         ),
-      };
+      });
       emit();
       return snapshot();
     },
@@ -1289,7 +1349,10 @@ export function createPreviewBridge(): PreviewBridge {
     },
     async updateIdentityProfile(identityId, patch) {
       const now = Date.now();
-      status = {
+      const affectsActive =
+        status.identity?.identityId === identityId ||
+        status.roleInstances?.some((role) => role.active && role.identityId === identityId) === true;
+      const next = {
         ...status,
         identityProfiles: (status.identityProfiles ?? []).map((profile) =>
           profile.id === identityId ? { ...profile, ...patch, updatedAt: now } : profile,
@@ -1302,11 +1365,15 @@ export function createPreviewBridge(): PreviewBridge {
             ? { ...status.identity, ...patch, updatedAt: now }
             : status.identity,
       };
+      status = affectsActive ? bumpPreviewProfileRevision(status, next) : next;
       emit();
       return snapshot();
     },
     async deleteIdentityProfile(identityId) {
-      status = {
+      const affectsActive =
+        status.identity?.identityId === identityId ||
+        status.roleInstances?.some((role) => role.active && role.identityId === identityId) === true;
+      const next = {
         ...status,
         identityProfiles: (status.identityProfiles ?? []).filter((profile) => profile.id !== identityId),
         roleInstances: status.roleInstances?.map((role) =>
@@ -1326,11 +1393,16 @@ export function createPreviewBridge(): PreviewBridge {
               }
             : status.identity,
       };
+      status = affectsActive ? bumpPreviewProfileRevision(status, next) : next;
       emit();
       return snapshot();
     },
     async bindRoleIdentity(roleId, identityId) {
       const profile = status.identityProfiles?.find((item) => item.id === identityId);
+      const affectsActive =
+        status.roleInstances?.some(
+          (role) => role.active && role.roleId === roleId,
+        ) === true;
       const roles = status.roleInstances?.map((role) =>
         role.roleId === roleId
           ? {
@@ -1341,7 +1413,7 @@ export function createPreviewBridge(): PreviewBridge {
           : role,
       );
       const active = roles?.find((role) => role.active);
-      status = {
+      const next = {
         ...status,
         roleInstances: roles,
         identity:
@@ -1356,6 +1428,7 @@ export function createPreviewBridge(): PreviewBridge {
               }
             : status.identity,
       };
+      status = affectsActive ? bumpPreviewProfileRevision(status, next) : next;
       emit();
       return snapshot();
     },
@@ -1608,6 +1681,12 @@ export function createPreviewBridge(): PreviewBridge {
             name: target.identityName,
             title: status.identityProfiles?.find((item) => item.id === target.identityId)?.title,
           },
+          roleStamp: {
+            roleId: target.roleId,
+            activationEpoch: (status.roleStamp?.activationEpoch ?? 0) + 1,
+            profileRevision: status.roleStamp?.profileRevision ?? 0,
+            runtimeNonce: status.roleStamp?.runtimeNonce ?? PREVIEW_RUNTIME_NONCE,
+          },
         };
         emit();
       }
@@ -1759,6 +1838,49 @@ export function createPreviewBridge(): PreviewBridge {
     async setAgentAdapterEnabled(id: string, on: boolean): Promise<DebugStatus> {
       return bridge.setAgentLink(on ? id : status.agents?.linkedAdapterId === id ? null : status.agents?.linkedAdapterId ?? null);
     },
+    async getAgentCatalog(): Promise<AgentCatalogSnapshot> {
+      return previewAgentCatalog(status);
+    },
+    async getWorkHistory(expected) {
+      const roleStamp = status.roleStamp;
+      if (!roleStamp || !workRoleStampEquals(roleStamp, expected)) return { kind: "role-changed" };
+      return { kind: "ready", roleStamp: { ...roleStamp }, runs: [], totalRuns: 0, globalActiveRuns: 0 };
+    },
+    async recommendAgents(input: AgentRecommendationInput): Promise<AgentRecommendationResult> {
+      const expected = input.expectedRoleStamp;
+      if (
+        !status.roleStamp ||
+        expected.roleId !== status.roleStamp.roleId ||
+        expected.activationEpoch !== status.roleStamp.activationEpoch ||
+        expected.profileRevision !== status.roleStamp.profileRevision ||
+        expected.runtimeNonce !== status.roleStamp.runtimeNonce
+      ) {
+        throw new Error("当前数字人或设定已切换，请刷新后重试");
+      }
+      const { expectedRoleStamp: _expectedRoleStamp, ...request } = input;
+      const snapshot = previewAgentCatalog(status);
+      return recommendAgents(request, {
+        items: snapshot.items,
+        now: snapshot.generatedAt,
+        platform: snapshot.platform,
+      });
+    },
+    async copyAgentTaskDraft(text, expected) {
+      if (
+        !status.roleStamp ||
+        expected.roleId !== status.roleStamp.roleId ||
+        expected.activationEpoch !== status.roleStamp.activationEpoch ||
+        expected.profileRevision !== status.roleStamp.profileRevision ||
+        expected.runtimeNonce !== status.roleStamp.runtimeNonce
+      ) {
+        return { ok: false, message: "当前数字人或设定已切换，请刷新后重试" };
+      }
+      if (!text.trim() || [...text].length > AGENT_BRIEF_MAX_CHARS) {
+        return { ok: false, message: "任务说明为空或过长" };
+      }
+      toast("预览模式：已模拟复制任务说明，未创建任务或发送给 Agent");
+      return { ok: true, message: "已复制任务说明；未创建任务，也未发送给 Agent" };
+    },
     async getCharacterSkill() {
       return {
         name: "lingwu-character",
@@ -1908,7 +2030,11 @@ export function createPreviewBridge(): PreviewBridge {
       const studio = status.personaStudio;
       const clean = name.trim();
       if (studio && clean) {
-        status = {
+        const affectsActive =
+          status.roleInstances?.some(
+            (role) => role.active && role.personaId === personaId,
+          ) === true;
+        const next = {
           ...status,
           personaStudio: {
             ...studio,
@@ -1917,6 +2043,7 @@ export function createPreviewBridge(): PreviewBridge {
             ),
           },
         };
+        status = affectsActive ? bumpPreviewProfileRevision(status, next) : next;
         emit();
       }
       return snapshot();
@@ -1924,7 +2051,11 @@ export function createPreviewBridge(): PreviewBridge {
     async deletePersona(personaId: string): Promise<DebugStatus> {
       const studio = status.personaStudio;
       if (studio) {
-        status = {
+        const affectsActive =
+          status.roleInstances?.some(
+            (role) => role.active && role.personaId === personaId,
+          ) === true;
+        const next = {
           ...status,
           personaStudio: {
             ...studio,
@@ -1934,6 +2065,7 @@ export function createPreviewBridge(): PreviewBridge {
             ),
           },
         };
+        status = affectsActive ? bumpPreviewProfileRevision(status, next) : next;
         emit();
       }
       return snapshot();
@@ -1948,7 +2080,11 @@ export function createPreviewBridge(): PreviewBridge {
         } else if ("traits" in update) {
           profile = updatePersonaTraits(profile, update.traits);
         }
-        status = {
+        const affectsActive =
+          status.roleInstances?.some(
+            (role) => role.active && role.personaId === update.personaId,
+          ) === true;
+        const next = {
           ...status,
           personaStudio: {
             ...studio,
@@ -1959,6 +2095,7 @@ export function createPreviewBridge(): PreviewBridge {
             ),
           },
         };
+        status = affectsActive ? bumpPreviewProfileRevision(status, next) : next;
         emit();
       }
       return snapshot();
@@ -1967,28 +2104,35 @@ export function createPreviewBridge(): PreviewBridge {
       const studio = status.personaStudio;
       if (studio) {
         const exists = studio.bindings.some((binding) => binding.packageId === packageId);
-        const next = studio.bindings.map((binding) =>
+        const nextBindings = studio.bindings.map((binding) =>
           binding.packageId === packageId
             ? { ...binding, personaId: personaId ?? undefined }
             : binding,
         );
         if (!exists) {
-          next.push({
+          nextBindings.push({
             packageId,
             roleId: `preview-role-${packageId}`,
             personaId: personaId ?? undefined,
           });
         }
-        status = {
+        const affectsActive =
+          status.roleInstances?.some(
+            (role) => role.active && role.packageId === packageId,
+          ) === true;
+        const next = {
           ...status,
-          personaStudio: { ...studio, bindings: next },
+          personaStudio: { ...studio, bindings: nextBindings },
         };
+        status = affectsActive ? bumpPreviewProfileRevision(status, next) : next;
         emit();
       }
       return snapshot();
     },
     async bindRolePersona(roleId: string, personaId: string | null): Promise<DebugStatus> {
       const persona = status.personaStudio?.personas.find((item) => item.id === personaId);
+      const affectsActive =
+        status.roleInstances?.some((role) => role.active && role.roleId === roleId) === true;
       const nextRoles = status.roleInstances?.map((role) =>
         role.roleId === roleId
           ? {
@@ -2000,7 +2144,7 @@ export function createPreviewBridge(): PreviewBridge {
           : role,
       );
       const active = nextRoles?.find((role) => role.active);
-      status = {
+      const next = {
         ...status,
         roleInstances: nextRoles,
         identity:
@@ -2012,6 +2156,7 @@ export function createPreviewBridge(): PreviewBridge {
               }
             : status.identity,
       };
+      status = affectsActive ? bumpPreviewProfileRevision(status, next) : next;
       emit();
       return snapshot();
     },
