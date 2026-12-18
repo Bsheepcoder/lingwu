@@ -210,23 +210,23 @@ test("硬条件先于性格：暂停、过期事实、角色不符、能力缺�
   );
 });
 
-test("否定方案是明确的不行动；会话阻力只在本会话内降低意愿", () => {
+test("否定方案是明确的不行动；忽略不改变其他机会的倾向分", () => {
   assert.equal(
     adjudicate({ proposal: { schema: 1, action: "no_action" } }).reason,
     "proposal_declined",
   );
   const session = new InitiativeSession();
   session.markIgnored("other:context", 500, 10_000);
-  const resisted = adjudicate({
+  const unaffected = adjudicate({
     session,
     now: 1_000,
     opportunity: opportunity({
       situation: { relevance: 0.45, interruption: 0, resistance: 0 },
     }),
   });
-  assert.equal(resisted.decision, "no_action");
-  assert.ok(resisted.score < 0.36);
-  assert.equal(resisted.reason, "below_threshold");
+  assert.equal(unaffected.decision, "act");
+  assert.equal(session.resistance(1_000, "desk:return"), 0);
+  assert.ok(session.resistance(1_000, "other:context") > 0);
   session.markIgnored("desk:return", 500, 10_000);
   assert.equal(adjudicate({ session, now: 1_000 }).reason, "ignored");
 });
@@ -312,6 +312,20 @@ test("晚到结果校验：角色、性格、事实、授权或会话轮次变�
     }),
     false,
   );
+});
+
+test("事实按原样本期限和语义版本校验，不因重采样或新增无关事实失效", () => {
+  const sampled = [fact({ expiresAt: 2_000 })];
+  const fresh = [fact({ expiresAt: 4_000 }), fact({ id: "other" })];
+  const decision = adjudicate({ opportunity: opportunity({ facts: sampled }), facts: fresh });
+  assert.equal(decision.decision, "act");
+  const current = (now, facts) => ({ now, identity: { ...decision.identity, facts } });
+  assert.equal(decisionStillCurrent(decision, current(1_005, fresh)), true);
+  assert.equal(decisionStillCurrent(decision, current(2_000, fresh)), false);
+  assert.equal(decisionStillCurrent(decision, current(1_005, [fact({ expiresAt: 1_005 })])), false);
+  assert.equal(decisionStillCurrent(decision, current(1_005, [fact({ revision: "r2" })])), false);
+  assert.equal(decisionStillCurrent(decision, current(1_005, [])), false);
+  assert.equal(adjudicate({ now: 2_000, opportunity: opportunity({ facts: sampled }), facts: fresh }).reason, "stale");
 });
 
 test("临时会话：冷却/忽略/暂时安静/小目标都有到期时间，换角色即清空", () => {

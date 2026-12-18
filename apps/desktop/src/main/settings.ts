@@ -310,6 +310,7 @@ export class SettingsStore {
       position: isPoint(raw.position) ? raw.position : undefined,
       characterId: typeof raw.characterId === "string" ? raw.characterId : undefined,
       activeRoleId: typeof raw.activeRoleId === "string" ? raw.activeRoleId : undefined,
+      roleSelectionVersion: raw.roleSelectionVersion === 1 ? 1 : undefined,
       followRoleAppearance: raw.followRoleAppearance === true,
       updateCheck: typeof raw.updateCheck === "boolean" ? raw.updateCheck : DEFAULTS.updateCheck,
       updateBehavior: isUpdateBehavior(raw.updateBehavior)
@@ -451,14 +452,8 @@ export class SettingsStore {
     this.schedule();
   }
 
-  setActiveRoleId(id: string | undefined): void {
-    this.data.activeRoleId = id && id.trim() ? id.trim() : undefined;
-    this.schedule();
-  }
-
-  setCharacterId(id: string): void {
-    this.data.characterId = id;
-    this.schedule();
+  commitRoleSelection(characterId: string, activeRoleId: string | undefined): Promise<void> {
+    return this.enqueueWrite({ characterId, activeRoleId: activeRoleId?.trim() || undefined, roleSelectionVersion: 1 });
   }
 
   /** 全局角色更新偏好；更新地址按角色单独保存。 */
@@ -574,9 +569,7 @@ export class SettingsStore {
   async flush(): Promise<boolean> {
     if (this.pendingWrite) clearTimeout(this.pendingWrite);
     this.pendingWrite = undefined;
-    if (!(await this.ensureWriteAllowed())) return false;
-    await this.enqueueWrite();
-    return this.lastWriteError === undefined;
+    return this.enqueueWrite().then(() => true, () => false);
   }
 
   /** 最近一次写盘失败；成功写入新文件后清空。 */
@@ -589,16 +582,17 @@ export class SettingsStore {
     if (this.pendingWrite) clearTimeout(this.pendingWrite);
     this.pendingWrite = setTimeout(() => {
       this.pendingWrite = undefined;
-      void this.enqueueWrite();
+      void this.enqueueWrite().catch(() => undefined);
     }, 400);
   }
 
-  private enqueueWrite(): Promise<void> {
-    const payload = JSON.stringify(this.data, null, 2);
-    this.writeChain = this.writeChain.then(async () => {
-      if (this.writeBlockedError) return;
+  private enqueueWrite(selection?: Pick<PanelSettings, "characterId" | "activeRoleId" | "roleSelectionVersion">): Promise<void> {
+    const write = this.writeChain.then(async () => {
+      if (!(await this.ensureWriteAllowed())) throw this.lastWriteError;
       try {
-        await writeFileAtomic(this.file, payload);
+        const candidate = selection ? { ...this.data, ...selection } : this.data;
+        await writeFileAtomic(this.file, JSON.stringify(candidate, null, 2));
+        if (selection) Object.assign(this.data, selection);
         this.lastWriteError = undefined;
         this.notifyWriteState({ ok: true });
       } catch (error) {
@@ -606,9 +600,11 @@ export class SettingsStore {
         this.lastWriteError = failure;
         this.report("settings-write-failed", failure);
         this.notifyWriteState({ ok: false, error: failure });
+        throw failure;
       }
     });
-    return this.writeChain;
+    this.writeChain = write.catch(() => undefined);
+    return write;
   }
 
   private blockWrites(error: Error): void {

@@ -12,6 +12,8 @@ import type {
   PetChatView,
   PetCommand,
   PetBridge,
+  PetFeedResult,
+  RoleStamp,
 } from "../shared/ipc";
 
 const bridge: PetBridge = {
@@ -36,6 +38,9 @@ const bridge: PetBridge = {
     };
   },
   getCharacter: () => ipcRenderer.invoke("pet:character"),
+  getFeedRole: () => ipcRenderer.invoke("pet:feed-role") as Promise<RoleStamp | undefined>,
+  feedDrop: (inputs, stamp) => ipcRenderer.invoke("pet:feed-drop", inputs, stamp) as Promise<PetFeedResult>,
+  feedPaste: (stamp) => ipcRenderer.invoke("pet:feed-paste", stamp) as Promise<PetFeedResult>,
 };
 
 contextBridge.exposeInMainWorld("pet", bridge);

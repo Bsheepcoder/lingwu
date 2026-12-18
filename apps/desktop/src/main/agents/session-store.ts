@@ -17,6 +17,8 @@ export interface SessionRecord {
   confidence: AgentConfidence;
   /** 最近一次观测时间（epoch ms）。 */
   updatedAt: number;
+  revision: number;
+  eventId?: string;
   seq?: number;
   evidence?: string;
   evidenceKind?: string;
@@ -25,9 +27,21 @@ export interface SessionRecord {
 
 export class SessionStore {
   private readonly map = new Map<string, SessionRecord>();
+  private revision = 0;
 
-  upsert(next: SessionRecord): void {
-    this.map.set(next.key, next);
+  upsert(next: Omit<SessionRecord, "revision">): boolean {
+    if (this.isStale(next)) return false;
+    const previous = this.map.get(next.key);
+    const unchanged = previous &&
+      previous.adapterId === next.adapterId &&
+      previous.state === next.state &&
+      previous.eventId === next.eventId &&
+      previous.evidence === next.evidence &&
+      previous.label === next.label &&
+      previous.cwd === next.cwd;
+    const revision = unchanged ? previous.revision : ++this.revision;
+    this.map.set(next.key, { ...next, revision });
+    return true;
   }
 
   remove(key: string): void {
@@ -52,9 +66,10 @@ export class SessionStore {
    * mtime 变化不保证内容更新（编辑器回写、轮询读到旧副本都会出现），
    * 所以 `seq` 只要给了就必须参与比较。
    */
-  isStale(rec: SessionRecord): boolean {
+  isStale(rec: Omit<SessionRecord, "revision">): boolean {
     const prev = this.map.get(rec.key);
-    if (!prev || rec.seq === undefined || prev.seq === undefined) return false;
+    if (!prev || prev.evidenceSource !== rec.evidenceSource ||
+        rec.seq === undefined || prev.seq === undefined) return false;
     return rec.seq < prev.seq;
   }
 

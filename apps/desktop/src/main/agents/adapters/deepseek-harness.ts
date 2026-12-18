@@ -107,8 +107,8 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
     this.running = true;
     this.ctxRef.ctx = ctx;
     if (this.bridge) {
-      this.unsubscribeBridge = this.bridge.subscribe(() => this.emitBridge());
-      this.bridgeHeartbeat = setInterval(() => this.emitBridge(), 30_000);
+      this.unsubscribeBridge = this.bridge.subscribe(() => this.emitBridge(ctx));
+      this.bridgeHeartbeat = setInterval(() => this.emitBridge(ctx), 30_000);
       this.bridgeHeartbeat.unref?.();
     }
     this.watcher = new JsonSnapshotWatcher<ProjCache>({
@@ -137,11 +137,11 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
   }
 
   /** 把桥接插件的最新会话过程/审批翻译成统一 AgentEvent。 */
-  private emitBridge(): void {
-    const ctx = this.ctxRef.ctx;
+  private emitBridge(ctx: AdapterContext): void {
+    if (ctx !== this.ctxRef.ctx) return;
     const snap = this.bridge?.snapshot();
-    if (!ctx || !snap?.connected) return;
-    const now = Date.now();
+    if (!snap?.connected) return;
+    const now = ctx.now();
     for (const s of snap.sessions) {
       const sid = shortSessionId(s.id);
       if (!sid) continue;
@@ -187,6 +187,7 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
         },
         state,
         confidence: "observed",
+        ...(pending ? { eventId: pending.id } : {}),
         evidence: { kind: "plugin", raw: evidence, src: "dsh-plugin" },
         ts: updatedAt,
         ...(s.lastSeq >= 0 ? { seq: s.lastSeq } : {}),
@@ -195,6 +196,7 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
   }
 
   private handle(ctx: AdapterContext, json: ProjCache, name: string, mtimeMs: number): void {
+    if (ctx !== this.ctxRef.ctx) return;
     const rows = json.record?.rows;
     const cwd = json.record?.identity?.cwd;
     const sid = name.replace(/\.json$/i, "").replace(/^session-/, "");
@@ -233,11 +235,12 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
 
   async stop(): Promise<void> {
     this.running = false;
+    this.ctxRef.ctx = undefined;
+    this.sessions.clear();
     if (this.bridgeHeartbeat) clearInterval(this.bridgeHeartbeat);
     this.bridgeHeartbeat = undefined;
     this.unsubscribeBridge?.();
     this.unsubscribeBridge = undefined;
-    this.ctxRef.ctx = undefined;
     await this.watcher?.stop();
     this.watcher = undefined;
   }

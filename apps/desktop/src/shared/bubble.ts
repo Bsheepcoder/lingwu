@@ -5,6 +5,12 @@
 
 import type { AgentFocusView, PetBubble, UnifiedState } from "./ipc";
 
+export interface AgentFocusFact extends AgentFocusView {
+  connectionEpoch: number;
+  revision: number;
+  eventId?: string;
+}
+
 function basenameOf(dir: string | undefined): string | undefined {
   if (!dir) return undefined;
   const parts = dir.replace(/[\\/]+$/, "").split(/[\\/]+/).filter(Boolean);
@@ -20,9 +26,9 @@ function short(text: string | undefined, max: number): string | undefined {
 
 export function buildAgentBubble(
   state: UnifiedState,
-  focus: AgentFocusView | undefined,
+  focus: AgentFocusView | AgentFocusFact | undefined,
 ): PetBubble | undefined {
-  if (!focus || state === "offline") return undefined;
+  if (!focus || state === "offline" || state !== focus.state) return undefined;
   const project = short(focus.label ?? basenameOf(focus.cwd), 24);
   const evidence = short(focus.evidence, 48);
   const adapter = short(focus.adapterName ?? focus.adapterId, 18);
@@ -73,7 +79,9 @@ export function buildAgentBubble(
       return undefined;
   }
   const detail = detailParts.join(" · ");
-  const id = `${focus.adapterId}:${focus.session}:${state}:${detail}:${persistent ? "p" : autoHideMs}`;
+  const id = "connectionEpoch" in focus
+    ? JSON.stringify([focus.adapterId, focus.connectionEpoch, focus.session, focus.revision])
+    : JSON.stringify([focus.adapterId, focus.session, state, detail]);
   return {
     id,
     state,

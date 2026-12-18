@@ -21,6 +21,7 @@ import type {
 export interface PluginViewInput {
   agents: AgentStatus;
   definitions: AgentPluginDefinition[];
+  inspectTimeoutMs?: number;
   /** 本机插件安装账本；生产路径传入。未传时由插件 inspect 自己声明。 */
   isPluginInstalled?: (id: string) => boolean;
 }
@@ -57,6 +58,24 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+async function inspectPlugin(
+  definition: AgentPluginDefinition,
+  runtime: AgentPluginRuntimeInfo,
+  timeoutMs = 500,
+): Promise<AgentPluginInspection> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      definition.plugin.inspect(runtime),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("插件检查超时，请刷新后重试")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function safeAgentIcon(value: unknown): AgentIconDataUrl | undefined {
   if (typeof value !== "string") return undefined;
   const icon = value.trim();
@@ -75,6 +94,7 @@ async function pluginView(
   const trackedInstall = input.isPluginInstalled?.(def.id);
   const promptMode = descriptor.installMode === "prompt";
   const linked =
+    input.agents.enabled &&
     (promptMode || trackedInstall !== false) &&
     adapter?.enabled === true &&
     input.agents.linkedAdapterId === def.id;
@@ -85,10 +105,14 @@ async function pluginView(
     ...(adapter?.lastError ? { lastError: adapter.lastError } : {}),
   };
   let inspected: AgentPluginInspection = {};
+  let inspectionFailure: string | undefined;
   try {
-    inspected = (await def.plugin.inspect(runtime)) ?? {};
+    const result = await inspectPlugin(def, runtime, input.inspectTimeoutMs);
+    if (!result) throw new Error("插件检查没有返回状态");
+    inspected = result;
   } catch (error) {
-    inspected = { error: errorText(error) };
+    inspectionFailure = errorText(error) || "插件检查失败";
+    inspected = { connected: false, error: inspectionFailure };
   }
 
   const installed = promptMode
@@ -139,19 +163,19 @@ async function pluginView(
     linked,
     available: adapter?.available ?? false,
     running: adapter?.running ?? false,
-    status,
+    status: inspectionFailure ?? status,
     ...(inspected.version ? { version: inspected.version } : {}),
     ...(inspected.latestVersion ? { latestVersion: inspected.latestVersion } : {}),
     updateAvailable: inspected.updateAvailable === true,
     ...(inspected.restartRequired ? { restartRequired: true } : {}),
     ...(error ? { error } : {}),
     sessions: sessionsOf(input.agents, def.id),
-    ...(supportsApprovals && inspected.approvals ? { approvals: inspected.approvals } : {}),
-    ...(supportsCancel && inspected.canCancelSessions === true
+    ...(linked && connected && supportsApprovals && inspected.approvals ? { approvals: inspected.approvals } : {}),
+    ...(linked && connected && supportsCancel && inspected.canCancelSessions === true
       ? { canCancelSessions: true }
       : {}),
-    ...(descriptor.actionLabels ? { actionLabels: descriptor.actionLabels } : {}),
-    actions: stripUnavailable(descriptor.actions, input.agents.enabled),
+    ...(!inspectionFailure && descriptor.actionLabels ? { actionLabels: descriptor.actionLabels } : {}),
+    actions: inspectionFailure ? [] : stripUnavailable(descriptor.actions, input.agents.enabled),
   };
 }
 

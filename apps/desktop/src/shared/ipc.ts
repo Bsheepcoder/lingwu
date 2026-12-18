@@ -19,6 +19,7 @@ import type {
   FeedAddInput,
   FeedAddResult,
   FeedItemDetail,
+  FeedMemoryPurpose,
   FeedPickResult,
   FeedReadClipboardResult,
   FeedStatus,
@@ -36,6 +37,7 @@ export type {
   FeedDestination,
   FeedImageMime,
   FeedKind,
+  FeedMemoryPurpose,
 } from "./feed";
 import type {
   AppearanceDensity,
@@ -95,9 +97,23 @@ export type ContentAnchor = "center" | "topLeft" | "bottom";
 export type PetChatView = ChatView;
 export type PetChatSendResult = ChatSendResult;
 
+export interface PetFeedResult {
+  ok: boolean;
+  message: string;
+  saved?: number;
+}
+
+export interface RoleStamp {
+  readonly roleId: string;
+  readonly activationEpoch: number;
+  readonly profileRevision: number;
+}
+
 /** 主 → 桌宠页：唯一的状态入口。 */
 export type PetCommand =
   | { type: "set-character"; character: CharacterView | undefined }
+  | { type: "set-feed-role"; stamp?: RoleStamp }
+  | { type: "feed-feedback"; stamp: RoleStamp; feedback: PetFeedResult }
   | {
       type: "set-state";
       state: UnifiedState;
@@ -157,6 +173,9 @@ export interface PetBridge {
   onCommand(cb: (cmd: PetCommand) => void): () => void;
   /** 当前已导入角色的动作清单（页面初始化时拉一次）。 */
   getCharacter(): Promise<CharacterView | undefined>;
+  getFeedRole(): Promise<RoleStamp | undefined>;
+  feedDrop(inputs: FeedAddInput[], stamp: RoleStamp): Promise<PetFeedResult>;
+  feedPaste(stamp: RoleStamp): Promise<PetFeedResult>;
 }
 
 export interface ActionView {
@@ -374,6 +393,7 @@ export interface PanelSettings {
   characterId?: string;
   /** 当前角色实例 id；缺省时使用角色包的默认实例。 */
   activeRoleId?: string;
+  roleSelectionVersion?: 1;
   /**
    * 切换数字人时是否跟随角色包的主题。
    *
@@ -1047,6 +1067,7 @@ export interface CapabilityOverview {
   facts: CapabilityFactView[];
   actions: CapabilityActionView[];
   window: {
+    proactiveReady?: boolean;
     available: number;
     /** 可用持续授权份数。 */
     standing: number;
@@ -1114,6 +1135,7 @@ export interface ChatContextView {
 }
 
 export interface ChatVisionView {
+  authorizationId?: string;
   /** 视觉模型是否已通过图片理解检查。 */
   visionReady: boolean;
   /** 当前数字人是否有可用的观察授权。 */
@@ -1129,11 +1151,16 @@ export interface ChatMessageView {
   role: ChatRole;
   text: string;
   at: number;
+  memorySources?: { id: string; title: string }[];
 }
 
 export interface ChatView {
+  roleStamp?: RoleStamp;
   messages: ChatMessageView[];
   modelReady: boolean;
+  memoryAvailableCount?: number;
+  memoryTarget?: string;
+  memoryRevision?: number;
   personaName?: string;
   context?: ChatContextView;
   vision?: ChatVisionView;
@@ -1152,6 +1179,10 @@ export interface ChatSendResult {
 }
 
 export interface ChatSendInput {
+  allowMemory?: boolean;
+  memoryTarget?: string;
+  authorizationId?: string;
+  expectedRoleStamp?: RoleStamp;
   text: string;
   /** 显式请求本轮附带当前数字人的授权画面。 */
   includeScreen?: boolean;
@@ -1241,6 +1272,9 @@ export interface LifecycleStatus {
 }
 
 export interface DebugStatus extends HostStatus {
+  modelTarget?: string;
+  roleStamp?: RoleStamp;
+  statusRevision?: number;
   view: PanelView;
   characters: CharacterSummary[];
   /** 设置最近一次写盘失败的可读原因；成功落盘后清空。 */
@@ -1302,6 +1336,8 @@ export type AuthorizationScopeView = "window" | "screen";
 
 /** 观察授权的展示状态；不包含截图或窗口内容。 */
 export interface AuthorizationView {
+  modelAllowed?: boolean;
+  allowProactive?: boolean;
   id: string;
   status: AuthorizationStatusView;
   actionId: string;
@@ -1364,7 +1400,7 @@ export interface DebugBridge {
   /** 当前角色的对话记录与模型可用状态。 */
   getChat(): Promise<ChatView>;
   /** 保存当前角色的身份设定；空字符串清除对应字段。 */
-  saveIdentity(patch: IdentityPatch): Promise<DebugStatus>;
+  saveIdentity(patch: IdentityPatch, expected?: RoleStamp): Promise<DebugStatus>;
   /** 新建一份可复用的身份配置。 */
   createIdentity(input?: IdentityCreateInput): Promise<string>;
   /** 编辑指定身份配置；不会改动其他身份。 */
@@ -1380,9 +1416,9 @@ export interface DebugBridge {
   /** 定时主动观察间隔（分钟）；0 = 只靠生命周期事件触发。 */
   setProactiveInterval(minutes: number): Promise<DebugStatus>;
   /** 暂停/恢复本次会话的主动性。 */
-  setProactivePaused(paused: boolean): Promise<DebugStatus>;
+  setProactivePaused(paused: boolean, expected?: RoleStamp): Promise<DebugStatus>;
   /** 忽略这次机会。 */
-  ignoreProactive(): Promise<DebugStatus>;
+  ignoreProactive(expected?: RoleStamp): Promise<DebugStatus>;
   /** 撤销当前角色所有可用窗口授权。 */
   stopWindowObservation(): Promise<DebugStatus>;
   /** 从角色包新建一个角色实例（复制包默认性格预设）。 */
@@ -1394,14 +1430,14 @@ export interface DebugBridge {
   /** 最近一次授权窗口观察；只在本次运行内存里。 */
   getLatestObservation(): Promise<ObservationView | undefined>;
   /** 用一份可用授权手动观察一次；没有授权不会请求。 */
-  captureWindowObservation(): Promise<CaptureObservationResult>;
+  captureWindowObservation(expected?: RoleStamp): Promise<CaptureObservationResult>;
   /** 发送一句对话；只返回文本，不执行任何动作。 */
   sendChat(input: string | ChatSendInput): Promise<ChatSendResult>;
-  clearChat(): Promise<ChatView>;
+  clearChat(expected?: RoleStamp): Promise<ChatView>;
   /** 授予观察授权：默认持续授权（可反复看）；`usage: "once"` 为一次性机会。 */
   grantWindowAuthorization(
     target: string,
-    options?: { scope?: AuthorizationScopeView; usage?: AuthorizationUsageView },
+    options?: { scope?: AuthorizationScopeView; usage?: AuthorizationUsageView; expectedRoleStamp?: RoleStamp; modelTarget?: string; allowProactive?: boolean },
   ): Promise<AuthorizationView>;
   /** 撤销一份尚未失效的授权。 */
   revokeAuthorization(id: string): Promise<AuthorizationView | undefined>;
@@ -1567,17 +1603,18 @@ export interface DebugBridge {
   /** 读取服务端模型列表；未保存的地址/凭据只用于本次请求。 */
   listModels(input?: ModelListInput): Promise<ModelListResult>;
   /** 投喂一条文字 / 链接 / 文件 / 图片给当前数字人，先经 AI 整理再归类保存。 */
-  addFeed(input: FeedAddInput, expectedRoleId?: string): Promise<FeedAddResult>;
+  addFeed(input: FeedAddInput, expectedRoleId?: string, stamp?: RoleStamp): Promise<FeedAddResult>;
   /** 打开系统文件选择器，逐个投喂选中的文件。 */
-  pickFeedFiles(expectedRoleId?: string): Promise<FeedPickResult>;
+  pickFeedFiles(expectedRoleId?: string, stamp?: RoleStamp): Promise<FeedPickResult>;
   /** 读取某条投喂记录的完整内容（正文、链接或原图）。 */
-  getFeedDetail(id: string, expectedRoleId?: string): Promise<FeedItemDetail | undefined>;
+  getFeedDetail(id: string, expectedRoleId?: string, stamp?: RoleStamp): Promise<FeedItemDetail | undefined>;
   /** 从当前数字人的小记事本 / 藏宝箱删除一条记录。 */
-  removeFeedItem(id: string, expectedRoleId?: string): Promise<DebugStatus>;
+  removeFeedItem(id: string, expectedRoleId?: string, stamp?: RoleStamp): Promise<DebugStatus>;
+  setFeedMemoryPurpose(id: string, purpose: FeedMemoryPurpose, stamp?: RoleStamp, modelTarget?: string): Promise<DebugStatus>;
   /** 读取系统剪贴板里的文字或图片，交给投喂区处理。 */
-  readFeedClipboard(expectedRoleId?: string): Promise<FeedReadClipboardResult>;
+  readFeedClipboard(expectedRoleId?: string, stamp?: RoleStamp): Promise<FeedReadClipboardResult>;
   /** 用系统浏览器打开投喂记录里的链接（仅 http/https）。 */
-  openFeedLink(id: string, expectedRoleId?: string): Promise<boolean>;
+  openFeedLink(id: string, expectedRoleId?: string, stamp?: RoleStamp): Promise<boolean>;
   minimizePanel(): void;
   closePanel(): void;
   quit(): void;

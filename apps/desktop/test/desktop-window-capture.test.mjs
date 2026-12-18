@@ -97,18 +97,20 @@ test("系统权限拒绝、空画面和目标缺失使用可区分的捕获错�
   );
 });
 
-test("整屏目标才请求 screen，且整屏授权能拿到画面", async () => {
-  const png = Uint8Array.from([9, 8, 7]);
+test("主屏按系统显示器 ID 精确匹配，整屏旧授权仍只取第一块", async () => {
   const capturer = fakeCapturer([
-    source("screen:0:0", "Screen 1", png),
-    source("screen:1:0", "Screen 2", png),
+    { ...source("screen:0:0", "Screen 1", Uint8Array.from([9, 8, 7])), display_id: "41" },
+    { ...source("screen:1:0", "Screen 2", Uint8Array.from([1, 2, 3])), display_id: "85" },
   ]);
-  const provider = createDesktopWindowProvider(capturer, { now: () => 7_000 });
+  const provider = createDesktopWindowProvider(capturer, {
+    now: () => 7_000,
+    primaryDisplayId: () => "85",
+  });
 
   const primary = await provider.observe("screen:primary");
   assert.equal(primary.target, "screen:primary");
   assert.equal(primary.summary, "已捕获整屏画面");
-  assert.deepEqual([...primary.image], [9, 8, 7]);
+  assert.deepEqual([...primary.image], [1, 2, 3]);
   assert.deepEqual(capturer.calls[0].types, ["screen"]);
 
   const all = await provider.observe("screen:all");
@@ -117,8 +119,43 @@ test("整屏目标才请求 screen，且整屏授权能拿到画面", async () =
   assert.deepEqual(capturer.calls[1].types, ["screen"]);
 });
 
+test("主屏 ID 缺失、无法唯一匹配或捕获中改变时均拒绝，不回退其他屏幕", async () => {
+  const secondary = { ...source("screen:primary", "副屏"), display_id: "1" };
+  const primary = { ...source("screen:3:0", "主屏"), display_id: "2" };
+  let displayId = 1;
+  for (const [sources, primaryDisplayId] of [
+    [[secondary], undefined],
+    [[{ ...secondary, display_id: "" }], () => ""],
+    [[secondary], () => "2"],
+    [[source("screen:primary", "无显示器 ID")], () => "2"],
+    [[primary, { ...primary, id: "screen:4:0" }], () => "2"],
+    [[secondary, primary], () => String(displayId++)],
+  ]) {
+    const capturer = fakeCapturer(sources);
+    const provider = createDesktopWindowProvider(capturer, { primaryDisplayId });
+    await assert.rejects(
+      () => provider.observe("screen:primary"),
+      (error) => error instanceof DesktopCaptureError && error.code === "target_missing",
+    );
+    assert.ok(capturer.calls.length <= 1);
+  }
+});
+
+test("主屏画面为空也不会返回副屏画面", async () => {
+  const capturer = fakeCapturer([
+    { ...source("screen:0:0", "副屏"), display_id: "1" },
+    { ...source("screen:1:0", "主屏", new Uint8Array()), display_id: "2" },
+  ]);
+  const provider = createDesktopWindowProvider(capturer, { primaryDisplayId: () => "2" });
+  await assert.rejects(
+    () => provider.observe("screen:primary"),
+    (error) => error instanceof DesktopCaptureError && error.code === "empty",
+  );
+  assert.equal(capturer.calls.length, 1);
+});
+
 test("整屏没有可捕获屏幕时明确失败，不退回窗口或空白", async () => {
   const capturer = fakeCapturer([]);
-  const provider = createDesktopWindowProvider(capturer);
+  const provider = createDesktopWindowProvider(capturer, { primaryDisplayId: () => "2" });
   await assert.rejects(() => provider.observe("screen:primary"), /没有可捕获的屏幕|屏幕录制权限/);
 });

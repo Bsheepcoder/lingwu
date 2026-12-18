@@ -1,10 +1,8 @@
 /**
- * 投喂服务：把用户投喂的文字 / 链接 / 文件 / 图片交给模型整理，分门别类
- * 存进当前数字人的「小记事本」或「藏宝箱」。
+ * 投喂服务：按当前数字人收藏文字、链接、文件和图片，供小记事本与藏宝箱使用。
  *
  * 纪律：
- *  - 先 AI 整理；模型未通过能力检查、超时或返回不合规 JSON 时，退回本地
- *    按来源整理并在记录里标明 analysis.by = "local"，不丢用户的投喂；
+ *  - 桌面投喂在本机完成分类和保存；面板整理在模型不可用时退回本地分类；
  *  - 图片/文件字节落在 userData/feed-assets/，索引落在 userData/feed.json；
  *    列表只回摘要级元数据，正文与原图按需读取；
  *  - 模型看不到本机路径或凭据，只看到受限上下文（见 core/feed.ts）。
@@ -33,6 +31,8 @@ import {
   type FeedAddResult,
   type FeedItemDetail,
   type FeedItemView,
+  type FeedMemorySource,
+  type FeedMemoryPurpose,
   type FeedSourceView,
 } from "../shared/feed";
 import { writeFileAtomic } from "./atomic-file";
@@ -59,7 +59,7 @@ export interface FeedAnalyzer {
   analyze(input: {
     context: FeedAnalysisContext;
     image?: { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string };
-  }): Promise<
+  }, isCurrent?: () => boolean): Promise<
     | { ok: true; analysis: FeedAnalysis; model?: string }
     | { ok: false; message: string }
   >;
@@ -77,13 +77,15 @@ export interface FeedServiceOptions {
   /** userData 目录；索引写 feed.json，附件写 feed-assets/。 */
   userData: string;
   analyzer?: FeedAnalyzer;
-  fetchPage?: (url: string) => Promise<FeedPageMeta>;
+  fetchPage?: (url: string, isCurrent?: () => boolean) => Promise<FeedPageMeta>;
   /** 把图片字节生成小缩略图 data URL；不提供则不保存缩略图。 */
   thumbnail?: (bytes: Uint8Array, mime: string) => string | undefined;
   now?: () => number;
   newId?: () => string;
   onEvent?: (event: FeedServiceEvent) => void;
 }
+
+export type { FeedMemorySource } from "../shared/feed";
 
 interface FeedRecord {
   id: string;
@@ -100,6 +102,9 @@ interface FeedRecord {
   thumbDataUrl?: string;
   createdAt: number;
   analysis: { by: "ai" | "local"; model?: string; note?: string };
+  memoryPurpose: FeedMemoryPurpose;
+  memoryRevision: number;
+  memoryModelTarget?: string;
 }
 
 interface PreparedFeed {
@@ -129,6 +134,19 @@ function cleanInline(value: unknown, maxChars: number): string | undefined {
   if (!normalized) return undefined;
   const chars = [...normalized];
   return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : normalized;
+}
+
+function parseMemoryPurpose(value: unknown): FeedMemoryPurpose | undefined {
+  return value === "collection" || value === "chat" || value === "proactive" ? value : undefined;
+}
+
+function memoryText(value: string): string {
+  return value
+    .replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|data:)[^\s<>"'`，。！？）】]+/gi, "")
+    .replace(/(?:^|\s)(?:[a-z]:[\\/]|\\\\)[^\s<>"'`，。！？）】]+/gi, " ")
+    .replace(/(?:^|\s)\/(?:[^\s<>"'`，。！？）】/]+\/)*[^\s<>"'`，。！？）】/]*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function cleanName(value: unknown, fallback: string): string {
@@ -294,6 +312,9 @@ function toView(record: FeedRecord): FeedItemView {
     tags: [...record.tags],
     source: { ...record.source },
     createdAt: record.createdAt,
+    memoryPurpose: record.memoryPurpose,
+    memoryRevision: record.memoryRevision,
+    ...(record.memoryModelTarget ? { memoryModelTarget: record.memoryModelTarget } : {}),
     analyzedBy: record.analysis.by,
     ...(record.analysis.model ? { analysisModel: record.analysis.model } : {}),
     ...(record.analysis.note ? { analysisNote: record.analysis.note } : {}),
@@ -375,6 +396,12 @@ function parseStoredRecord(value: unknown): FeedRecord | undefined {
         ? value.createdAt
         : Date.now(),
     analysis: { by, ...(model ? { model } : {}), ...(note ? { note } : {}) },
+    memoryPurpose: parseMemoryPurpose(value.memoryPurpose) ?? "collection",
+    memoryRevision: typeof value.memoryRevision === "number" && Number.isSafeInteger(value.memoryRevision) &&
+      value.memoryRevision >= 0 ? value.memoryRevision : 0,
+    ...(typeof value.memoryModelTarget === "string" && value.memoryModelTarget.trim()
+      ? { memoryModelTarget: value.memoryModelTarget.trim() }
+      : {}),
   };
 }
 
@@ -385,6 +412,7 @@ export class FeedService {
   private readonly newId: () => string;
   private records: FeedRecord[] = [];
   private loaded: Promise<void> | undefined;
+  private analysisTail: Promise<unknown> = Promise.resolve();
   private tail: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: FeedServiceOptions) {
@@ -450,11 +478,11 @@ export class FeedService {
     }
   }
 
-  private async persist(): Promise<void> {
+  private async persist(items = this.records): Promise<void> {
     await writeFileAtomic(
       this.file,
       `${JSON.stringify(
-        { format: FEED_FORMAT, version: FEED_VERSION, items: this.records },
+        { format: FEED_FORMAT, version: FEED_VERSION, items },
         null,
         2,
       )}\n`,
@@ -471,6 +499,58 @@ export class FeedService {
       .filter((record) => record.roleId === roleId)
       .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
       .map(toView);
+  }
+
+  memorySources(roleId: string, modelTarget?: string): FeedMemorySource[] {
+    const target = modelTarget?.trim();
+    if (!target) return [];
+    const sources: FeedMemorySource[] = [];
+    for (const record of this.records) {
+      if (record.roleId !== roleId || record.memoryPurpose === "collection" || record.memoryModelTarget !== target) continue;
+      sources.push({
+        id: record.id,
+        roleId: record.roleId,
+        title: memoryText(record.title) || "一条收藏",
+        summary: memoryText(record.summary),
+        tags: record.tags.map(memoryText).filter(Boolean),
+        memoryPurpose: record.memoryPurpose,
+        createdAt: record.createdAt,
+        revision: record.memoryRevision,
+      });
+    }
+    return sources;
+  }
+
+  async setMemoryPurpose(
+    roleId: string,
+    id: string,
+    rawPurpose: unknown,
+    isCurrent?: () => boolean,
+    modelTarget?: string,
+  ): Promise<boolean> {
+    const memoryPurpose = parseMemoryPurpose(rawPurpose);
+    if (!memoryPurpose) return false;
+    const target = modelTarget?.trim();
+    if (memoryPurpose !== "collection" && !target) return false;
+    return this.enqueue(async () => {
+      await this.ensureLoaded();
+      if (isCurrent && !isCurrent()) return false;
+      const index = this.records.findIndex((record) => record.id === id && record.roleId === roleId);
+      const record = this.records[index];
+      if (!record) return false;
+      const nextModelTarget = memoryPurpose === "collection" ? undefined : target;
+      if (record.memoryPurpose === memoryPurpose && record.memoryModelTarget === nextModelTarget) return true;
+      const next = [...this.records];
+      next[index] = {
+        ...record,
+        memoryPurpose,
+        memoryRevision: record.memoryRevision + 1,
+        memoryModelTarget: nextModelTarget,
+      };
+      await this.persist(next);
+      this.records = next;
+      return true;
+    });
   }
 
   async detail(roleId: string, id: string): Promise<FeedItemDetail | undefined> {
@@ -505,18 +585,16 @@ export class FeedService {
     }
   }
 
-  async remove(roleId: string, id: string): Promise<boolean> {
+  async remove(roleId: string, id: string, isCurrent?: () => boolean): Promise<boolean> {
     return this.enqueue(async () => {
       await this.ensureLoaded();
+      if (isCurrent && !isCurrent()) return false;
       const index = this.records.findIndex((item) => item.id === id && item.roleId === roleId);
       if (index < 0) return false;
-      const [removed] = this.records.splice(index, 1);
-      try {
-        await this.persist();
-      } catch (error) {
-        if (removed) this.records.splice(index, 0, removed);
-        throw error;
-      }
+      const removed = this.records[index];
+      const candidate = this.records.filter((_, position) => position !== index);
+      await this.persist(candidate);
+      this.records = candidate;
       if (removed?.assetFile) {
         await rm(path.join(this.assetsDir, removed.assetFile), { force: true }).catch(() => undefined);
       }
@@ -528,12 +606,36 @@ export class FeedService {
     });
   }
 
-  async add(roleId: string, rawInput: unknown): Promise<FeedAddResult> {
-    return this.enqueue(async () => {
+  async add(roleId: string, rawInput: unknown, isCurrent?: () => boolean): Promise<FeedAddResult> {
+    const result = this.analysisTail.then(() => this.save(roleId, rawInput, "enrich", isCurrent));
+    this.analysisTail = result.catch(() => undefined);
+    return result;
+  }
+
+  async addLocal(roleId: string, rawInput: unknown, isCurrent?: () => boolean): Promise<FeedAddResult> {
+    return this.save(roleId, rawInput, "local", isCurrent);
+  }
+
+  private async save(
+    roleId: string,
+    rawInput: unknown,
+    mode: "local" | "enrich",
+    isCurrent?: () => boolean,
+  ): Promise<FeedAddResult> {
+    const check = () => {
+      if (isCurrent && !isCurrent()) throw new FeedInputError("当前数字人已切换，请重新操作");
+    };
+    try {
+      check();
       await this.ensureLoaded();
-      try {
-        const prepared = await this.prepare(rawInput);
-        const analyzed = await this.analyze(prepared);
+      check();
+      const prepared = await this.prepare(rawInput, mode, isCurrent);
+      check();
+      const analyzed = mode === "local"
+        ? this.fallback(prepared, "已在本机整理")
+        : await this.analyze(prepared, isCurrent);
+      return await this.enqueue(async () => {
+        check();
         const id = this.newId();
         const assetFile = prepared.bytes ? id : undefined;
         const record: FeedRecord = {
@@ -550,22 +652,26 @@ export class FeedService {
           ...(assetFile ? { assetFile } : {}),
           ...(prepared.thumbDataUrl ? { thumbDataUrl: prepared.thumbDataUrl } : {}),
           createdAt: this.now(),
+          memoryPurpose: "collection",
+          memoryRevision: 0,
           analysis: {
             by: analyzed.by,
-            ...(analyzed.model ? { model: analyzed.model } : {}),
+            ...(("model" in analyzed && analyzed.model) ? { model: analyzed.model } : {}),
             ...(analyzed.note ? { note: analyzed.note } : {}),
           },
         };
 
         if (prepared.bytes && assetFile) {
           await mkdir(this.assetsDir, { recursive: true });
+          check();
           await writeFileAtomic(path.join(this.assetsDir, assetFile), prepared.bytes);
         }
-        this.records.push(record);
         try {
-          await this.persist();
+          check();
+          const next = [...this.records, record];
+          await this.persist(next);
+          this.records = next;
         } catch (error) {
-          this.records.pop();
           if (assetFile) {
             await rm(path.join(this.assetsDir, assetFile), { force: true }).catch(() => undefined);
           }
@@ -577,30 +683,30 @@ export class FeedService {
           destination: record.destination,
           analyzedBy: record.analysis.by,
         });
+        const destination = record.destination === "notebook" ? "小记事本" : "藏宝箱";
+        const message = mode === "enrich" && analyzed.by === "local"
+          ? `已按来源收进${destination} · ${record.category}（AI 暂未整理）`
+          : `已收进${destination} · ${record.category}`;
         return {
           ok: true,
-          message:
-            analyzed.by === "ai"
-              ? `已收进${record.destination === "notebook" ? "小记事本" : "藏宝箱"} · ${record.category}`
-              : `已按来源收进${record.destination === "notebook" ? "小记事本" : "藏宝箱"} · ${record.category}（AI 暂未整理）`,
+          message,
           item: toView(record),
           usedAi: analyzed.by === "ai",
         };
-      } catch (error) {
-        const message =
-          error instanceof FeedInputError
-            ? error.message
-            : "投喂失败，请稍后重试";
-        if (error instanceof FeedInputError) {
-          return { ok: false, message };
-        }
-        this.emit({ type: "error", message });
-        return { ok: false, message };
-      }
-    });
+      });
+    } catch (error) {
+      if (error instanceof FeedInputError) return { ok: false, message: error.message };
+      const message = "投喂失败，请稍后重试";
+      this.emit({ type: "error", message });
+      return { ok: false, message };
+    }
   }
 
-  private async prepare(raw: unknown): Promise<PreparedFeed> {
+  private async prepare(
+    raw: unknown,
+    mode: "local" | "enrich",
+    isCurrent?: () => boolean,
+  ): Promise<PreparedFeed> {
     if (!isRecord(raw)) throw new FeedInputError("投喂内容格式无效");
     const kind = raw.kind;
     if (kind === "text") {
@@ -633,9 +739,9 @@ export class FeedService {
       const url = parsed.toString();
       const titleHint = cleanInline(raw.titleHint, 160);
       let meta: FeedPageMeta = {};
-      if (this.options.fetchPage) {
+      if (mode === "enrich" && this.options.fetchPage) {
         try {
-          meta = await this.options.fetchPage(url);
+          meta = await this.options.fetchPage(url, isCurrent);
         } catch {
           meta = {};
         }
@@ -662,7 +768,7 @@ export class FeedService {
       }
       if (typeof raw.dataBase64 !== "string") throw new FeedInputError("图片内容为空");
       const bytes = decodeBase64(raw.dataBase64, FEED_MAX_IMAGE_BYTES, "图片");
-      const modelMime = MODEL_IMAGE_MIMES.has(mime)
+      const modelMime = mode === "enrich" && MODEL_IMAGE_MIMES.has(mime)
         ? (mime as "image/png" | "image/jpeg" | "image/webp")
         : undefined;
       let thumbDataUrl: string | undefined;
@@ -724,7 +830,7 @@ export class FeedService {
     throw new FeedInputError("不支持的投喂类型");
   }
 
-  private async analyze(prepared: PreparedFeed): Promise<{
+  private async analyze(prepared: PreparedFeed, isCurrent?: () => boolean): Promise<{
     analysis: FeedAnalysis;
     by: "ai" | "local";
     model?: string;
@@ -739,7 +845,7 @@ export class FeedService {
         const result = await this.options.analyzer.analyze({
           context: prepared.context,
           ...(prepared.imageForModel ? { image: prepared.imageForModel } : {}),
-        });
+        }, isCurrent);
         if (result.ok) {
           const safe = parseFeedAnalysis(result.analysis);
           if (safe) {

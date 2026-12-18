@@ -9,7 +9,7 @@
  */
 
 import type { WindowSource, WindowSourceLister } from "./window-sources";
-import { SCREEN_TARGET_ALL, SCREEN_TARGET_PRIMARY, WindowCatalog, isScreenTarget } from "./window-sources";
+import { SCREEN_TARGET_PRIMARY, WindowCatalog, isScreenTarget } from "./window-sources";
 import type {
   WindowObservation,
   WindowObservationProvider,
@@ -22,6 +22,7 @@ export interface CapturedThumbnail {
 
 export interface CapturedSource {
   id: string;
+  display_id?: string;
   name: string;
   thumbnail: CapturedThumbnail;
 }
@@ -52,6 +53,7 @@ const OBSERVATION_TTL_MS = 60_000;
 
 export interface DesktopWindowOptions {
   now?: () => number;
+  primaryDisplayId?: () => string;
   /** 列表缓存；有效性判断会强制刷新，不吃这个缓存。 */
   cacheTtlMs?: number;
 }
@@ -102,16 +104,21 @@ export function createDesktopWindowProvider(
       const screen = isScreenTarget(target);
       let sources: readonly CapturedSource[];
       try {
+        const primaryId = target === SCREEN_TARGET_PRIMARY ? options.primaryDisplayId?.() : undefined;
+        if (target === SCREEN_TARGET_PRIMARY && (!primaryId?.trim() || primaryId === "-1")) {
+          throw new DesktopCaptureError("target_missing", "无法获取主屏标识，请确认显示器连接");
+        }
         sources = await capturer.getSources({
           types: screen ? ["screen"] : ["window"],
           thumbnailSize: OBSERVE_THUMBNAIL,
           fetchWindowIcons: false,
         });
+        if (primaryId && options.primaryDisplayId?.() !== primaryId) {
+          throw new DesktopCaptureError("target_missing", "捕获期间主屏已变化，已丢弃画面");
+        }
+        if (screen) return observeScreen(target, sources, now, primaryId);
       } catch (error) {
         throw classifyCaptureError(error);
-      }
-      if (screen) {
-        return observeScreen(target, sources, now);
       }
       const source = sources.find((item) => item.id === target);
       if (!source) {
@@ -136,24 +143,23 @@ export function createDesktopWindowProvider(
   };
 }
 
-/**
- * 整屏观察：主屏取第一块屏幕，全屏按顺序取全部屏幕。
- *
- * Electron 的 `screen` 源没有稳定的“主屏”标识，这里按枚举顺序取；
- * 多屏整屏只回第一块，避免把多张图拼成一张谁也不认识的画。
- */
 function observeScreen(
   target: string,
   sources: readonly CapturedSource[],
   now: () => number,
+  primaryId: string | undefined,
 ): WindowObservation {
-  if (sources.length === 0) {
+  let source = sources[0];
+  if (!source) {
     throw new DesktopCaptureError("empty", "没有可捕获的屏幕，请确认已授予屏幕录制权限");
   }
-  const source =
-    target === SCREEN_TARGET_ALL
-      ? sources[0]!
-      : sources.find((item) => item.id === SCREEN_TARGET_PRIMARY) ?? sources[0]!;
+  if (target === SCREEN_TARGET_PRIMARY) {
+    const matches = sources.filter((item) => item.display_id === primaryId);
+    if (matches.length !== 1) {
+      throw new DesktopCaptureError("target_missing", "无法唯一匹配主屏，请确认显示器连接");
+    }
+    source = matches[0]!;
+  }
   if (source.thumbnail.isEmpty?.()) {
     throw new DesktopCaptureError("empty", "屏幕画面为空，请确认已授予屏幕录制权限");
   }

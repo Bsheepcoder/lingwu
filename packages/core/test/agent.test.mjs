@@ -38,6 +38,13 @@ test("非法置信度回落 inferred", () => {
   assert.equal(e.confidence, "inferred");
 });
 
+test("可选事件标识原样区分同文案审批，旧协议和无效标识仍可观察", () => {
+  assert.equal(parseAgentEvent({ ...base, eventId: " ap-1 " }).eventId, "ap-1");
+  for (const eventId of [undefined, {}, "  ", "x".repeat(201)]) {
+    assert.deepEqual(parseAgentEvent({ ...base, eventId }), parseAgentEvent(base));
+  }
+});
+
 test("合并按优先级：waiting 最高，空集合为 offline", () => {
   assert.equal(mergeStates(["idle", "working", "thinking"]), "working");
   assert.equal(mergeStates(["working", "waiting", "done"]), "waiting");

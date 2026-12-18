@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { AgentHost } from "../dist/main/agents/agent-host.js";
 import { SessionStore } from "../dist/main/agents/session-store.js";
+import { StateHost } from "../dist/main/state-host.js";
 
 const evt = (adapterId, session, state, ts) => ({
   schema: "lingwu-agent/1",
@@ -14,6 +15,12 @@ const evt = (adapterId, session, state, ts) => ({
 });
 
 const settingsFor = (linkedAdapterId, enabled = true) => ({ enabled, linkedAdapterId, adapters: {} });
+
+function gate() {
+  let resolve;
+  const promise = new Promise((finish) => { resolve = finish; });
+  return { promise, resolve };
+}
 
 function makeSink() {
   const calls = [];
@@ -250,6 +257,134 @@ test("快速连续切换串行执行，最终只运行最后一个链接的适�
   assert.equal(host.status().linkedAdapterId, "b");
 });
 
+test("A→B→A 即使中间请求被合并也立即失效旧回调，新连接独立接收事件", async () => {
+  const sink = makeSink();
+  const contexts = [];
+  const facts = [];
+  let link = "a";
+  const host = new AgentHost({
+    sink,
+    settings: () => settingsFor(link),
+    now: () => 1_000,
+    onSessions: (sessions) => facts.push(sessions),
+  });
+  const adapter = fakeAdapter("a");
+  adapter.start = async (context) => contexts.push(context);
+  host.register(adapter);
+  host.register(fakeAdapter("b"));
+  await host.applySettings();
+  contexts[0].emit(evt("a", "old", "waiting", 1000));
+  assert.equal(sink.active, true);
+  link = "b";
+  const away = host.applySettings();
+  assert.equal(sink.active, false);
+  assert.deepEqual(facts.at(-1), []);
+  link = "a";
+  const back = host.applySettings();
+  contexts[0].emit(evt("a", "late", "error", 1000));
+  await Promise.all([away, back]);
+  assert.equal(contexts.length, 2);
+  contexts[0].emit(evt("a", "old", "waiting", 1000));
+  contexts[0].reportError("旧连接的报错");
+  assert.equal(host.status().adapters[0].lastError, undefined);
+  assert.equal(host.status().sessions.length, 0);
+  assert.equal(sink.calls.length, 1);
+  contexts[1].emit(evt("a", "new", "working", 1000));
+  assert.equal(host.status().focusKey, "a:new");
+  assert.equal(sink.last().state, "working");
+  await host.stop();
+  contexts[1].emit(evt("a", "stopped", "waiting", 1000));
+  assert.equal(sink.active, false);
+  assert.deepEqual(host.status().sessions, []);
+});
+
+test("停用时立即撤下焦点，未返回的 start 不能复活旧连接", async () => {
+  const sink = makeSink();
+  const host = new AgentHost({ sink, settings: () => settingsFor("dsh"), now: () => 1000 });
+  const adapter = fakeAdapter("dsh");
+  const started = gate();
+  const complete = gate();
+  adapter.start = async (context) => {
+    context.emit(evt("dsh", "old", "waiting", 1000));
+    started.resolve(context);
+    await complete.promise;
+  };
+  host.register(adapter);
+  const opening = host.start();
+  const oldContext = await started.promise;
+  assert.equal(sink.active, true);
+  const stopping = host.stop();
+  assert.equal(sink.active, false);
+  oldContext.emit(evt("dsh", "old", "error", 1000));
+  complete.resolve();
+  await Promise.all([opening, stopping]);
+  assert.equal(sink.calls.length, 1);
+  assert.equal(adapter.log.at(-1), "stop");
+  assert.equal(host.status().adapters[0].running, false);
+});
+
+test("同文案审批按会话与事件提醒，旧焦点回切和心跳不重复，重连允许新提醒", async () => {
+  const contexts = [];
+  const notices = [];
+  const bubbles = [];
+  const sink = new StateHost(() => {}, {
+    onStatus() {},
+    onCharacter() {},
+    onBubble(bubble, notifyAgent) {
+      if (bubble) bubbles.push(bubble);
+      if (notifyAgent) notices.push(bubble.id);
+    },
+  });
+  const host = new AgentHost({ sink, settings: () => settingsFor("dsh"), now: () => 1000 });
+  const adapter = fakeAdapter("dsh");
+  adapter.start = async (context) => contexts.push(context);
+  host.register(adapter);
+  await host.applySettings();
+  const first = { ...evt("dsh", "first", "waiting", 1000), eventId: "approval-1" };
+  contexts[0].emit(first);
+  contexts[0].emit({ ...first, ts: 1100, seq: 1 });
+  assert.equal(bubbles.length, 1);
+  contexts[0].emit({ ...evt("dsh", "second", "waiting", 1200), eventId: "approval-1" });
+  assert.equal(notices.length, 2);
+  contexts[0].emit({ ...first, ts: 1300, seq: 2 });
+  assert.equal(notices.length, 2);
+  contexts[0].emit({ ...first, ts: 1400, evidence: { kind: "plugin", raw: "补充说明" } });
+  assert.match(bubbles.at(-1).detail, /补充说明/);
+  assert.equal(notices.length, 2);
+  contexts[0].emit({ ...first, ts: 1500, eventId: "approval-2" });
+  assert.equal(notices.length, 3);
+  await host.stop();
+  await host.applySettings();
+  contexts[1].emit(first);
+  assert.equal(notices.length, 4);
+  assert.equal(new Set(notices).size, 4);
+  await host.stop();
+});
+
+test("无事件标识时按语义版本去重，解除再等待是新的一次提醒", () => {
+  const focusFacts = [];
+  const host = new AgentHost({
+    sink: { setAgentActive() {}, apply: (_state, _source, focus) => focusFacts.push(focus) },
+    settings: () => settingsFor("dsh"),
+    now: () => 1000,
+  });
+  const waiting = evt("dsh", "same", "waiting", 1000);
+  host.ingest(waiting);
+  host.ingest({ ...waiting, seq: 2, ts: 1100 });
+  host.ingest(evt("dsh", "same", "working", 1200));
+  host.ingest({ ...waiting, ts: 1300 });
+  assert.equal(focusFacts[0].revision, focusFacts[1].revision);
+  assert.notEqual(focusFacts[0].revision, focusFacts[3].revision);
+});
+
+test("同一会话的快照与桥接序号独立，来自新来源的真实审批不会被旧来源的大序号挡住", () => {
+  const sink = makeSink();
+  const host = new AgentHost({ sink, settings: () => settingsFor("dsh"), now: () => 1000 });
+  host.ingest({ ...evt("dsh", "one", "working", 900), seq: 9, evidence: { kind: "snapshot", src: "cache" } });
+  host.ingest({ ...evt("dsh", "one", "waiting", 1000), seq: 2, evidence: { kind: "plugin", src: "bridge" } });
+  assert.equal(sink.last().state, "waiting");
+});
+
 test("选中的适配器不可用时保持链接、不自动改选其他 Agent", async () => {
   const sink = makeSink();
   let link = "a";
@@ -285,6 +420,49 @@ test("未链接的适配器也会探测，切换前就能看到真实可用性",
   assert.equal(st.adapters.find((x) => x.id === "b")?.available, false);
   assert.equal(st.adapters.find((x) => x.id === "b")?.lastError, "未安装");
   assert.deepEqual(b.log, ["probe"]);
+});
+
+test("后台探测不阻塞当前焦点，切换后迟到的旧探测不能覆盖新连接", async () => {
+  let link = "first";
+  const sink = makeSink();
+  const host = new AgentHost({ sink, settings: () => settingsFor(link), now: () => 1000 });
+  const late = gate();
+  const background = fakeAdapter("second");
+  background.probe = () => late.promise;
+  host.register(background);
+  host.register(fakeAdapter("first"));
+  await host.applySettings();
+  host.ingest(evt("first", "work", "waiting", 1000));
+  assert.equal(sink.last().state, "waiting");
+  link = "second";
+  background.probe = async () => ({ available: true });
+  await host.applySettings();
+  late.resolve({ available: false, reason: "上一代探测失败" });
+  await new Promise((resolve) => setImmediate(resolve));
+  const status = host.status().adapters[0];
+  assert.equal(status.running, true);
+  assert.equal(status.available, true);
+  assert.equal(status.lastError, undefined);
+  await host.stop();
+});
+
+test("选中插件的探测超时不会卡住切换或让旧连接迟到启动", async () => {
+  let link = "slow";
+  const host = new AgentHost({ sink: makeSink(), settings: () => settingsFor(link), probeTimeoutMs: 10 });
+  const late = gate();
+  const slow = fakeAdapter("slow");
+  slow.probe = () => late.promise;
+  host.register(slow);
+  host.register(fakeAdapter("fast"));
+  await host.applySettings();
+  assert.match(host.status().adapters[0].lastError, /探测超时/);
+  link = "fast";
+  await host.applySettings();
+  late.resolve({ available: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(slow.running, false);
+  assert.equal(host.status().adapters[1].running, true);
+  await host.stop();
 });
 
 test("断开链接：清空会话、停止适配器并复位", async () => {

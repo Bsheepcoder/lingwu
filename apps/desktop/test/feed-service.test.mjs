@@ -40,6 +40,128 @@ function aiAnalyzer(calls = []) {
   };
 }
 
+test("切换期间已失效的投喂不会继续请求模型或发布记录", async () => {
+  await withTempDir(async dir => {
+    const calls = [];
+    let valid = true;
+    const service = new FeedService({
+      userData: dir,
+      analyzer: aiAnalyzer(calls),
+      fetchPage: async () => { valid = false; return {}; },
+    });
+    const result = await service.add("first", { kind: "link", url: "https://example.com" }, () => valid);
+    assert.equal(result.ok, false);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(service.list("first"), []);
+  });
+});
+
+test("直接投喂只在本机保存，旧记录默认仅收藏，记忆用途按模型绑定并逐版撤回", async () => {
+  await withTempDir(async dir => {
+    let fetched = 0;
+    let analyzed = 0;
+    let sequence = 0;
+    const service = new FeedService({
+      userData: dir,
+      newId: () => `local-feed-${++sequence}`,
+      fetchPage: async () => { fetched += 1; return { title: "外部标题" }; },
+      analyzer: { analyze: async () => { analyzed += 1; return aiAnalyzer().analyze({ kind: "text" }); } },
+    });
+    const text = await service.addLocal("role-a", { kind: "text", text: "先在本机收下项目约定" });
+    const link = await service.addLocal("role-a", { kind: "link", url: "https://example.com/private?q=secret" });
+    assert.equal(text.ok, true);
+    assert.equal(text.item.memoryPurpose, "collection");
+    assert.equal(link.ok, true);
+    assert.equal(link.item.title, "example.com");
+    assert.equal(fetched, 0);
+    assert.equal(analyzed, 0);
+
+    await writeFile(path.join(dir, "feed.json"), JSON.stringify({
+      format: "lingwu-feed", version: 1, items: [{
+        id: "legacy-feed-1", roleId: "role-a", kind: "text", destination: "notebook",
+        category: "摘录", title: "旧笔记", summary: "兼容旧记录", tags: [], createdAt: 1,
+        source: {}, analysis: { by: "local" },
+      }],
+    }));
+    const migrated = new FeedService({ userData: dir });
+    await migrated.ready();
+    assert.equal(migrated.list("role-a")[0].memoryPurpose, "collection");
+
+    assert.equal(await migrated.setMemoryPurpose("role-a", "legacy-feed-1", "chat"), false);
+    assert.equal(await migrated.setMemoryPurpose("role-a", "legacy-feed-1", "chat", undefined, "model-a"), true);
+    assert.equal(migrated.memorySources("role-a").length, 0);
+    const selected = migrated.memorySources("role-a", "model-a");
+    assert.deepEqual(selected.map(item => [item.id, item.roleId, item.memoryPurpose, item.revision]),
+      [["legacy-feed-1", "role-a", "chat", 1]]);
+    assert.equal(JSON.stringify(selected).includes("source"), false);
+    assert.equal(JSON.stringify(selected).includes("secret"), false);
+    assert.equal(migrated.memorySources("role-b", "model-a").length, 0);
+
+    assert.equal(await migrated.setMemoryPurpose("role-a", "legacy-feed-1", "collection", undefined, "model-a"), true);
+    assert.equal(migrated.memorySources("role-a", "model-a").length, 0);
+    const restarted = new FeedService({ userData: dir });
+    await restarted.ready();
+    assert.equal(restarted.list("role-a")[0].memoryPurpose, "collection");
+    assert.equal(restarted.memorySources("role-a", "model-a").length, 0);
+  });
+});
+
+test("本地投喂解析和模型增强并发运行，不被网路等待阻塞", async () => {
+  await withTempDir(async dir => {
+    let release;
+    const networkPending = new Promise(resolve => { release = resolve; });
+    const service = new FeedService({
+      userData: dir,
+      fetchPage: async () => networkPending,
+    });
+    const panel = service.add("role", { kind: "link", url: "https://example.com" });
+    const desktop = service.addLocal("role", { kind: "text", text: "桌面即时投喂" });
+    const result = await Promise.race([
+      desktop,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("本地投喂被网络等待阻塞")), 250)),
+    ]);
+    assert.equal(result.ok, true);
+    assert.equal(result.item.title, "桌面即时投喂");
+    release({ title: "Example Domain" });
+    assert.equal((await panel).ok, true);
+  });
+});
+
+test("可记忆摘要不含附件路径；绑定与用途撤回会使上一版召回作废", async () => {
+  await withTempDir(async dir => {
+    const service = new FeedService({
+      userData: dir,
+      newId: () => "memory-safe-1",
+      analyzer: {
+        analyze: async () => ({
+          ok: true,
+          analysis: {
+            title: "本机文件 D:\\Private\\reference.md",
+            summary: "请见 /Users/example/Private/reference.md 或 https://secret.example/private?token=abc",
+            destination: "notebook",
+            category: "知识",
+            tags: ["/tmp/local-secret"],
+          },
+        }),
+      },
+    });
+    const added = await service.add("role-a", { kind: "text", text: "归档" });
+    assert.equal(added.ok, true);
+    assert.equal(await service.setMemoryPurpose("role-a", added.item.id, "chat", undefined, "model-a"), true);
+    const first = service.memorySources("role-a", "model-a")[0];
+    assert.equal(first.revision, 1);
+    assert.doesNotMatch(JSON.stringify(first), /D:\\|\/Users|\/tmp|https:\/\/|token=abc/);
+    assert.equal(service.memorySources("role-a", "model-b").length, 0);
+    assert.equal(await service.setMemoryPurpose("role-a", added.item.id, "chat", undefined, "model-b"), true);
+    const second = service.memorySources("role-a", "model-b")[0];
+    assert.equal(second.revision, 2);
+    assert.notEqual(second.revision, first.revision);
+    assert.equal(await service.setMemoryPurpose("role-a", added.item.id, "collection"), true);
+    assert.equal(service.memorySources("role-a", "model-b").length, 0);
+    assert.equal(service.memorySources("role-a", "model-a").length, 0);
+  });
+});
+
 test("AI 整理成功后写入小记事本：列表只带摘要，详情才读正文", async () => {
   await withTempDir(async (dir) => {
     const calls = [];

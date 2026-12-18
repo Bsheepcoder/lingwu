@@ -92,6 +92,8 @@ const altCharacter = {
   groups: ["work", "alert"],
   scenes: [],
 };
+const initialFeedRole = { roleId: "mock-role-1", activationEpoch: 1, profileRevision: 1 };
+const alternateFeedRole = { roleId: "mock-role-2", activationEpoch: 2, profileRevision: 1 };
 
 const preloadSource = `const { contextBridge, ipcRenderer } = require("electron");
 const clone = (value) => value === undefined ? undefined : structuredClone(value);
@@ -124,7 +126,19 @@ const bridge = {
   openPanel(view) { record("openPanel", view); },
   hidePet() { record("hidePet"); },
   setComposerOpen(open) { record("setComposerOpen", open); },
-  getChat: async () => clone(await ipcRenderer.invoke("mock-get-chat")),
+  getChat: async () => {
+    record("getChat");
+    return clone(await ipcRenderer.invoke("mock-get-chat"));
+  },
+  getFeedRole: async () => clone(await ipcRenderer.invoke("mock-get-feed-role")),
+  feedDrop: async (inputs, stamp) => {
+    record("feedDrop", stamp);
+    return clone(await ipcRenderer.invoke("mock-feed-drop", inputs, stamp));
+  },
+  feedPaste: async (stamp) => {
+    record("feedPaste", stamp);
+    return clone(await ipcRenderer.invoke("mock-feed-paste", stamp));
+  },
   sendChat: async (input) => {
     lastSendInput = clone(input);
     return clone(await ipcRenderer.invoke("mock-send-chat", input));
@@ -147,6 +161,11 @@ contextBridge.exposeInMainWorld("__petTest", {
   setInitialCharacter: (character) => {
     ipcRenderer.sendSync("mock-set-initial-character", character === undefined ? null : clone(character));
   },
+  setFeedRole: (stamp) => ipcRenderer.sendSync("mock-set-feed-role", stamp),
+  holdFeedDrop: () => ipcRenderer.sendSync("mock-hold-feed-drop"),
+  feedDropIsHeld: () => ipcRenderer.sendSync("mock-feed-drop-is-held"),
+  releaseFeedDrop: () => ipcRenderer.sendSync("mock-release-feed-drop"),
+  feedResults: () => clone(ipcRenderer.sendSync("mock-feed-results")),
   hasListener: () => Boolean(commandListener),
   lastSendInput: () => lastSendInput,
   errors: () => clone(runtimeErrors),
@@ -159,28 +178,78 @@ const media = require(${JSON.stringify(mediaProtocolPath)});
 app.setPath("userData", path.join(__dirname, "userdata"));
 const initialCharacter = ${JSON.stringify(initialCharacter)};
 let mockCharacter = structuredClone(initialCharacter);
+let mockRoleStamp = ${JSON.stringify(initialFeedRole)};
+let holdNextFeedDrop = false;
+let releaseMockFeedDrop;
+let mockChatMessages = [];
+const mockFeeds = [];
 ipcMain.handle("mock-get-character", () => mockCharacter);
+ipcMain.handle("mock-get-feed-role", () => mockRoleStamp);
+ipcMain.on("mock-set-feed-role", (event, stamp) => {
+  mockRoleStamp = structuredClone(stamp);
+  mockChatMessages = [];
+  event.returnValue = true;
+});
+ipcMain.on("mock-hold-feed-drop", event => {
+  holdNextFeedDrop = true;
+  event.returnValue = true;
+});
+ipcMain.on("mock-feed-drop-is-held", event => {
+  event.returnValue = !!releaseMockFeedDrop;
+});
+ipcMain.on("mock-release-feed-drop", event => {
+  releaseMockFeedDrop?.();
+  releaseMockFeedDrop = undefined;
+  event.returnValue = true;
+});
+ipcMain.on("mock-feed-results", event => {
+  event.returnValue = structuredClone(mockFeeds);
+});
+function hasFeedRole(stamp) {
+  return !!stamp && stamp.roleId === mockRoleStamp?.roleId &&
+    stamp.activationEpoch === mockRoleStamp.activationEpoch && stamp.profileRevision === mockRoleStamp.profileRevision;
+}
+ipcMain.handle("mock-feed-drop", async (_event, inputs, stamp) => {
+  if (holdNextFeedDrop) {
+    holdNextFeedDrop = false;
+    await new Promise(resolve => { releaseMockFeedDrop = resolve; });
+  }
+  if (!hasFeedRole(stamp)) return { ok: false, message: "当前数字人已切换，请重新拖放" };
+  if (!Array.isArray(inputs) || inputs.length > 8 || inputs.some(item => Object.hasOwn(item, "path"))) {
+    return { ok: false, message: "无效投喂数据" };
+  }
+  mockFeeds.push(...inputs.map(input => ({ roleId: stamp.roleId, input })));
+  return { ok: true, saved: inputs.length, message: "收好了 " + inputs.length + " 项内容" };
+});
+ipcMain.handle("mock-feed-paste", (_event, stamp) => ({
+  ok: false,
+  message: hasFeedRole(stamp) ? "剪贴板里没有文字或图片" : "当前数字人已切换，请重新操作",
+}));
 ipcMain.on("mock-set-initial-character", (event, character) => {
   mockCharacter = character === null ? undefined : structuredClone(character);
   event.returnValue = true;
 });
 
-let mockChatMessages = [];
 const mockChatView = () => ({
   messages: mockChatMessages.map((item) => ({ ...item })),
   modelReady: true,
   personaName: "模拟性格",
-  vision: { visionReady: true, authorizationReady: true, targetNames: ["编辑器"] },
+  roleStamp: structuredClone(mockRoleStamp),
+  memoryAvailableCount: mockRoleStamp?.roleId === "mock-role-1" ? 1 : 0,
+  memoryTarget: "mock-model",
+  vision: { visionReady: true, authorizationReady: true, authorizationId: "mock-auth-1", targetNames: ["编辑器"] },
 });
 ipcMain.handle("mock-get-chat", () => mockChatView());
 ipcMain.handle("mock-send-chat", (_event, input) => {
   const text = typeof input === "string" ? input : input.text;
   const includeScreen = typeof input === "object" && input.includeScreen === true;
+  const recall = typeof input === "object" && input.allowMemory === true && input.memoryTarget === "mock-model" && mockChatView().memoryAvailableCount > 0;
   const at = Date.now();
   mockChatMessages = [
     ...mockChatMessages,
     { id: "user-" + at, role: "user", text, at },
-    { id: "reply-" + at, role: "assistant", text: "我在呢。", at: at + 1 },
+    { id: "reply-" + at, role: "assistant", text: "我在呢。", at: at + 1,
+      ...(recall ? { memorySources: [{ id: "feed-mock-1", title: "项目约定" }] } : {}) },
   ];
   return {
     ok: true,
@@ -357,6 +426,10 @@ try {
       `window.__petTest.calls().filter((item) => item.method === ${JSON.stringify(method)}).length >= ${count}`,
     );
   const emit = (command) => evalJs(`window.__petTest.emit(${JSON.stringify(command)})`);
+  const switchFeedRole = async (stamp) => {
+    await evalJs(`window.__petTest.setFeedRole(${JSON.stringify(stamp)})`);
+    await emit({ type: "set-feed-role", stamp });
+  };
   const step = async (name, fn) => {
     await fn();
     passed.push(name);
@@ -570,7 +643,7 @@ try {
     await waitCall("reportContentSize", before + 1);
   });
 
-  await step("悬停菜单：延迟展开、按钮提示、四类动作与左右翻边", async () => {
+  await step("悬停菜单：延迟展开、按钮提示、快捷操作与左右翻边", async () => {
     const beforeOpen = (await callsOf("reportContentSize")).length;
     await emit({ type: "set-hover", inside: true });
     await wait(70);
@@ -588,7 +661,7 @@ try {
     })`);
     assert.equal(opened.bodyOpen, true);
     assert.equal(opened.hidden, "false");
-    assert.equal(opened.count, 5);
+    assert.equal(opened.count, 6);
     assert.ok(opened.after > beforeOpen, "展开菜单后应重报包含按钮的命中框");
     assert.ok(opened.positions.every((pos) => pos.x < metrics.innerWidth / 2), "右侧空间不足时菜单应翻到左边");
 
@@ -665,6 +738,65 @@ try {
     await openRing();
     await emit({ type: "set-hover", inside: false });
     await waitFor(`document.getElementById("pet-ring").dataset.open === "0"`);
+  });
+
+  await step("桌面投喂：接收角色命中区的拖放、明确粘贴、切人丢弃迟到回执", async () => {
+    const drop = (files, overBody = true) => evalJs(`(() => {
+      const stage = document.getElementById("stage");
+      const body = document.getElementById("pet-body");
+      const box = document.querySelector("video.visible").getBoundingClientRect();
+      const transfer = new DataTransfer();
+      for (const { name, size } of ${JSON.stringify(files)}) {
+        transfer.items.add(new File([new Uint8Array(size)], name, { type: "text/plain" }));
+      }
+      const dispatch = (type) => stage.dispatchEvent(new DragEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: transfer,
+        clientX: ${overBody} ? box.left + box.width / 2 : 2,
+        clientY: ${overBody} ? box.top + box.height / 2 : 2,
+      }));
+      dispatch("dragenter");
+      dispatch("dragover");
+      const highlight = body.dataset.feedOver;
+      const prevented = !dispatch("drop");
+      return { highlight, prevented };
+    })()`);
+    const file = { name: "C:\\private\\agreement.txt", size: 1 };
+    assert.deepEqual(await drop([file], false), { highlight: "0", prevented: false });
+    assert.equal((await callsOf("feedDrop")).length, 0);
+    await emit({ type: "set-bubble", bubble: { id: "feed-waiting", title: "已有审批等待", state: "waiting", tone: "warning", persistent: true } });
+    assert.deepEqual(await drop([file]), { highlight: "1", prevented: true });
+    await waitCall("feedDrop");
+    await waitFor(`document.getElementById("pet-feed-feedback").textContent.includes("收好了")`);
+    const saved = await evalJs(`window.__petTest.feedResults()`);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].roleId, "mock-role-1");
+    assert.equal(saved[0].input.name, "agreement.txt");
+    assert.equal("path" in saved[0].input, false);
+    assert.equal(await evalJs(`document.getElementById("pet-bubble-title").textContent`), "已有审批等待");
+
+    await drop([{ name: "too-large.txt", size: 13 * 1024 * 1024 }]);
+    await waitFor(`document.getElementById("pet-feed-feedback").textContent.includes("文件太大")`);
+    assert.equal((await callsOf("feedDrop")).length, 1);
+
+    await openRing();
+    const paste = await callsOf("feedPaste");
+    await evalJs(`document.querySelector('[data-action="feed-paste"]').click()`);
+    await waitCall("feedPaste", paste.length + 1);
+    await waitFor(`document.getElementById("pet-feed-feedback").textContent.includes("剪贴板")`);
+
+    await evalJs(`window.__petTest.holdFeedDrop()`);
+    await drop([{ name: "later.txt", size: 1 }]);
+    await waitCall("feedDrop", 2);
+    await waitFor(`window.__petTest.feedDropIsHeld()`);
+    await switchFeedRole(alternateFeedRole);
+    await evalJs(`window.__petTest.releaseFeedDrop()`);
+    await emit({ type: "feed-feedback", stamp: initialFeedRole, feedback: { ok: true, message: "旧角色的回执" } });
+    assert.equal(await evalJs(`document.getElementById("pet-feed-feedback").textContent`), "");
+    assert.deepEqual(await evalJs(`window.__petTest.feedResults()`), saved);
+    await switchFeedRole(initialFeedRole);
+    await emit({ type: "set-bubble" });
   });
 
   await step("动作切换：双视频交叉淡化、文件回退与 hold 待播队列", async () => {
@@ -827,6 +959,7 @@ try {
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: cx, y: cy, button: "left", clickCount: 1 });
     await waitFor(`document.getElementById("pet-composer").dataset.open === "1"`);
     await waitCall("setComposerOpen", openCallsBefore + 1);
+    await waitFor(`document.getElementById("composer-vision").dataset.ready === "true"`);
     assert.equal((await callsOf("setComposerOpen")).slice(-1)[0].args[0], true);
 
     const opened = await evalJs(`({
@@ -854,6 +987,10 @@ try {
     );
     await evalJs(`document.getElementById("composer-vision-toggle").click()`);
     await waitFor(`document.getElementById("composer-vision").dataset.on === "true"`);
+    assert.equal(await evalJs(`document.getElementById("composer-memory-toggle").disabled`), false);
+    assert.equal(await evalJs(`document.getElementById("composer-memory-toggle").getAttribute("aria-pressed")`), "false");
+    await evalJs(`document.getElementById("composer-memory-toggle").click()`);
+    assert.equal(await evalJs(`document.getElementById("composer-memory-toggle").getAttribute("aria-pressed")`), "true");
 
     // 输入并发送：用户那条立刻上屏，回复逐字出现，最终落定全文。
     await evalJs(`(() => {
@@ -868,7 +1005,12 @@ try {
     assert.deepEqual(await evalJs(`window.__petTest.lastSendInput()`), {
       text: "在吗",
       includeScreen: true,
+      allowMemory: true,
+      memoryTarget: "mock-model",
+      expectedRoleStamp: initialFeedRole,
+      authorizationId: "mock-auth-1",
     });
+    assert.equal(await evalJs(`document.getElementById("composer-memory-toggle").getAttribute("aria-pressed")`), "false");
     assert.equal(
       await evalJs(`document.getElementById("composer-vision").dataset.on`),
       "true",
@@ -881,6 +1023,19 @@ try {
       { role: "user", text: "在吗" },
       { role: "assistant", text: "我在呢。" },
     ]);
+    assert.match(await evalJs(`document.querySelector(".composer-msg-sources")?.textContent`), /引用收藏：项目约定/);
+
+    await evalJs(`document.getElementById("composer-memory-toggle").click()`);
+    await switchFeedRole(alternateFeedRole);
+    await waitFor(`document.getElementById("pet-composer").dataset.open === "0"`);
+    assert.equal(await evalJs(`document.querySelector(".composer-msg-sources")?.textContent ?? ""`), "", "引用来源在角色切换后不残留");
+    const beforeReload = await callsOf("getChat");
+    await emit({ type: "set-composer", open: true });
+    await waitCall("getChat", beforeReload.length + 1);
+    await waitFor(`!document.getElementById("composer-input").disabled`);
+    assert.equal(await evalJs(`document.getElementById("composer-memory-toggle").disabled`), true);
+    assert.equal(await evalJs(`document.getElementById("composer-memory-toggle").getAttribute("aria-pressed")`), "false");
+    assert.equal(await evalJs(`document.querySelector(".composer-msg")`), null);
 
     // 收起：回执为 false，窗口回到角色本体尺寸。
     const closeBefore = (await callsOf("setComposerOpen")).length;
@@ -889,6 +1044,7 @@ try {
     await waitCall("setComposerOpen", closeBefore + 1);
     assert.equal((await callsOf("setComposerOpen")).slice(-1)[0].args[0], false);
     assert.equal(await evalJs(`document.body.classList.contains("composer-open")`), false);
+    assert.equal(await evalJs(`document.querySelector(".composer-msg-sources")?.textContent ?? ""`), "");
     const sizeAfter = (await callsOf("reportContentSize")).slice(-1)[0];
     assert.deepEqual(sizeAfter.args[0], expectedContentSize(320));
     assert.equal(sizeAfter.args[1], "bottom");

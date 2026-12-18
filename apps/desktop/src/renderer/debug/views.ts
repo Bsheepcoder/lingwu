@@ -5305,6 +5305,7 @@ export function createIdentityView(ctx: ViewContext): ViewInstance {
   el.append(header.el, body);
 
   let currentRoleId: string | undefined;
+  let identityStamp: DebugStatus["roleStamp"];
   let dirty = false;
   const markDirty = (): void => {
     dirty = true;
@@ -5357,8 +5358,9 @@ export function createIdentityView(ctx: ViewContext): ViewInstance {
         title: titleField.el.value.trim(),
         description: description.value.trim(),
         style: style.value.trim(),
-      });
+      }, identityStamp);
       dirty = false;
+      identityStamp = status.roleStamp;
       applyIdentity(status.identity);
       setFeedback("身份已保存，下一句对话就会带上它。", "ok");
     } catch (error) {
@@ -5371,6 +5373,7 @@ export function createIdentityView(ctx: ViewContext): ViewInstance {
   return {
     el,
     update(status: DebugStatus) {
+      if (currentRoleId !== status.identity?.roleId || !dirty) identityStamp = status.roleStamp;
       applyIdentity(status.identity);
     },
   };
@@ -6194,13 +6197,24 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     onClick: () => void sendMessage(),
   });
   const composer = h("div", { class: "chat-composer", id: "chat-composer" }, input, send);
+  const memoryToggle = button({
+    id: "chat-memory-toggle",
+    label: "本轮引用收藏",
+    variant: "field",
+    onClick: () => {
+      includeMemory = !includeMemory;
+      syncControls();
+      input.focus();
+    },
+  });
+  memoryToggle.setAttribute("aria-pressed", "false");
   const composerHelp = h("span", {
     id: "chat-help",
     class: "chat-composer-help",
     text: "Enter 发送 · Shift+Enter 换行",
   });
   const counter = h("span", { id: "chat-count", class: "chat-count" });
-  const composerFooter = h("div", { class: "chat-composer-footer" }, composerHelp, typingStatus, counter);
+  const composerFooter = h("div", { class: "chat-composer-footer" }, composerHelp, memoryToggle, typingStatus, counter);
   const composerRegion = h("div", { class: "chat-composer-region" }, feedbackRow, composer, composerFooter);
   const sessionHead = h("div", { class: "chat-session-head" }, castBar, statusLine, contextBar);
   scrollRegion.append(log, latest);
@@ -6228,6 +6242,8 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   let followLatest = true;
   let draftLength = 0;
   let includeScreen = false;
+  let includeMemory = false;
+  let memoryRevision: number | undefined;
   let visionRefreshSequence = 0;
   let visionKey = "";
   let visionRefreshInFlight = false;
@@ -6290,6 +6306,12 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     const sending = operation === "send";
     const locked = Boolean(operation || switchingRole || pendingRoleId || !clearConfirm.hidden);
     const ready = hasRole && current.modelReady && !loadFailed;
+    const canRecall = (current.memoryAvailableCount ?? 0) > 0;
+    if (!canRecall) includeMemory = false;
+    memoryToggle.hidden = !canRecall;
+    memoryToggle.disabled = locked || !ready;
+    memoryToggle.setAttribute("aria-pressed", String(includeMemory));
+    memoryToggle.title = includeMemory ? "本轮会发送匹配的已授权摘要" : "点击允许本轮发送相关收藏摘要";
     input.disabled = !ready || loading || switchingRole;
     input.readOnly = locked;
     send.disabled = locked || !ready || composing || !draftLength || draftLength > maxChars;
@@ -6507,22 +6529,29 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       dataset: { role: message.role },
       text: message.text,
     });
-    return h("div", { class: "chat-turn", dataset: { id: message.id, role: message.role } }, meta, bubble);
+    const turn = h("div", { class: "chat-turn", dataset: { id: message.id, role: message.role } }, meta, bubble);
+    if (message.memorySources?.length) {
+      turn.append(h("span", { class: "chat-message-meta", text: `参考收藏 · ${message.memorySources.map(source => source.title).join("、")}` }));
+    }
+    return turn;
   };
 
   function applyVision(view: ChatView): void {
     const nextKey = [
       view.vision?.visionReady ?? false,
       view.vision?.authorizationReady ?? false,
+      view.vision?.authorizationId ?? "",
       ...(view.vision?.targetNames ?? []),
     ].join("|");
     if (visionKey === nextKey) return;
     visionKey = nextKey;
+    if (current.vision?.authorizationId !== view.vision?.authorizationId) includeScreen = false;
     current = { ...current, vision: view.vision };
     syncVision();
   }
 
   const render = (view: ChatView, replyId?: string): void => {
+    if (view.memoryRevision !== undefined && memoryRevision !== undefined && view.memoryRevision < memoryRevision) return;
     current = { ...view };
     applyVision(view);
     syncSession();
@@ -6613,6 +6642,8 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     const text = input.value.trim();
     if (!text || Array.from(text).length > maxChars) return;
     const withScreen = includeScreen;
+    const withMemory = includeMemory;
+    includeMemory = false;
     const request = ++revision;
     typewriter.finish();
     input.focus();
@@ -6625,6 +6656,9 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       const result = await ctx.bridge.sendChat({
         text,
         includeScreen: withScreen,
+        ...(withMemory ? { allowMemory: true, memoryTarget: current.memoryTarget ?? latestStatus?.modelTarget } : {}),
+        ...(current.roleStamp ? { expectedRoleStamp: current.roleStamp } : {}),
+        ...(withScreen && current.vision?.authorizationId ? { authorizationId: current.vision.authorizationId } : {}),
       });
       if (request !== revision) return;
       setTyping(false);
@@ -6672,7 +6706,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     setTyping(false);
     showFeedback("正在清空…");
     try {
-      const view = await ctx.bridge.clearChat();
+      const view = await ctx.bridge.clearChat(current.roleStamp);
       if (request !== revision) return;
       render(view);
       scrollToEnd();
@@ -6724,12 +6758,17 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     latestStatus = status;
     const active = status.roleInstances?.find((item) => item.active);
     hasRole = Boolean(active || (!status.roleInstances && status.character));
-    const nextKey = `${status.character?.id ?? ""}|${active?.roleId ?? ""}|${active?.personaId ?? ""}`;
+    const nextKey = status.roleStamp ? JSON.stringify([status.roleStamp, status.modelTarget]) :
+      `${status.character?.id ?? ""}|${active?.roleId ?? ""}|${active?.personaId ?? ""}`;
     const sessionChanged = nextKey !== lastChatKey;
+    const nextMemoryRevision = status.feed?.memoryRevision;
+    const memoryChanged = nextMemoryRevision !== memoryRevision;
+    memoryRevision = nextMemoryRevision;
     if (sessionChanged) {
       lastChatKey = nextKey;
       current = { messages: [], modelReady: false };
       includeScreen = false;
+      includeMemory = false;
       visionKey = "";
       pendingRoleId = undefined;
       castConfirm.hidden = clearConfirm.hidden = true;
@@ -6741,6 +6780,15 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       composing = false;
       input.value = "";
       refreshDraft();
+    }
+    if (memoryChanged && !sessionChanged) {
+      includeMemory = false;
+      const permitted = new Set([...(status.feed?.notebook ?? []), ...(status.feed?.treasure ?? [])]
+        .filter(item => item.memoryPurpose === "chat" && !!status.modelTarget && item.memoryModelTarget === status.modelTarget && item.roleId === active?.roleId)
+        .map(item => item.id));
+      const messages = current.messages.filter(message => !message.memorySources?.some(source => !permitted.has(source.id)));
+      render({ ...current, messages, memoryAvailableCount: permitted.size, memoryRevision: nextMemoryRevision });
+      if (!operation) void loadChat();
     }
     syncCast(status);
     if (sessionChanged || (status.identity?.updatedAt !== lastIdentityAt && !operation)) {
@@ -6765,6 +6813,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       visionKey = [
         nextVision.visionReady,
         nextVision.authorizationReady,
+        nextVision.authorizationId ?? "",
         ...nextVision.targetNames,
       ].join("|");
       syncVision();

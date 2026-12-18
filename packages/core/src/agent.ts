@@ -43,6 +43,7 @@ export interface AgentEvent {
   agent: AgentIdentity;
   state: UnifiedState;
   confidence: AgentConfidence;
+  eventId?: string;
   evidence?: AgentEvidence;
   /** 事件时间（epoch ms）；适配器应尽量填真实时间，缺失时由上层补。 */
   ts: number;
@@ -103,6 +104,7 @@ export function parseAgentEvent(raw: unknown): AgentEvent | undefined {
   }
 
   const ts = typeof o.ts === "number" && Number.isFinite(o.ts) ? o.ts : 0;
+  const eventId = typeof o.eventId === "string" ? o.eventId.trim() : "";
 
   return {
     schema: AGENT_SCHEMA,
@@ -110,6 +112,7 @@ export function parseAgentEvent(raw: unknown): AgentEvent | undefined {
     agent,
     state: state as UnifiedState,
     confidence,
+    ...(eventId && eventId.length <= 200 ? { eventId } : {}),
     ...(evidence ? { evidence } : {}),
     ts,
     ...(typeof o.seq === "number" && Number.isFinite(o.seq) ? { seq: o.seq } : {}),

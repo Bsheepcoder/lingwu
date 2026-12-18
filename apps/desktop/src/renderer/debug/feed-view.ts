@@ -33,7 +33,7 @@ import {
 import type { ViewContext, ViewInstance } from "./views";
 
 type FeedTab = "notebook" | "treasure";
-type FeedRole = { id: string; revision: number };
+type FeedRole = { id: string; revision: number; stamp?: DebugStatus["roleStamp"] };
 
 const NOTEBOOK_ORDER = ["灵感", "待办", "摘录", "知识", "其他"];
 const TREASURE_ORDER = ["网页", "工具", "图片", "文件", "其他"];
@@ -145,12 +145,15 @@ function titleHintFromPlain(plain: string, url: string): string | undefined {
 export function createFeedView(ctx: ViewContext): ViewInstance {
   let feedData: FeedStatus | undefined;
   let activeRoleId: string | undefined;
+  let activeStamp: DebugStatus["roleStamp"];
   let roleRevision = 0;
   let activeTab: FeedTab = "notebook";
   let activeCategory = "全部";
   let busy = false;
   let batchCancelRequested = false;
   let deletingId: string | undefined;
+  let updatingMemoryId: string | undefined;
+  let modelTarget: string | undefined;
   let renderedFeedSignature = "";
   const roleDrafts = new Map<string, string>();
   let detailRequest = 0;
@@ -165,7 +168,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
   });
   const header = pageHeader({
     title: "投喂",
-    note: "网页 · 文件 · 文字 · 图片 → 小记事本 / 藏宝箱",
+    note: "小记事本与藏宝箱",
   });
   const body = h("div", { class: "view-scroll capability-body feed-body" });
 
@@ -205,8 +208,8 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     h(
       "div",
       {},
-      sectionLabel("投喂给角色"),
-      help("网页标签、链接、文件、文字或图片都可以；角色会先理解内容，再收进小记事本或藏宝箱。"),
+      sectionLabel("从面板投喂"),
+      help("可以把内容直接拖给桌面角色，也可以在这里整理后保存。"),
     ),
     aiBadge,
   );
@@ -349,7 +352,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
 
   function requireRole(): FeedRole | undefined {
     const id = feedData?.roleId;
-    if (id) return { id, revision: roleRevision };
+    if (id) return { id, revision: roleRevision, stamp: activeStamp };
     if (activeRoleId) setFeedback("正在同步收藏，请稍候再试。", "error");
     else {
       setFeedback("请先选择一位数字人，再投喂内容。", "error");
@@ -366,7 +369,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     if (!isCurrentRole(role)) return false;
     setFeedback("正在整理…", undefined);
     try {
-      const result = await ctx.bridge.addFeed(input, role.id);
+      const result = await ctx.bridge.addFeed(input, role.id, role.stamp);
       if (!isCurrentRole(role)) return false;
       if (result.ok) {
         setFeedback(
@@ -454,7 +457,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
                 mime: file.type || "",
                 dataBase64: bytesToBase64(bytes),
               };
-          const result = await ctx.bridge.addFeed(input, role.id);
+          const result = await ctx.bridge.addFeed(input, role.id, role.stamp);
           if (!isCurrentRole(role)) break;
           if (result.ok) {
             okCount += 1;
@@ -534,7 +537,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     if (!role) return;
     setBusy(true);
     try {
-      const result = await ctx.bridge.pickFeedFiles(role.id);
+      const result = await ctx.bridge.pickFeedFiles(role.id, role.stamp);
       if (!isCurrentRole(role) || result.cancelled) return;
       if (result.failed.length > 0) {
         const prefix = result.added.length > 0 ? `已投喂 ${result.added.length} 个；` : "";
@@ -566,7 +569,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     setBusy(true);
     let focusComposer = false;
     try {
-      const result = await ctx.bridge.readFeedClipboard(role.id);
+      const result = await ctx.bridge.readFeedClipboard(role.id, role.stamp);
       if (!isCurrentRole(role)) return;
       if (!result.ok) {
         setFeedback(result.message ?? "剪贴板里没有文字或图片", "error");
@@ -611,7 +614,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     detail = undefined;
     detailLoading = true;
     renderCollections(true);
-    const result = await ctx.bridge.getFeedDetail(id, role.id).catch(() => undefined);
+    const result = await ctx.bridge.getFeedDetail(id, role.id, role.stamp).catch(() => undefined);
     if (!isCurrentRole(role) || request !== detailRequest || detailOpenId !== id) return;
     detail = result?.roleId === role.id && result.id === id ? result : undefined;
     detailLoading = false;
@@ -632,7 +635,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     deletingId = id;
     renderCollections(true);
     void ctx.bridge
-      .removeFeedItem(id, role.id)
+      .removeFeedItem(id, role.id, role.stamp)
       .catch((error: unknown) => {
         if (isCurrentRole(role)) ctx.toast(error instanceof Error ? error.message : "删除失败", "error");
       })
@@ -647,6 +650,29 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     if (armedDeleteId !== id) return;
     armedDeleteId = undefined;
     renderCollections(true, `item:${id}:delete`);
+  }
+
+  async function changeMemoryPurpose(item: FeedItemView, allow: boolean): Promise<void> {
+    if (updatingMemoryId) return;
+    const role = requireRole();
+    if (!role || role.id !== item.roleId || (allow && !modelTarget)) return;
+    const id = item.id;
+    const target = modelTarget;
+    updatingMemoryId = id;
+    renderCollections(true);
+    try {
+      const status = await ctx.bridge.setFeedMemoryPurpose(id, allow ? "chat" : "collection", role.stamp, target);
+      if (!isCurrentRole(role)) return;
+      update(status);
+      ctx.toast(allow ? "已允许在对话中引用" : "已撤回引用权限，收藏仍可查看", "ok");
+    } catch (error) {
+      if (isCurrentRole(role)) ctx.toast(error instanceof Error ? error.message : "保存引用权限失败", "error");
+    } finally {
+      if (isCurrentRole(role)) {
+        updatingMemoryId = undefined;
+        renderCollections(true, `item:${id}:memory`);
+      }
+    }
   }
 
   function sourceLabel(item: FeedItemView): string {
@@ -712,7 +738,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
           onClick: () => {
             const role = requireRole();
             if (!role || role.id !== item.roleId) return;
-            void ctx.bridge.openFeedLink(item.id, role.id)
+            void ctx.bridge.openFeedLink(item.id, role.id, role.stamp)
               .catch(() => false)
               .then((opened) => {
                 if (!opened && isCurrentRole(role)) ctx.toast("打不开这条链接", "error");
@@ -781,6 +807,25 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
         if (detailBox.childElementCount === 0) {
           detailBox.append(help("这条记录没有可预览的内容。"));
         }
+        const granted = item.memoryPurpose === "chat";
+        const permitted = granted && !!modelTarget && item.memoryModelTarget === modelTarget;
+        const memoryButton = button({
+          label: granted ? "撤回对话引用" : "允许对话引用",
+          variant: "field",
+          disabled: !!updatingMemoryId || (!modelTarget && !granted),
+          onClick: () => void changeMemoryPurpose(item, !granted),
+        });
+        memoryButton.dataset.feedFocusKey = `item:${item.id}:memory`;
+        detailBox.append(
+          help(permitted
+            ? "对话勾选「本轮引用收藏」后，相关摘要会发送给当前模型。"
+            : granted
+              ? "这条授权属于原模型。撤回后可为当前模型重新授权。"
+              : modelTarget
+                ? `允许后，可选择在一轮对话中将摘要发给 ${feedData?.modelName ?? "当前模型"}。`
+                : "配置模型后可允许对话引用这条摘要。"),
+          h("div", { class: "feed-item-actions" }, memoryButton),
+        );
       }
       wrap.append(detailBox);
     }
@@ -887,7 +932,10 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
   function update(status: DebugStatus): void {
     const active = status.roleInstances?.find((role) => role.active);
     const previousFeedRoleId = feedData?.roleId;
-    const roleChanged = activeRoleId !== active?.roleId;
+    modelTarget = status.modelTarget;
+    const roleChanged = activeRoleId !== active?.roleId || activeStamp?.activationEpoch !== status.roleStamp?.activationEpoch ||
+      activeStamp?.profileRevision !== status.roleStamp?.profileRevision;
+    activeStamp = status.roleStamp;
     if (roleChanged) {
       if (activeRoleId) {
         if (feedInput.value) roleDrafts.set(activeRoleId, feedInput.value);
@@ -910,6 +958,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
       detailRequest += 1;
       armedDeleteId = undefined;
       deletingId = undefined;
+      updatingMemoryId = undefined;
       detailOpenId = undefined;
       detail = undefined;
       detailLoading = false;
@@ -942,6 +991,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     setBusy(busy);
     const feedSignature = JSON.stringify({
       roleId: feedData?.roleId,
+      modelTarget,
       notebook: feedData?.notebook.map((item) => ({ ...item, thumbnailDataUrl: Boolean(item.thumbnailDataUrl) })),
       treasure: feedData?.treasure.map((item) => ({ ...item, thumbnailDataUrl: Boolean(item.thumbnailDataUrl) })),
     });

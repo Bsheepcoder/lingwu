@@ -191,7 +191,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       proactiveBusy = true;
       syncProactiveControls();
       void ctx.bridge
-        .setProactivePaused(!proactivePaused)
+        .setProactivePaused(!proactivePaused, latestStatus?.roleStamp)
         .then((status) => {
           if (status.proactive) applyProactive(status.proactive);
         })
@@ -215,7 +215,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       proactiveBusy = true;
       syncProactiveControls();
       void ctx.bridge
-        .ignoreProactive()
+        .ignoreProactive(latestStatus?.roleStamp)
         .then((status) => {
           if (status.proactive) applyProactive(status.proactive);
           proactiveFeedback.textContent = "已忽略这次机会，稍后再试。";
@@ -326,6 +326,9 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     ignored_by_user: "你刚刚忽略了这次",
     timeout: "模型响应超时",
     unavailable_model: "模型不可用",
+    budget: "已达本轮调用上限，稍后再试",
+    no_opportunity: "暂时没有适合主动交流的情境",
+    cancelled: "这次主动行动已取消",
   };
 
   const renderProactiveReadiness = (status: DebugStatus): void => {
@@ -340,6 +343,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     const interval = status.proactive?.intervalMin ?? 0;
     const activeRole = status.roleInstances?.find((item) => item.active);
     const windowAvailable = status.capabilities?.window.available ?? 0;
+    const proactiveReady = status.capabilities?.window.proactiveReady ?? (windowAvailable > 0);
     const steps = [
       {
         label: "激活数字人",
@@ -367,8 +371,8 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       },
       {
         label: "授权观察目标",
-        detail: windowAvailable > 0 ? `已有 ${windowAvailable} 份可用授权` : "选择要观察的窗口或屏幕",
-        ready: windowAvailable > 0,
+        detail: proactiveReady ? "已指定主动观察目标" : "请为当前模型授权一个主动观察目标",
+        ready: proactiveReady,
       },
       {
         label: "开启主动性",
@@ -650,6 +654,12 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     disabled: true,
     onClick: () => void grantSelectedWindow(),
   });
+  const allowProactive = toggle({
+    id: "cap-grant-proactive",
+    label: "允许该目标用于主动观察",
+    onChange: () => setAuthFeedback("选择目标并重新授权后生效。", "ok"),
+  });
+  const grantDestination = h("p", { class: "setting-sub" });
   const capAuthFeedback = h("p", {
     id: "cap-authorization-feedback",
     class: "diagnostics-feedback",
@@ -724,10 +734,15 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         help("指定窗口时只观察该窗口；整屏授权才会截取整个屏幕。"),
         h("details", { class: "capability-boundary-details" },
           h("summary", { text: "持续授权如何生效" }),
-          help("开启后可反复观察，直到你撤销；窗口关闭或授权过期时会自动失效。切换数字人后会显示新角色自己的授权。"),
+          help("授权只对当前数字人生效。窗口关闭或重启 Lumi 后需重新选择窗口。更换模型后，发送画面也需要重新授权。"),
         ),
       ),
       capPermissionList,
+      h("div", { class: "capability-row" },
+        h("div", { class: "capability-copy" },
+          h("p", { class: "setting-title", text: "允许该目标用于主动观察" }), grantDestination),
+        allowProactive.el,
+      ),
       divider(),
       h("div", { class: "window-picker" }, capScopeSegmented.el),
       h(
@@ -847,7 +862,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
           text:
             item.status === "available"
               ? standing
-                ? `持续授权 · ${item.lastUsedAt ? `${dateTimeOf(item.lastUsedAt)} 最近查看 · ` : ""}${dateTimeOf(item.expiresAt)} 失效`
+                ? `${item.modelAllowed === false ? "仅本机预览，发图需重新授权" : item.allowProactive ? "允许对话和主动观察" : "仅手动观察"} · ${item.lastUsedAt ? `${dateTimeOf(item.lastUsedAt)} 最近查看 · ` : ""}${dateTimeOf(item.expiresAt)} 失效`
                 : `一次性授权 · ${dateTimeOf(item.expiresAt)} 失效`
               : item.status === "consumed"
                 ? "一次性授权已被使用"
@@ -940,6 +955,9 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       const granted = await ctx.bridge.grantWindowAuthorization(selectedWindow, {
         scope: grantScope,
         usage: "standing",
+        expectedRoleStamp: latestStatus?.roleStamp,
+        modelTarget: latestStatus?.modelTarget,
+        allowProactive: allowProactive.el.getAttribute("aria-checked") === "true",
       });
       const activeRole = latestStatus?.roleInstances?.find((item) => item.active);
       const roleName = activeRole?.identityName || activeRole?.packageName;
@@ -1645,7 +1663,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
           tags.append(
             badge(visionStatus === "failed" ? "看图未通过" : "需完成看图测试", "warning"),
           );
-        } else if (cap.window.available <= 0) {
+        } else if (!(cap.window.proactiveReady ?? (cap.window.available > 0))) {
           tags.append(badge("待授权", "warning"));
         } else {
           tags.append(badge("可观察", "accent"));
@@ -1661,17 +1679,24 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     }
     const standing = cap.window.standing ?? 0;
     const once = cap.window.once ?? Math.max(0, cap.window.available - standing);
-    windowNote.textContent = `当前数字人可用观察授权 ${cap.window.available} 份（持续 ${standing} · 一次性 ${once}），已消耗一次性授权 ${cap.window.consumed} 份。视觉测试通过且有可用授权时，数字人才能在主动观察中查看已允许的目标；能力页不直接持有截图。`;
+    windowNote.textContent = `当前数字人可用观察授权 ${cap.window.available} 份（持续 ${standing} · 一次性 ${once}），已消耗一次性授权 ${cap.window.consumed} 份。主动观察需要单独允许，请只保留一个对应目标。`;
   };
 
+  let observationTimer: number | undefined;
+  let observationRevision = 0;
   const renderObservation = (observation: ObservationView | undefined): void => {
-    if (!observation) {
+    observationRevision += 1;
+    if (observationTimer !== undefined) window.clearTimeout(observationTimer);
+    observationTimer = undefined;
+    observationImage.removeAttribute("src");
+    if (!observation || observation.expiresAt <= Date.now()) {
       observationImage.hidden = true;
       observationSummary.textContent = "";
       observationMeta.textContent = "";
       observationEmpty.hidden = false;
       return;
     }
+    observationTimer = window.setTimeout(() => renderObservation(undefined), observation.expiresAt - Date.now());
     observationEmpty.hidden = true;
     observationSummary.textContent = observation.targetName ?? "已授权窗口";
     observationMeta.textContent = `${observation.summary} · ${dateTimeOf(observation.observedAt)} 取得 · ${
@@ -1686,10 +1711,12 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   };
 
   async function loadObservation(): Promise<void> {
+    const revision = observationRevision;
     try {
-      renderObservation(await ctx.bridge.getLatestObservation());
+      const observation = await ctx.bridge.getLatestObservation();
+      if (revision === observationRevision) renderObservation(observation);
     } catch {
-      renderObservation(undefined);
+      if (revision === observationRevision) renderObservation(undefined);
     }
   }
 
@@ -1701,7 +1728,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     observationCapture.disabled = true;
     observationFeedback.hidden = true;
     try {
-      const result = await ctx.bridge.captureWindowObservation();
+      const result = await ctx.bridge.captureWindowObservation(latestStatus?.roleStamp);
       const activeRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
       if (requestedRoleId !== observationRoleId || activeRoleId !== requestedRoleId) return;
       if (result.ok && result.observation) {
@@ -1782,7 +1809,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     renderMcp(cap);
   };
 
-  void loadObservation();
+  let lastObservationAt: number | undefined;
 
   return {
     el,
@@ -1799,9 +1826,18 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     },
     update(status: DebugStatus) {
       const previousRoleId = latestStatus?.roleInstances?.find((item) => item.active)?.roleId;
+      const targetChanged = latestStatus?.modelTarget !== status.modelTarget ||
+        latestStatus?.roleStamp?.activationEpoch !== status.roleStamp?.activationEpoch ||
+        latestStatus?.roleStamp?.profileRevision !== status.roleStamp?.profileRevision;
       latestStatus = status;
       const activeRoleId = status.roleInstances?.find((item) => item.active)?.roleId;
-      if (previousRoleId !== activeRoleId) {
+      allowProactive.el.disabled = !status.modelTarget;
+      grantDestination.textContent = status.modelTarget && status.model?.config
+        ? `对话看图时发送给 ${status.model.config.model}（${new URL(status.model.config.baseUrl).host}）。开启后也可主动发送。`
+        : "尚未配置模型。此时授权仅供本机预览，配置模型后请重新授权。";
+      if (previousRoleId !== activeRoleId || targetChanged) {
+        allowProactive.set(false);
+        lastObservationAt = undefined;
         authorizationLoad += 1;
         authorizationItems = [];
         authorizationsRoleId = undefined;
@@ -1823,6 +1859,12 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         } else {
           showAuthorizationLoading();
         }
+      }
+      const observedAt = status.lifecycle?.observing?.observedAt;
+      if (observedAt !== lastObservationAt) {
+        lastObservationAt = observedAt;
+        if (observedAt) void loadObservation();
+        else renderObservation(undefined);
       }
       applyRoleContext(status);
       if (status.proactive) applyProactive(status.proactive);

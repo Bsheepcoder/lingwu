@@ -26,7 +26,7 @@ export type PresenceResult =
 
 export interface PresenceCoordinatorOptions {
   now?: () => number;
-  onBubble?: (bubble: PetBubble | undefined) => void;
+  onBubble?: (bubble: PetBubble | undefined, notifyAgent: boolean) => void;
   seenLimit?: number;
 }
 
@@ -38,7 +38,7 @@ interface ActiveInitiative {
 
 export class PresenceCoordinator {
   private readonly now: () => number;
-  private readonly onBubble: (bubble: PetBubble | undefined) => void;
+  private readonly onBubble: NonNullable<PresenceCoordinatorOptions["onBubble"]>;
   private readonly seenLimit: number;
   private agentBubble: PetBubble | undefined;
   private agentUntil = 0;
@@ -46,6 +46,7 @@ export class PresenceCoordinator {
   private displayed: PetBubble | undefined;
   private displayedSource: "agent" | "initiative" | undefined;
   private readonly seen: string[] = [];
+  private readonly notified: string[] = [];
 
   constructor(options: PresenceCoordinatorOptions = {}) {
     this.now = options.now ?? (() => Date.now());
@@ -53,31 +54,29 @@ export class PresenceCoordinator {
     this.seenLimit = options.seenLimit ?? 64;
   }
 
-  /** 现有 Agent/角色状态气泡的无变化接管入口。 */
-  setAgentBubble(bubble: PetBubble | undefined): boolean {
+  setAgentBubble(bubble: PetBubble | undefined, noticeKey?: string): boolean {
     const now = this.now();
     const previous = this.agentBubble;
     if (!bubble) {
       if (!previous) return false;
       this.agentBubble = undefined;
       this.agentUntil = 0;
-      // 状态气泡结束时，不恢复被它压住的旧主动气泡。
-      this.initiative = undefined;
+      if (this.displayedSource !== "agent") return false;
       return this.emitBubble(undefined);
     }
-    if (previous && previous.id === bubble.id) {
-      this.agentUntil = bubble.persistent
-        ? Number.POSITIVE_INFINITY
-        : now + (bubble.autoHideMs ?? 0);
-      return false;
-    }
+    if (previous?.id === bubble.id) return false;
     this.agentBubble = bubble;
     this.agentUntil = bubble.persistent
       ? Number.POSITIVE_INFINITY
       : now + (bubble.autoHideMs ?? 0);
     // 必达 Agent 气泡一到就丢弃可选主动表现，避免稍后重复/串台词。
     this.initiative = undefined;
-    return this.emitBubble(bubble, "agent");
+    return this.emitBubble(bubble, "agent", noticeKey);
+  }
+
+  restoreAgentBubble(): void {
+    const bubble = this.currentBubble();
+    if (bubble && this.displayedSource === "agent") this.onBubble(bubble, false);
   }
 
   presentInitiative(input: InitiativePresence): PresenceResult {
@@ -98,7 +97,7 @@ export class PresenceCoordinator {
       autoHideMs: Math.max(800, expiresAt - now),
     };
     this.initiative = { id: input.id, bubble, expiresAt };
-    this.remember(input.id);
+    this.remember(this.seen, input.id);
     this.emitBubble(bubble, "initiative");
     return "shown";
   }
@@ -111,8 +110,10 @@ export class PresenceCoordinator {
     return true;
   }
 
-  /** 由 StateHost 的 100ms tick 驱动；只清理过期主动气泡，不影响 Agent 气泡。 */
   tick(now = this.now()): boolean {
+    if (this.displayedSource === "agent" && !this.agentBlocks(now)) {
+      return this.emitBubble(undefined);
+    }
     if (!this.initiative || now < this.initiative.expiresAt) return false;
     this.initiative = undefined;
     this.emitBubble(this.agentBlocks(now) ? this.agentBubble : undefined);
@@ -126,31 +127,34 @@ export class PresenceCoordinator {
     initiativeActive: boolean;
   } {
     const now = this.now();
+    const bubble = this.currentBubble(now);
     return {
-      ...(this.displayed ? { bubble: this.displayed } : {}),
-      ...(this.displayedSource ? { source: this.displayedSource } : {}),
+      ...(bubble ? { bubble, source: this.displayedSource } : {}),
       agentActive: this.agentBlocks(now),
       initiativeActive: Boolean(this.initiative && this.initiative.expiresAt > now),
     };
   }
 
-  currentBubble(): PetBubble | undefined {
-    return this.displayed;
+  currentBubble(now = this.now()): PetBubble | undefined {
+    if (!this.displayed || this.displayed.persistent) return this.displayed;
+    const until = this.displayedSource === "agent" ? this.agentUntil : this.initiative?.expiresAt;
+    if (until === undefined || until <= now) return undefined;
+    return { ...this.displayed, autoHideMs: until - now };
   }
 
-  private agentBlocks(now: number): boolean {
+  agentBlocks(now = this.now()): boolean {
     return this.agentBubble !== undefined && now < this.agentUntil;
   }
 
-  private remember(id: string): void {
-    if (this.seen.includes(id)) return;
-    this.seen.push(id);
-    if (this.seen.length > this.seenLimit) this.seen.splice(0, this.seen.length - this.seenLimit);
+  private remember(list: string[], id: string): void {
+    list.push(id);
+    if (list.length > this.seenLimit) list.splice(0, list.length - this.seenLimit);
   }
 
   private emitBubble(
     bubble: PetBubble | undefined,
     source?: "agent" | "initiative",
+    noticeKey = bubble?.id,
   ): boolean {
     if (bubble?.id === this.displayed?.id) {
       if (bubble && source) this.displayedSource = source;
@@ -159,7 +163,10 @@ export class PresenceCoordinator {
     }
     this.displayed = bubble;
     this.displayedSource = bubble ? (source ?? this.displayedSource) : undefined;
-    this.onBubble(bubble);
+    const notifyAgent = source === "agent" && noticeKey !== undefined &&
+      (bubble?.state === "waiting" || bubble?.state === "error") && !this.notified.includes(noticeKey);
+    if (notifyAgent) this.remember(this.notified, noticeKey);
+    this.onBubble(bubble, notifyAgent);
     return true;
   }
 }

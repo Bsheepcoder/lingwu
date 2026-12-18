@@ -17,14 +17,15 @@ import {
   type UnifiedState,
 } from "@desktop-pet/core";
 
-import type { AgentFocusView, AgentSettings, AgentStatus } from "../../shared/ipc";
+import type { AgentFocusFact } from "../../shared/bubble";
+import type { AgentSettings, AgentStatus } from "../../shared/ipc";
 import type { AgentFacts } from "../../shared/perception";
 import { SessionStore, type SessionRecord } from "./session-store";
-import type { AdapterContext, AgentAdapter, AgentPluginDefinition } from "./types";
+import type { AdapterContext, AdapterProbe, AgentAdapter, AgentPluginDefinition } from "./types";
 
 /** 编排层只依赖 StateHost 的这两个能力，便于单测用假对象。 */
 export interface AgentSink {
-  apply(state: UnifiedState, source?: string, focus?: AgentFocusView): void;
+  apply(state: UnifiedState, source?: string, focus?: AgentFocusFact): void;
   setAgentActive(active: boolean): void;
   /** 焦点丢失/停用/总闸关闭时强制复位到 idle（waiting 不衰减，不重置会卡住）。 */
   resetAgent?(): void;
@@ -45,6 +46,7 @@ export interface AgentHostOptions {
   reconnectBaseMs?: number;
   /** 指数退避上限（默认 30s）。 */
   reconnectMaxMs?: number;
+  probeTimeoutMs?: number;
   /** 插件安装态门槛；默认放行，生产路径由本机安装账本提供。 */
   isPluginInstalled?: (id: string) => boolean;
 }
@@ -53,6 +55,8 @@ interface AdapterRuntime {
   adapter: AgentAdapter;
   available: boolean;
   running: boolean;
+  connectionEpoch?: number;
+  probeEpoch?: number;
   lastError?: string;
 }
 
@@ -72,6 +76,7 @@ export class AgentHost {
   private applyChain: Promise<void> = Promise.resolve();
   private activeLink: string | undefined;
   private activeEnabled: boolean | undefined;
+  private connectionEpoch = 0;
 
   constructor(private readonly opts: AgentHostOptions) {
     this.now = opts.now ?? (() => Date.now());
@@ -105,14 +110,16 @@ export class AgentHost {
     return this.linkedId() === id;
   }
 
-  private contextFor(rt: AdapterRuntime): AdapterContext {
+  private contextFor(rt: AdapterRuntime, epoch: number): AdapterContext {
+    const current = () => epoch === this.connectionEpoch && rt.connectionEpoch === epoch &&
+      this.runtimes.get(rt.adapter.id) === rt && this.isEnabled(rt.adapter.id);
     return {
-      // 丢弃非当前链接适配器的异步残留事件，避免切换后旧会话重新上屏。
       emit: (event: AgentEvent) => {
-        if (!this.isEnabled(rt.adapter.id)) return;
+        if (!current() || event.adapterId !== rt.adapter.id) return;
         this.ingest(event);
       },
       reportError: (message: string) => {
+        if (!current()) return;
         rt.lastError = message;
         this.opts.onChange?.();
       },
@@ -120,80 +127,73 @@ export class AgentHost {
     };
   }
 
+  private invalidateConnection(): void {
+    this.connectionEpoch += 1;
+    this.clearReconnect();
+    this.store.clear();
+    this.emitSessions();
+    this.emitFocus(undefined, false);
+  }
+
+  private async stopRuntime(rt: AdapterRuntime): Promise<void> {
+    if (rt.connectionEpoch === undefined) return;
+    rt.connectionEpoch = undefined;
+    rt.running = false;
+    try {
+      await rt.adapter.stop();
+    } catch (error) {
+      rt.lastError = message(error);
+    }
+  }
+
   /** 启停与当前设置对齐；多次快速调用串行执行，避免 stop/start 交错。 */
   applySettings(): Promise<void> {
-    const run = this.applyChain.then(() => this.applySettingsNow());
+    const enabled = this.opts.settings().enabled === true;
+    const link = enabled ? this.linkedId() : undefined;
+    if (link !== this.activeLink || enabled !== this.activeEnabled) {
+      this.activeLink = link;
+      this.activeEnabled = enabled;
+      this.reconnectAttempts = 0;
+      this.invalidateConnection();
+    }
+    const epoch = this.connectionEpoch;
+    const run = this.applyChain.then(() => this.applySettingsNow(epoch));
     this.applyChain = run.catch(() => {});
     return run;
   }
 
-  private async applySettingsNow(): Promise<void> {
-    const settings = this.opts.settings();
-    const nextEnabled = settings.enabled === true;
-    const nextLink = nextEnabled ? this.linkedId() : undefined;
-    const changed = nextLink !== this.activeLink || nextEnabled !== this.activeEnabled;
-
-    // 1. 停止不再链接的适配器（总闸关闭时全部停止）。
+  private async applySettingsNow(epoch: number): Promise<void> {
+    if (epoch !== this.connectionEpoch) return;
+    const nextLink = this.activeLink;
     for (const rt of this.runtimes.values()) {
-      if (rt.adapter.id === nextLink) continue;
-      if (rt.running) {
-        try {
-          await rt.adapter.stop();
-        } catch {
-          /* 停止失败不影响切换 */
-        }
-        rt.running = false;
-      }
-      this.store.removeByAdapter(rt.adapter.id);
-      // 未链接的适配器也要探测，列表才能如实显示“可切换”。
-      // 真正的启动仍在下面按 nextLink 进行，避免误开其他 Agent 的副作用。
-      try {
-        const probe = await rt.adapter.probe();
-        rt.available = probe.available;
-        if (probe.available) rt.lastError = undefined;
-        else rt.lastError = probe.reason;
-      } catch (e) {
-        rt.available = false;
-        rt.lastError = message(e);
-      }
-    }
-
-    if (changed) {
-      // 2. 切换/关闭：清会话、复位状态、让 AutoDirector 延迟接管。
-      this.clearReconnect();
-      this.reconnectAttempts = 0;
-      this.store.clear();
-      this.focusKey = undefined;
-      this.opts.sink.setAgentActive(false);
-      this.opts.sink.resetAgent?.();
-      this.activeLink = nextLink;
-      this.activeEnabled = nextEnabled;
-    }
-
-    // 3. 启动新链接的适配器（不可用不自动改选别的 Agent）。
-    if (nextLink) {
-      const rt = this.runtimes.get(nextLink);
-      if (rt && !rt.running) {
-        try {
-          const probe = await rt.adapter.probe();
-          rt.available = probe.available;
-          if (probe.available) {
-            await rt.adapter.start(this.contextFor(rt));
-            rt.running = true;
-            rt.lastError = undefined;
-            this.clearReconnect();
-            this.reconnectAttempts = 0;
-          } else {
-            rt.lastError = probe.reason;
-          }
-        } catch (e) {
-          rt.lastError = message(e);
-        }
-      }
+      if (rt.connectionEpoch === undefined || rt.connectionEpoch === epoch) continue;
+      await this.stopRuntime(rt);
+      if (epoch !== this.connectionEpoch) return;
     }
 
     const linkedRuntime = nextLink ? this.runtimes.get(nextLink) : undefined;
-    if (this.started && nextEnabled && nextLink && linkedRuntime && !linkedRuntime.running) {
+    if (linkedRuntime && !linkedRuntime.running) {
+      await this.probe(linkedRuntime, epoch);
+      if (epoch !== this.connectionEpoch) return;
+      if (linkedRuntime.available) {
+        linkedRuntime.connectionEpoch = epoch;
+        try {
+          await linkedRuntime.adapter.start(this.contextFor(linkedRuntime, epoch));
+          if (epoch !== this.connectionEpoch) return;
+          linkedRuntime.running = true;
+          this.reconnectAttempts = 0;
+        } catch (error) {
+          if (epoch !== this.connectionEpoch) return;
+          linkedRuntime.lastError = message(error);
+          this.invalidateConnection();
+          epoch = this.connectionEpoch;
+          await this.stopRuntime(linkedRuntime);
+          if (epoch !== this.connectionEpoch) return;
+        }
+      }
+    }
+
+    if (this.started && nextLink && linkedRuntime && !linkedRuntime.running) {
       this.scheduleReconnect(nextLink);
     } else {
       this.clearReconnect();
@@ -202,10 +202,36 @@ export class AgentHost {
     this.emitSessions();
     this.emitFocus(this.store.focus(this.now() - this.activeWindowMs), false);
 
-    if (!nextEnabled) {
-      this.opts.sink.setAgentActive(false);
+    for (const rt of this.runtimes.values()) {
+      if (rt !== linkedRuntime) void this.probe(rt, epoch);
     }
     this.opts.onChange?.();
+  }
+
+  private async probe(rt: AdapterRuntime, epoch: number): Promise<void> {
+    if (rt.probeEpoch === epoch) return;
+    rt.probeEpoch = epoch;
+    let timer: NodeJS.Timeout | undefined;
+    let probe: AdapterProbe;
+    try {
+      probe = await Promise.race([
+        rt.adapter.probe(),
+        new Promise<AdapterProbe>((resolve) => {
+          timer = setTimeout(() => resolve({ available: false, reason: "连接探测超时" }), this.opts.probeTimeoutMs ?? 500);
+        }),
+      ]);
+    } catch (error) {
+      probe = { available: false, reason: message(error) };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (rt.probeEpoch === epoch) rt.probeEpoch = undefined;
+    }
+    if (epoch !== this.connectionEpoch) return;
+    const error = probe.available ? undefined : probe.reason;
+    const changed = rt.available !== probe.available || rt.lastError !== error;
+    rt.available = probe.available;
+    rt.lastError = error;
+    if (changed && rt.adapter.id !== this.activeLink) this.opts.onChange?.();
   }
 
   async start(): Promise<void> {
@@ -216,32 +242,26 @@ export class AgentHost {
       this.started = false;
       throw e;
     }
-    if (this.sweepTimer) return;
+    if (!this.started || this.sweepTimer) return;
     this.sweepTimer = setInterval(() => this.sweep(), this.sweepMs);
     this.sweepTimer.unref?.();
   }
 
   async stop(): Promise<void> {
     this.started = false;
-    this.clearReconnect();
+    this.activeEnabled = false;
+    this.activeLink = undefined;
+    this.invalidateConnection();
     this.reconnectAttempts = 0;
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
     }
-    for (const rt of this.runtimes.values()) {
-      if (!rt.running) continue;
-      try {
-        await rt.adapter.stop();
-      } catch {
-        /* 忽略 */
-      }
-      rt.running = false;
-    }
-    const hadFocus = this.focusKey !== undefined;
-    this.focusKey = undefined;
-    this.opts.sink.setAgentActive(false);
-    if (hadFocus) this.opts.sink.resetAgent?.();
+    const run = this.applyChain.then(async () => {
+      for (const rt of this.runtimes.values()) await this.stopRuntime(rt);
+    });
+    this.applyChain = run.catch(() => {});
+    await run;
   }
 
   private scheduleReconnect(link: string): void {
@@ -266,12 +286,13 @@ export class AgentHost {
 
   /** 收一条事件：校验 → 丢弃非链接适配器 → 更新会话 → 重算焦点。 */
   ingest(event: AgentEvent): void {
+    if (this.activeEnabled === false) return;
     const evt = parseAgentEvent(event);
     if (!evt) return;
     if (!this.isEnabled(evt.adapterId)) return;
 
     const ts = evt.ts > 0 ? evt.ts : this.now();
-    const rec: SessionRecord = {
+    const rec: Omit<SessionRecord, "revision"> = {
       key: evt.agent.key,
       adapterId: evt.adapterId,
       state: evt.state,
@@ -280,13 +301,13 @@ export class AgentHost {
       ...(evt.agent.label ? { label: evt.agent.label } : {}),
       ...(evt.agent.cwd ? { cwd: evt.agent.cwd } : {}),
       ...(evt.seq !== undefined ? { seq: evt.seq } : {}),
+      ...(evt.eventId ? { eventId: evt.eventId } : {}),
       ...(evt.evidence?.raw ? { evidence: evt.evidence.raw } : {}),
       ...(evt.evidence?.kind ? { evidenceKind: evt.evidence.kind } : {}),
       ...(evt.evidence?.src ? { evidenceSource: evt.evidence.src } : {}),
     };
     // 旧快照不覆盖新状态，也不刷新 updatedAt——否则一个陈旧副本就能续命 90 秒。
-    if (this.store.isStale(rec)) return;
-    this.store.upsert(rec);
+    if (!this.store.upsert(rec)) return;
 
     // 同步给感知层（单一真相：会话表）；再刷新焦点与心跳。
     this.emitSessions();
@@ -343,10 +364,13 @@ export class AgentHost {
     this.opts.onChange?.();
   }
 
-  private focusView(rec: SessionRecord): AgentFocusView {
+  private focusView(rec: SessionRecord): AgentFocusFact {
     const adapterName = this.runtimes.get(rec.adapterId)?.adapter.displayName;
     return {
       adapterId: rec.adapterId,
+      connectionEpoch: this.connectionEpoch,
+      revision: rec.revision,
+      ...(rec.eventId ? { eventId: rec.eventId } : {}),
       ...(adapterName ? { adapterName } : {}),
       session: rec.key,
       ...(rec.label ? { label: rec.label } : {}),

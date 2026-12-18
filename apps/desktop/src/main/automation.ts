@@ -144,8 +144,14 @@ export async function runUiAudit(opts: {
       try {
         await panel.evaluate(`(async () => {
           const bridge = window.debug;
-          await bridge.addFeed({ kind: "text", text: "审查用投喂：周末去河边走走，把没看完的书读完。" });
-          await bridge.addFeed({
+          const { roleStamp } = await bridge.getStatus();
+          if (!roleStamp) throw new Error("没有可用于审计的数字人");
+          const add = async (input) => {
+            const result = await bridge.addFeed(input, roleStamp.roleId, roleStamp);
+            if (!result.ok) throw new Error(result.message);
+          };
+          await add({ kind: "text", text: "审查用投喂：周末去河边走走，把没看完的书读完。" });
+          await add({
             kind: "image",
             name: "审查截图.png",
             mime: "image/png",
@@ -172,10 +178,22 @@ ${probe}
     ["能力清单", "capability"],
     ["MCP", "mcp"],
   ] as const) {
-    await panel.evaluate(
-      `Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === ${JSON.stringify(label)})?.click(), true`,
-    );
-    await wait(250);
+    const settled = await panel.evaluate(`(async () => {
+      const tabs = document.querySelector(".view-capabilities .capability-tabs");
+      const target = [...(tabs?.querySelectorAll(".segmented-option") ?? [])]
+        .find(el => el.textContent.trim() === ${JSON.stringify(label)});
+      if (!target) return false;
+      target.click();
+      for (const el of tabs.querySelectorAll(".segmented-option, .segmented-thumb")) getComputedStyle(el).color;
+      let timer;
+      try {
+        return await Promise.race([
+          Promise.allSettled(tabs.getAnimations({ subtree: true }).map(animation => animation.finished)).then(() => true),
+          new Promise(resolve => { timer = setTimeout(() => resolve(false), 1200); }),
+        ]);
+      } finally { clearTimeout(timer); }
+    })()`);
+    if (!settled) throw new Error(`能力分区「${label}」的切换尚未完成`);
     const data = await panel.evaluate(`(() => {
 ${probe}
 })()`);
@@ -256,17 +274,19 @@ export async function runUpdateSmoke(opts: {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   // 审计要弹开面板，截图才能看见界面
-  opts.panel?.open("panel");
-  await wait(900);
-
+  opts.panel?.open("settings");
+  await opts.panel?.waitBooted("window.__PANEL_BOOTED__ === true");
   const checked = await opts.updates.check();
+  await opts.panel?.setView("settings");
+  await opts.panel?.waitBooted(`document.body.dataset.view === 'settings' && document.getElementById('s-update-action')?.dataset.phase === ${JSON.stringify(checked.phase)}`);
+  await opts.panel?.evaluate(`document.querySelector('[data-settings-tab="update"]')?.click(), true`);
   // 应用前先看一眼提示点：有更新必须看得见，否则"有更新就提示"无从验证
   const beforeApply = await opts.panel?.evaluate(
     `(() => {
       const a = document.getElementById("s-update-action");
       return {
         action: a ? (a.textContent || "").trim() : "",
-        dot: !document.getElementById("s-update-dot")?.hidden,
+        dot: document.getElementById("s-update-dot")?.hidden === false,
       };
     })()`,
   );
@@ -277,8 +297,8 @@ export async function runUpdateSmoke(opts: {
   if (png) await writeFile(`${opts.outDir}/panel.png`, png);
 
   // 设置页的"软件更新"行：要确认没有把卡片顶出首页或者错位
-  opts.panel?.setView("settings");
-  await wait(500);
+  await opts.panel?.setView("settings");
+  await opts.panel?.waitBooted(`document.body.dataset.view === 'settings' && !!document.getElementById('s-update-action')`);
   // 设置页有三段 Tab（外观/模型/更新/关于），先切过去再看那一行
   await opts.panel?.evaluate(
     `document.querySelector('[data-settings-tab="update"]')?.click(), true`,

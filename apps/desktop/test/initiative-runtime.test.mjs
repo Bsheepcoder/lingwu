@@ -56,7 +56,6 @@ function setup(over = {}) {
   const auths = new Map();
   for (const item of over.authorizations ?? []) auths.set(item.id, item);
   const emitted = [];
-  const fakeActions = [];
   const presence = new PresenceCoordinator({ now: () => now, onBubble: (b) => emitted.push(b) });
   const session = new InitiativeSession({ now: () => now });
   const runtime = new InitiativeRuntime({
@@ -66,9 +65,6 @@ function setup(over = {}) {
     getActor: () => actor,
     getFacts: () => facts,
     getAuthorization: (id) => (id ? auths.get(id) : undefined),
-    saveAuthorization: (item) => auths.set(item.id, item),
-    onFakeAction: (actionId, params, decision) =>
-      fakeActions.push({ actionId, params, decision }),
     cooldownMs: over.cooldownMs ?? 5_000,
     bubbleDurationMs: over.bubbleDurationMs ?? 3_000,
   });
@@ -77,7 +73,6 @@ function setup(over = {}) {
     presence,
     session,
     emitted,
-    fakeActions,
     auths,
     setNow: (value) => {
       now = value;
@@ -137,7 +132,6 @@ test("明确不行动与非法方案：没有气泡、没有授权消耗、没�
   assert.equal(declined.reason, "proposal_declined");
   assert.equal(env.runtime.apply(declined).ok, false);
   assert.equal(env.emitted.length, 0);
-  assert.equal(env.fakeActions.length, 0);
 
   const unknown = env.runtime.offer(opportunity(), { schema: 1, action: "made.up" });
   assert.equal(unknown.reason, "unknown_action");
@@ -146,7 +140,7 @@ test("明确不行动与非法方案：没有气泡、没有授权消耗、没�
   assert.equal(env.auths.get("auth-1").status, "available");
 });
 
-test("一次性授权只消耗一次：通过后交给假动作，第二次与缺席/过期均拒绝", () => {
+test("观察裁决只准交给观察网关，表现运行时不消费授权或报告假成功", () => {
   const env = setup({ authorizations: [authorization()] });
   const opp = opportunity({
     kind: "observe",
@@ -159,19 +153,11 @@ test("一次性授权只消耗一次：通过后交给假动作，第二次与�
   assert.equal(decision.identity.authorization.id, "auth-1");
 
   const applied = env.runtime.apply(decision);
-  assert.equal(applied.ok, true);
-  assert.equal(env.fakeActions.length, 1);
-  assert.equal(env.fakeActions[0].actionId, "window.observe");
-  assert.equal(env.auths.get("auth-1").status, "consumed");
-  assert.equal(env.auths.get("auth-1").revision, 2);
-
-  const secondSession = setup({
-    now: 2_000,
-    authorizations: [env.auths.get("auth-1")],
-  });
-  const secondOffer = secondSession.runtime.offer(opp, proposal);
-  assert.equal(secondOffer.decision, "no_action");
-  assert.equal(secondOffer.reason, "unauthorized");
+  assert.deepEqual(applied, { ok: false, reason: "unavailable" });
+  assert.equal(env.auths.get("auth-1").status, "available");
+  assert.equal(env.auths.get("auth-1").revision, 1);
+  assert.equal(env.runtime.offer(opp, proposal, [], ["bubble.say"]).reason, "unavailable");
+  assert.equal(env.runtime.apply(env.runtime.offer(opp, { schema: 1, action: "pet.play" })).ok, false);
 
   const missing = setup();
   assert.equal(missing.runtime.offer(opp, proposal).reason, "unauthorized");
@@ -215,7 +201,7 @@ test("身份变化后的晚到结果丢弃：性格、事实、暂停与撤销�
     const decision = env.runtime.offer(opp, { schema: 1, action: "window.observe" });
     env.auths.set("auth-1", revokeAuthorization(authorization()));
     assert.equal(env.runtime.apply(decision).reason, "stale");
-    assert.equal(env.fakeActions.length, 0);
+    assert.equal(env.emitted.length, 0);
   }
 });
 

@@ -45,6 +45,16 @@ test("刚回来只在短期有效，过期后从事实与 refs 中消失", () =>
   assert.equal(expired.refs().some((ref) => ref.id === "system.returned"), false);
 });
 
+test("同一次恢复的多种信号不刷新返回事实或重复创建机会", () => {
+  const facts = new SystemFacts({ now: () => 1_000 });
+  assert.equal(facts.markReturned(), true);
+  const original = facts.refs();
+  assert.equal(facts.markReturned(1_200), false);
+  assert.deepEqual(facts.refs(), original);
+  assert.equal(facts.markReturned(6_000), true);
+  assert.notDeepEqual(facts.refs(), original);
+});
+
 test("refs 只带身份与有效期，按 id 排序且不泄露摘要", () => {
   const now = new Date(2026, 11, 15, 21, 0, 0, 0).getTime();
   const facts = new SystemFacts({ now: () => now, idleSeconds: () => 8 * 60 });

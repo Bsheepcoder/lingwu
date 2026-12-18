@@ -345,6 +345,8 @@ test("总闸关闭时不下发链接/断开动作", async () => {
   for (const p of list) {
     assert.equal(p.actions.includes("link"), false);
     assert.equal(p.actions.includes("unlink"), false);
+    assert.equal(p.approvals, undefined);
+    assert.equal(p.canCancelSessions, undefined);
   }
 });
 
@@ -357,6 +359,46 @@ test("桥接未连接时不暴露审批与终止能力", async () => {
   const dsh = list.find((p) => p.id === "deepseek-harness");
   assert.equal(dsh.approvals, undefined);
   assert.equal(dsh.canCancelSessions, undefined);
+});
+
+test("单个插件检查超时不阻塞其他插件，迟到审批和操作不会污染新视图", async () => {
+  const definitions = makeDefinitions();
+  const plugin = definitions[0].plugin;
+  const inspect = plugin.inspect;
+  let finish;
+  plugin.inspect = () => new Promise((resolve) => { finish = resolve; });
+  const input = { agents: agents(), definitions, isPluginInstalled: () => true, inspectTimeoutMs: 10 };
+  const [slow, codex] = await buildAgentPlugins(input);
+  assert.match(slow.status, /插件检查超时/);
+  assert.match(slow.error, /插件检查超时/);
+  assert.equal(slow.linked, true);
+  assert.equal(slow.connected, false);
+  assert.equal(slow.sessions[0].key, "deepseek-harness:s1");
+  assert.equal(slow.approvals, undefined);
+  assert.equal(slow.canCancelSessions, undefined);
+  assert.deepEqual(slow.actions, []);
+  assert.ok(codex.actions.includes("link"));
+  plugin.inspect = inspect;
+  const [recovered] = await buildAgentPlugins(input);
+  finish({ connected: true, approvals: [{ id: "late" }], canCancelSessions: true });
+  await Promise.resolve();
+  assert.equal(slow.approvals, undefined);
+  assert.equal(recovered.approvals[0].id, "a1");
+  assert.equal(recovered.canCancelSessions, true);
+});
+
+test("断开链接或插件检查失败时不沿用审批与操作", async () => {
+  const definitions = makeDefinitions();
+  const input = { definitions, isPluginInstalled: () => true };
+  const [unlinked] = await buildAgentPlugins({ ...input, agents: agents({ linkedAdapterId: null }) });
+  assert.equal(unlinked.approvals, undefined);
+  assert.equal(unlinked.canCancelSessions, undefined);
+  definitions[0].plugin.inspect = () => { throw new Error("检查失败"); };
+  const [failed] = await buildAgentPlugins({ ...input, agents: agents() });
+  assert.equal(failed.status, "检查失败");
+  assert.equal(failed.connected, false);
+  assert.equal(failed.approvals, undefined);
+  assert.deepEqual(failed.actions, []);
 });
 
 test("桥接发现或鉴权异常会在插件详情中显示具体错误", async () => {

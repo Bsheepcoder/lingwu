@@ -37,6 +37,7 @@ export interface SystemFactsOptions {
 const TIME_BUCKET_MS = 5 * 60_000;
 const DEFAULT_IDLE_THRESHOLD_SECONDS = 5 * 60;
 const DEFAULT_RETURNED_TTL_MS = 2 * 60_000;
+const RETURN_MERGE_MS = 5_000;
 const DEFAULT_IDLE_TTL_MS = 60_000;
 
 const PERIODS: readonly { untilHour: number; label: string }[] = [
@@ -66,8 +67,11 @@ export class SystemFacts {
   }
 
   /** 锁屏解除 / 休眠恢复时调用；“刚回来”只在短期有效。 */
-  markReturned(at = this.now()): void {
+  markReturned(at = this.now()): boolean {
+    if (this.returnedAt !== undefined && at >= this.returnedAt &&
+        at - this.returnedAt < Math.min(RETURN_MERGE_MS, this.returnedTtlMs)) return false;
     this.returnedAt = at;
+    return true;
   }
 
   /** 当前仍然有效的事实，按 id 排序，方便身份比较稳定。 */

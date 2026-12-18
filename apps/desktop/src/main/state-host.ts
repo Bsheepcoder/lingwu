@@ -32,7 +32,7 @@ import type {
   PetBubble,
   UpdateState,
 } from "../shared/ipc";
-import { buildAgentBubble } from "../shared/bubble";
+import { buildAgentBubble, type AgentFocusFact } from "../shared/bubble";
 import { AutoDirector, type AutoAction, type AutoSceneGroup } from "./auto-director";
 import type { ImportedCharacter } from "./character-store";
 import { PresenceCoordinator, type InitiativePresence, type PresenceResult } from "./presence-coordinator";
@@ -46,7 +46,7 @@ export interface StateHostEvents {
   /** 角色被换掉时通知外壳（它需要把新的动作表推给渲染层）。 */
   onCharacter: (character: CharacterView | undefined) => void;
   /** 桌宠会话气泡变化（undefined = 隐藏）。 */
-  onBubble?: (bubble: PetBubble | undefined) => void;
+  onBubble?: (bubble: PetBubble | undefined, notifyAgent: boolean) => void;
 }
 
 interface SelectionContext {
@@ -74,8 +74,8 @@ export class StateHost {
   private autoLocked = false;
   private selectionCache: { view: CharacterView; ctx: SelectionContext } | undefined;
   private lastEmittedState: UnifiedState | undefined;
-  private agentFocus: AgentFocusView | undefined;
   private readonly presence: PresenceCoordinator;
+  private readonly now: () => number;
 
   constructor(
     private readonly emit: (
@@ -87,6 +87,7 @@ export class StateHost {
     ) => void,
     private readonly events: StateHostEvents,
     options: {
+      now?: () => number;
       disableDecay?: boolean;
       settings?: () => PanelSettings;
       /** 未打包时开机自启写不进系统，面板要如实标注。 */
@@ -95,10 +96,12 @@ export class StateHost {
       update?: () => UpdateState;
     } = {},
   ) {
+    this.now = options.now ?? Date.now;
     this.presence = new PresenceCoordinator({
-      onBubble: (bubble) => this.events.onBubble?.(bubble),
+      now: this.now,
+      onBubble: (bubble, notifyAgent) => this.events.onBubble?.(bubble, notifyAgent),
     });
-    this.machine = new StateMachine(Date.now(), {
+    this.machine = new StateMachine(this.now(), {
       disableDecay: options.disableDecay ?? true,
     });
     this.readSettings =
@@ -125,6 +128,7 @@ export class StateHost {
     this.autostartEffective = options.autostartEffective ?? true;
     this.readUpdate = options.update ?? (() => NO_UPDATE);
     this.autoDirector = new AutoDirector({
+      now: this.now,
       onApply: (action, sceneKey) => this.applyAutoAction(action, sceneKey),
       onClear: () => {
         this.autoOverrideId = undefined;
@@ -156,6 +160,7 @@ export class StateHost {
     this.recent.length = 0;
     // 先推角色再重算：否则渲染层可能收到“播 X 组”却还不知道 X 组有哪些动作
     this.events.onCharacter(character?.view);
+    if (character) this.presence.restoreAgentBubble();
     this.recompute(true);
   }
 
@@ -172,12 +177,11 @@ export class StateHost {
    * `waiting` 永不衰减，不显式复位会让宠物永远举手、AutoDirector 也永远不接管。
    */
   resetAgent(): void {
-    const now = Date.now();
+    const now = this.now();
     const t = this.machine.reset("idle", now);
     if (t) this.record(t, "agent");
     this.autoOverrideId = undefined;
-    this.agentFocus = undefined;
-    this.pushBubble("idle");
+    this.presence.setAgentBubble(undefined);
     this.autoDirector.notifyState("idle", now);
     this.recompute(true);
   }
@@ -233,13 +237,10 @@ export class StateHost {
     return true;
   }
 
-  /**
-   * 唯一的状态入口。`source` 只用于诊断显示，不参与裁决。
-   */
-  apply(state: unknown, source = "panel", focus?: AgentFocusView): void {
+  apply(state: unknown, source = "panel", focus?: AgentFocusView | AgentFocusFact): void {
     if (!isUnifiedState(state)) {
       this.log.unshift({
-        at: Date.now(),
+        at: this.now(),
         from: String(state),
         to: this.machine.snapshot().state,
         reason: "非法状态，已忽略",
@@ -249,10 +250,15 @@ export class StateHost {
       return;
     }
 
-    const now = Date.now();
+    if (focus && source === `agent:${focus.adapterId}` && state === focus.state) {
+      const noticeKey = "eventId" in focus && focus.eventId
+        ? JSON.stringify([focus.adapterId, focus.connectionEpoch, focus.session, focus.state, focus.eventId])
+        : undefined;
+      this.presence.setAgentBubble(buildAgentBubble(focus.state, focus), noticeKey);
+    }
+    const now = this.now();
     const before = this.machine.snapshot().state;
     const t = this.machine.apply(state, now);
-    this.agentFocus = source.startsWith("agent:") ? focus : undefined;
     if (t) {
       this.record(t, source);
       this.autoOverrideId = undefined;
@@ -271,13 +277,10 @@ export class StateHost {
       this.trimLog();
       this.events.onStatus();
     }
-    this.pushBubble(this.machine.snapshot().state);
   }
 
-  /** 计算并下发桌宠气泡；同一内容不重复发。 */
-  private pushBubble(state: UnifiedState): void {
-    const bubble = buildAgentBubble(state, this.agentFocus);
-    this.presence.setAgentBubble(bubble);
+  agentBlocks(): boolean {
+    return this.presence.agentBlocks();
   }
 
   /** 主动方案的表现入口：与 Agent 气泡共用唯一协调器。 */
@@ -322,13 +325,13 @@ export class StateHost {
   }
 
   private tick(): void {
-    const now = Date.now();
+    const now = this.now();
+    if (this.presence.tick(now)) this.events.onStatus();
     const transitions = this.machine.tick(now);
     if (transitions.length > 0) {
       for (const t of transitions) this.record(t, "tick");
       this.autoOverrideId = undefined;
       this.autoDirector.notifyState(this.machine.snapshot().state, now);
-      this.pushBubble(this.machine.snapshot().state);
       this.recompute();
       return;
     }
@@ -349,7 +352,6 @@ export class StateHost {
       // 暂停/锁屏/手动后恢复普通 idle 动作
       this.recompute(true);
     }
-    if (this.presence.tick(now)) this.events.onStatus();
   }
 
   private record(t: Transition, source: string): void {

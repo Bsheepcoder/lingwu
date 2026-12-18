@@ -73,6 +73,56 @@ body {
   opacity: 1;
 }
 
+.pet-feed-target,
+.pet-feed-feedback {
+  position: absolute;
+  left: 50%;
+  z-index: 3;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.pet-feed-target {
+  top: 50%;
+  width: var(--body-w);
+  height: var(--body-h);
+  box-sizing: border-box;
+  display: grid;
+  place-items: end center;
+  padding: 8px;
+  transform: translate(-50%, -50%);
+  border: 1px dashed var(--primary, Highlight);
+  border-radius: var(--dialog-radius, 12px);
+  box-shadow: inset 0 0 18px color-mix(in srgb, var(--primary, Highlight) 28%, transparent);
+}
+
+.pet-feed-target span,
+.pet-feed-feedback {
+  padding: 5px 10px;
+  border: 1px solid var(--line-strong, CanvasText);
+  border-radius: var(--button-radius, 8px);
+  background: var(--tooltip-bg, Canvas);
+  color: var(--tooltip-fg, CanvasText);
+  font: 12px/1.35 var(--composer-font);
+  text-align: center;
+}
+
+.pet-feed-feedback {
+  bottom: 8px;
+  width: max-content;
+  max-width: calc(100% - var(--ring-pad));
+  transform: translateX(-50%);
+}
+
+.pet-feed-feedback[data-tone="error"] {
+  border-color: var(--danger, CanvasText);
+}
+
+#pet-body[data-feed-over="1"] .pet-feed-target,
+.pet-feed-feedback[data-show="1"] {
+  visibility: visible;
+}
+
 /* 没有角色时的提示：半透明小字，不抢视觉 */
 #hint {
   position: absolute;
@@ -132,6 +182,11 @@ body {
   pointer-events: none;
   /* 命中判定交给渲染层，指针事件走系统穿透；这里只保证光标样式正确 */
   will-change: transform, opacity;
+}
+
+.ring-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .pet-ring[data-open="1"] .ring-btn {
@@ -518,6 +573,8 @@ html.light .pet-bubble-detail {
 
 .composer-msg[data-role="assistant"] {
   align-self: flex-start;
+  flex-direction: column;
+  align-items: flex-start;
 }
 
 .composer-msg-bubble {
@@ -531,6 +588,16 @@ html.light .pet-bubble-detail {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: normal;
+}
+
+.composer-msg-sources {
+  width: fit-content;
+  max-width: 100%;
+  margin: 3px 2px 0;
+  color: var(--muted, CanvasText);
+  font-size: var(--text-caption, 11px);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .composer-msg[data-role="user"] .composer-msg-bubble {

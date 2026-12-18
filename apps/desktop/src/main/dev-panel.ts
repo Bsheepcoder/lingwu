@@ -54,7 +54,8 @@ export class DevPanel {
       htmlPath: string;
       charactersRoot: string;
       host: StateHost;
-      onCharacterImported: () => void;
+      beginImport: () => (character: ImportedCharacter) => Promise<void>;
+      onCharacterUpdated: (character: ImportedCharacter) => Promise<void>;
       /** 角色清单由主进程装配（要读两处目录，还要标出当前在用哪只）。 */
       listCharacters: () => Promise<CharacterSummary[]>;
       /** 按 id 取完整角色（导出时用）。 */
@@ -76,7 +77,7 @@ export class DevPanel {
        * 漏掉这些字段时渲染层会拿到“少一块”的状态——例如应用更新按钮因为
        * `appUpdate` 为空而直接 return，点了没有任何反应。
        */
-      statusExtra?: () => Partial<DebugStatus> | Promise<Partial<DebugStatus>>;
+      statusExtra: (characters: CharacterSummary[]) => Promise<Partial<DebugStatus>>;
     },
   ) {
     this.htmlPath = opts.htmlPath;
@@ -317,6 +318,7 @@ export class DevPanel {
 
   /** 弹出文件选择 → 导入 → 通知主流程。 */
   async pickAndImport(): Promise<ImportResult> {
+    const activate = this.opts.beginImport();
     const picked = await dialog.showOpenDialog({
       title: "选择角色包",
       filters: [{ name: "角色包", extensions: ["zip", "petpkg"] }],
@@ -328,7 +330,7 @@ export class DevPanel {
     }
     const first = picked.filePaths[0];
     if (!first) return { ok: false, code: "CANCELED", message: "已取消", warnings: [] };
-    return this.importFromPath(first);
+    return this.importFromPath(first, { activate });
   }
 
   /** 给某个已安装角色手动导入新版本；只有当前正在用它时才切换。 */
@@ -348,7 +350,6 @@ export class DevPanel {
       targetId: summary.builtin
         ? `hot_${summary.id.startsWith("builtin_") ? summary.id.slice("builtin_".length) : summary.id}`
         : summary.id,
-      activate: summary.active,
     });
   }
 
@@ -384,10 +385,10 @@ export class DevPanel {
     opts: {
       expectedPackId?: string;
       targetId?: string;
-      /** 默认导入新角色会立刻切换；给非当前角色做原地更新时传 false。 */
-      activate?: boolean;
+      activate?: (character: ImportedCharacter) => Promise<void>;
     } = {},
   ): Promise<ImportResult> {
+    const activate = opts.targetId ? this.opts.onCharacterUpdated : opts.activate ?? this.opts.beginImport();
     try {
       // 先 stat 再读：超大文件不应该先吃满内存。上限与 zip 解压上限保持同一口径。
       const info = await stat(file);
@@ -396,12 +397,11 @@ export class DevPanel {
         throw new PackError(`角色包超过 ${maxMb}MB，已拒绝`, "TOO_LARGE");
       }
       const bytes = await readFile(file);
-      const character = await importPack(new Uint8Array(bytes), this.opts.charactersRoot, opts);
-      if (opts.activate !== false) {
-        this.opts.host.setCharacter(character);
-        this.opts.onCharacterImported();
-      }
+      const character = await importPack(new Uint8Array(bytes), this.opts.charactersRoot, {
+        expectedPackId: opts.expectedPackId, targetId: opts.targetId,
+      });
       this.invalidateCharacters();
+      await activate(character);
       void this.pushStatus();
       const version = character.meta.version ? ` ${character.meta.version}` : "";
       return {
@@ -431,28 +431,39 @@ export class DevPanel {
    * 所以缓存 1 秒：只有真的导入/切换角色时才需要重读。
    */
   private cache: { at: number; list: CharacterSummary[] } | undefined;
+  private characterRevision = 0;
+  private statusRevision = 0;
   /** 状态组装是异步的；只让最后一次请求落到窗口，避免旧视图晚到把新页切回去。 */
   private pushSeq = 0;
 
   async build(): Promise<DebugStatus> {
+    const revision = this.characterRevision;
+    const statusRevision = ++this.statusRevision;
     const now = Date.now();
     if (!this.cache || now - this.cache.at > 1000) {
-      this.cache = { at: now, list: await this.opts.listCharacters() };
+      const list = await this.opts.listCharacters();
+      if (revision !== this.characterRevision) return this.build();
+      this.cache = { at: now, list };
     }
+    const characters = this.cache.list;
+    const extra = await this.opts.statusExtra(characters);
+    if (revision !== this.characterRevision) return this.build();
     return {
       ...this.opts.host.status(),
       view: this.view,
       treeCharacterId: this.treeCharacterId,
-      characters: this.cache.list,
+      characters,
       characterUpdates: this.opts.characterUpdates(),
       sync: this.opts.sync(),
       ...(this.opts.versionInfo?.() ?? {}),
-      ...(await this.opts.statusExtra?.()),
+      ...extra,
+      statusRevision,
     };
   }
 
   /** 角色集合变了（导入 / 切换）时手动失效，不必等缓存过期。 */
   invalidateCharacters(): void {
+    this.characterRevision += 1;
     this.cache = undefined;
   }
 

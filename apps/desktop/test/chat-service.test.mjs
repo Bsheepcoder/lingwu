@@ -191,6 +191,45 @@ test("清空或切换会话会丢弃在途请求的迟到回复", async () => {
   assert.equal(replies.length, 0);
 });
 
+test("取消后可立即重发；旧请求的 finally 不能释放新请求或清空已提交历史", async () => {
+  const pending = [];
+  const replies = [];
+  const service = new ChatService({
+    model: {
+      chat(messages, signal) {
+        return new Promise((resolve) => pending.push({ messages, signal, resolve }));
+      },
+    },
+    onReply: (reply) => replies.push(reply.text),
+  });
+  const role = actor();
+  const first = service.send("已确认", role);
+  pending[0].resolve({ ok: true, text: "收到" });
+  await first;
+
+  const cancelled = service.send("已取消", role);
+  assert.equal(service.isBusy(), true);
+  service.cancelPending();
+  assert.equal(pending[1].signal.aborted, true);
+  assert.equal(service.isBusy(), false);
+  const retry = service.send("重新提问", role);
+  assert.equal(pending[2].signal.aborted, false);
+  assert.deepEqual(pending[2].messages.slice(1).map((turn) => turn.content), ["已确认", "收到", "重新提问"]);
+
+  pending[1].resolve({ ok: true, text: "晚到的旧回复" });
+  assert.equal((await cancelled).code, "cancelled");
+  assert.equal(service.isBusy(), true);
+  assert.equal((await service.send("不应插队", role)).code, "busy");
+  assert.equal(pending.length, 3);
+  pending[2].resolve({ ok: true, text: "新回复" });
+  assert.equal((await retry).ok, true);
+  assert.equal(service.isBusy(), false);
+  assert.deepEqual(replies, ["收到", "新回复"]);
+  assert.deepEqual(service.snapshot(role, true).messages.map((turn) => turn.text), [
+    "已确认", "收到", "重新提问", "新回复",
+  ]);
+});
+
 test("同一角色有请求在途时拒绝第二条消息", async () => {
   const requests = [];
   const service = new ChatService({
@@ -233,6 +272,65 @@ test("授权页面画面只进入当前请求，不写入会话历史或气泡�
   assert.deepEqual(view.messages.map((message) => message.text), ["帮我看看", "看到了页面"]);
   assert.equal(JSON.stringify(view).includes("data:image"), false);
   assert.equal(JSON.stringify(view).includes(image.dataBase64), false);
+});
+
+test("看图轮的提问和派生回复只显示在本次会话，不进入后续文字或看图请求", async () => {
+  const requests = [];
+  const service = new ChatService({
+    model: {
+      async chat(messages, _signal, image) {
+        requests.push({ messages, image });
+        return { ok: true, text: image ? "页面里的私人内容" : "普通文字回复" };
+      },
+    },
+  });
+  const role = actor();
+  const image = { mimeType: "image/png", dataBase64: "AAAA" };
+  const prepareImage = async () => ({ ok: true, image, isCurrent: () => true });
+  await service.send("普通问题", role);
+  await service.send("第一张图私人问题", role, undefined, { prepareImage });
+  assert.deepEqual(service.snapshot(role, true).messages.map((turn) => turn.text), [
+    "普通问题", "普通文字回复", "第一张图私人问题", "页面里的私人内容",
+  ]);
+  await service.send("再聊一句", role);
+  await service.send("再看一张", role, undefined, { prepareImage });
+  assert.equal(requests[2].image, undefined);
+  assert.deepEqual(requests[3].image, image);
+  assert.deepEqual(requests[2].messages.slice(1).map((turn) => turn.content), [
+    "普通问题", "普通文字回复", "再聊一句",
+  ]);
+  assert.deepEqual(requests[3].messages.slice(1).map((turn) => turn.content), [
+    "普通问题", "普通文字回复", "再聊一句", "普通文字回复", "再看一张",
+  ]);
+});
+
+test("看图回执失效时不启动模型，模型处理中失效也不写历史或发气泡", async () => {
+  let current = false;
+  const isCurrent = () => current;
+  const image = { mimeType: "image/png", dataBase64: "AAAA" };
+  const prepareImage = async () => ({ ok: true, image, isCurrent });
+  const replies = [];
+  let calls = 0;
+  const service = new ChatService({
+    model: {
+      async chat(_messages, _signal, _image, guard) {
+        calls += 1;
+        assert.equal(guard(), true);
+        current = false;
+        assert.equal(guard(), false);
+        return { ok: true, text: "不能展示的结果" };
+      },
+    },
+    onReply: (reply) => replies.push(reply),
+  });
+  const role = actor();
+  assert.equal((await service.send("先前已失效", role, undefined, { prepareImage })).code, "cancelled");
+  assert.equal(calls, 0);
+  current = true;
+  assert.equal((await service.send("返回前失效", role, undefined, { prepareImage })).code, "cancelled");
+  assert.equal(calls, 1);
+  assert.deepEqual(replies, []);
+  assert.deepEqual(service.snapshot(role, true).messages, []);
 });
 
 test("画面准备期间切换角色时丢弃准备结果，不发起模型请求", async () => {
@@ -291,4 +389,114 @@ test("画面准备失败时不调用模型、不消耗对话轮次", async () =>
   assert.equal(result.code, "no_authorization");
   assert.equal(requests.length, 0);
   assert.equal(service.snapshot(actor(), true).messages.length, 0);
+});
+
+function memorySource(id, overrides = {}) {
+  return {
+    id,
+    roleId: "role-1",
+    title: "项目发布约定",
+    summary: "发布前确认蓝色清单。",
+    tags: ["项目", "发布"],
+    memoryPurpose: "chat",
+    createdAt: 1_000,
+    revision: 1,
+    ...overrides,
+  };
+}
+
+test("本轮许可与角色、模型范围均匹配时才引用收藏，来源由应用生成", async () => {
+  const requests = [];
+  const lifecycle = [];
+  const service = new ChatService({
+    modelTarget: () => "chosen-target",
+    memorySources: (_roleId, modelTarget) => modelTarget === "chosen-target" ? [
+      memorySource("note-1"),
+      memorySource("other-note", { roleId: "role-2", summary: "另一角色的私有细节。" }),
+    ] : [],
+    model: {
+      async chat(messages) {
+        requests.push(messages);
+        return { ok: true, text: "问答测试" };
+      },
+    },
+    onLifecycle: (event) => lifecycle.push(event),
+  });
+
+  await service.send("项目发布前做什么？", actor());
+  assert.doesNotMatch(JSON.stringify(requests[0]), /蓝色清单/);
+  const result = await service.send("项目发布前做什么？", actor(), undefined, { allowMemory: true });
+  assert.deepEqual(result.reply.memorySources, [{ id: "note-1", title: "项目发布约定" }]);
+  assert.match(requests[1].at(-1).content, /蓝色清单/);
+  assert.doesNotMatch(requests[1][0].content, /蓝色清单/);
+  assert.doesNotMatch(JSON.stringify(requests[1]), /另一角色的私有细节/);
+  assert.doesNotMatch(JSON.stringify(lifecycle.slice(-2)), /问答测试|项目发布前/);
+
+  result.reply.memorySources[0].title = "恶意修改";
+  assert.equal(service.snapshot(actor(), true).messages.at(-1).memorySources[0].title, "项目发布约定");
+  await service.send("继续聊聊", actor());
+  assert.doesNotMatch(JSON.stringify(requests[2]), /蓝色清单/);
+  assert.equal(requests[2].filter((message) => message.role === "assistant").length, 1);
+});
+
+test("撤回来源取消在途请求并只清理依赖该来源的历史", async () => {
+  let notes = [memorySource("note-1"), memorySource("note-2", {
+    title: "周末采购", summary: "买水果。", tags: ["周末", "采购"],
+  })];
+  const pending = [];
+  const replies = [];
+  const service = new ChatService({
+    modelTarget: () => "chosen-target",
+    memorySources: () => notes,
+    model: {
+      chat(messages, signal, _image, isCurrent) {
+        return new Promise((resolve) => pending.push({ messages, signal, isCurrent, resolve }));
+      },
+    },
+    onReply: (reply) => replies.push(reply),
+  });
+  const role = actor();
+  const options = { allowMemory: true };
+  const first = service.send("项目发布", role, undefined, options);
+  pending[0].resolve({ ok: true, text: "第一条回复" });
+  const firstResult = await first;
+  const second = service.send("周末采购", role, undefined, options);
+  pending[1].resolve({ ok: true, text: "第二条回复" });
+  const secondResult = await second;
+
+  const inFlight = service.send("还有项目发布事项？", role, undefined, options);
+  assert.equal(pending[2].isCurrent(), true);
+  notes = notes.filter((note) => note.id !== "note-1");
+  assert.deepEqual(service.invalidateMemory(role.characterId), [firstResult.reply.id]);
+  assert.equal(pending[2].signal.aborted, true);
+  assert.equal(pending[2].isCurrent(), false);
+  pending[2].resolve({ ok: true, text: "不应出现的回复" });
+  assert.equal((await inFlight).code, "cancelled");
+  assert.deepEqual(replies.map((reply) => reply.id), [firstResult.reply.id, secondResult.reply.id]);
+  assert.deepEqual(service.snapshot(role, true).messages.map((message) => message.text), ["周末采购", "第二条回复"]);
+});
+
+test("准备画面后模型或授权版本变化时拦住记忆上下文", async () => {
+  let modelTarget = "chosen-target";
+  let calls = 0;
+  const image = { mimeType: "image/png", dataBase64: "AAAA" };
+  const service = new ChatService({
+    modelTarget: () => modelTarget,
+    memorySources: () => [memorySource("note-1")],
+    model: {
+      async chat() {
+        calls += 1;
+        return { ok: true, text: "不应发送记忆" };
+      },
+    },
+  });
+  const result = await service.send("项目发布", actor(), undefined, {
+    allowMemory: true,
+    async prepareImage() {
+      modelTarget = "changed-target";
+      return { ok: true, image };
+    },
+  });
+  assert.equal(result.code, "cancelled");
+  assert.equal(calls, 0);
 });

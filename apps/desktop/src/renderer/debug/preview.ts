@@ -1040,7 +1040,7 @@ export function createPreviewBridge(): PreviewBridge {
     emit();
   };
 
-  let previewChatMessages: { id: string; role: "user" | "assistant"; text: string; at: number }[] = [];
+  let previewChatMessages: Awaited<ReturnType<DebugBridge["getChat"]>>["messages"] = [];
   let previewFeedSeq = 0;
   const previewFeeds = new Map<string, FeedStatus>();
   if (status.feed?.roleId) previewFeeds.set(status.feed.roleId, status.feed);
@@ -1056,6 +1056,12 @@ export function createPreviewBridge(): PreviewBridge {
     const feed = status.feed;
     if (!feed?.roleId || activeRole()?.roleId !== feed.roleId) return undefined;
     return expectedRoleId === undefined || expectedRoleId === feed.roleId ? feed : undefined;
+  };
+  status = { ...status, modelTarget: "preview-model" };
+  const previewMemories = (): FeedItemView[] => {
+    const feed = currentPreviewFeed();
+    return feed ? [...feed.notebook, ...feed.treasure]
+      .filter(item => item.memoryPurpose === "chat" && item.memoryModelTarget === status.modelTarget) : [];
   };
   let previewAuthorizations: {
     id: string;
@@ -1163,12 +1169,15 @@ export function createPreviewBridge(): PreviewBridge {
       return {
         messages: [...previewChatMessages],
         modelReady: true,
+        memoryAvailableCount: previewMemories().length,
+        memoryTarget: status.modelTarget,
+        memoryRevision: status.feed?.memoryRevision,
         personaName: activeRoleContext().personaName,
         context: activeRoleContext(),
         vision: screen,
       };
     },
-    async sendChat(input: string | { text: string; includeScreen?: boolean }) {
+    async sendChat(input) {
       const text = typeof input === "string" ? input : input.text;
       const includeScreen = typeof input === "object" && input.includeScreen === true;
       const screen = previewChatVision();
@@ -1180,6 +1189,8 @@ export function createPreviewBridge(): PreviewBridge {
       }
       const at = Date.now();
       const context = activeRoleContext();
+      const reference = typeof input === "object" && input.allowMemory === true && input.memoryTarget === status.modelTarget
+        ? previewMemories()[0] : undefined;
       previewChatMessages = [
         ...previewChatMessages,
         { id: `preview-chat-user-${at}`, role: "user" as const, text, at },
@@ -1191,6 +1202,7 @@ export function createPreviewBridge(): PreviewBridge {
               ? "收到。先把这一件小事收好，其他的我们一件件来。"
               : "我在呢。刚才看到你在忙，就先用最轻的方式回你一句。",
           at: at + 1,
+          ...(reference ? { memorySources: [{ id: reference.id, title: reference.title }] } : {}),
         },
       ];
       return {
@@ -1198,6 +1210,9 @@ export function createPreviewBridge(): PreviewBridge {
         chat: {
           messages: [...previewChatMessages],
           modelReady: true,
+          memoryAvailableCount: previewMemories().length,
+          memoryTarget: status.modelTarget,
+          memoryRevision: status.feed?.memoryRevision,
           personaName: context.personaName,
           context,
           vision: screen,
@@ -1214,6 +1229,8 @@ export function createPreviewBridge(): PreviewBridge {
       return {
         messages: [],
         modelReady: true,
+        memoryAvailableCount: previewMemories().length,
+        memoryTarget: status.modelTarget,
         personaName: activeRoleContext().personaName,
         context: activeRoleContext(),
         vision: screen,
@@ -2233,7 +2250,8 @@ export function createPreviewBridge(): PreviewBridge {
           vision: { status: "unverified" },
         },
       };
-      status = { ...status, model: next };
+      status = { ...status, model: next, modelTarget: JSON.stringify(next.config) };
+      previewChatMessages = [];
       toast(
         addressChanged
           ? "预览模式：已保存配置并清除旧凭据"
@@ -2391,11 +2409,32 @@ export function createPreviewBridge(): PreviewBridge {
           ...feed,
           notebook: feed.notebook.filter((item) => item.id !== id),
           treasure: feed.treasure.filter((item) => item.id !== id),
+          memoryRevision: (feed.memoryRevision ?? 0) + 1,
         };
         status = { ...status, feed: nextFeed };
         previewFeeds.set(feed.roleId, nextFeed);
+        previewChatMessages = previewChatMessages.filter(message => !message.memorySources?.some(source => source.id === id));
         emit();
       }
+      return snapshot();
+    },
+    async setFeedMemoryPurpose(id, purpose, _stamp, modelTarget) {
+      const feed = currentPreviewFeed();
+      if (!feed?.roleId || (purpose === "chat" && (!modelTarget || modelTarget !== status.modelTarget))) {
+        throw new Error("收藏或模型已切换");
+      }
+      if (![...feed.notebook, ...feed.treasure].some(item => item.id === id)) throw new Error("找不到这条收藏");
+      const update = (items: FeedItemView[]) => items.map(item => item.id === id ? {
+        ...item, memoryPurpose: purpose, memoryModelTarget: purpose === "chat" ? modelTarget : undefined,
+      } : item);
+      const next = {
+        ...feed, notebook: update(feed.notebook), treasure: update(feed.treasure),
+        memoryRevision: (feed.memoryRevision ?? 0) + 1,
+      };
+      status = { ...status, feed: next };
+      previewFeeds.set(feed.roleId, next);
+      if (purpose !== "chat") previewChatMessages = previewChatMessages.filter(message => !message.memorySources?.some(source => source.id === id));
+      emit();
       return snapshot();
     },
     async readFeedClipboard(expectedRoleId?: string): Promise<FeedReadClipboardResult> {

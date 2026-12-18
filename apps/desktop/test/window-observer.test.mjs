@@ -4,8 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import atomicFile from "../dist/main/atomic-file.js";
 import { AuthorizationStore } from "../dist/main/authorization-store.js";
-import { AuthorizedWindowObserver } from "../dist/main/window-observer.js";
+import { AuthorizedWindowObserver, ObservationGateway } from "../dist/main/window-observer.js";
 
 async function withTmp(fn) {
   const dir = await mkdtemp(path.join(tmpdir(), "pet-window-"));
@@ -46,15 +47,23 @@ function decision(authorization, over = {}) {
 }
 
 async function setup(dir, over = {}) {
+  const state = {
+    stamp: { roleId: "role-1", activationEpoch: 1, profileRevision: 1 },
+    fingerprint: "model-a",
+    now: over.now ?? 10_000,
+  };
+  const now = () => state.now;
   const authorizations = new AuthorizationStore(path.join(dir, "authorizations.json"), undefined, {
-    now: () => over.now ?? 10_000,
+    now,
   });
   await authorizations.load();
   const auth = await authorizations.issue({
     characterId: "role-1",
     actionId: "window.observe",
     target: over.target ?? "win-42",
-    ttlMs: 60_000,
+    ttlMs: over.ttlMs ?? 60_000,
+    modelTarget: over.modelTarget,
+    allowProactive: over.allowProactive,
     ...(over.usage ? { usage: over.usage } : {}),
     ...(over.scope ? { scope: over.scope } : {}),
   });
@@ -62,6 +71,7 @@ async function setup(dir, over = {}) {
   const provider = {
     async observe(target) {
       calls.push(target);
+      await over.duringCapture?.();
       if (over.providerError) throw new Error(over.providerError);
       return {
         target: over.observationTarget ?? target,
@@ -74,11 +84,267 @@ async function setup(dir, over = {}) {
   const observer = new AuthorizedWindowObserver({
     authorizations,
     provider,
-    ...(over.targetValid === undefined ? {} : { targetResolver: { isValid: () => over.targetValid } }),
-    now: () => over.now ?? 10_000,
+    targetResolver: over.resolveTarget || over.targetValid !== undefined
+      ? { isValid: over.resolveTarget ?? (() => over.targetValid) }
+      : undefined,
+    now,
   });
-  return { authorizations, auth, observer, calls };
+  const gateway = new ObservationGateway({
+    authorizations,
+    observer,
+    now,
+    current: () => state.stamp,
+    targetFingerprint: () => state.fingerprint,
+  });
+  return { authorizations, auth, observer, gateway, calls, state };
 }
+
+test("最近预览同时受画面与回执期限限制，过期不能凭原回执复活", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, state } = await setup(dir, { usage: "once", ttlMs: 1_000 });
+    const result = await gateway.capture("preview", auth);
+    assert.equal(result.ok, true);
+    gateway.remember(result.observation, result.receipt);
+    const recent = gateway.latest();
+    assert.equal(recent.expiresAt, auth.expiresAt);
+    assert.equal(gateway.latest(), recent);
+    state.now = auth.expiresAt;
+    assert.equal(gateway.latest(), undefined);
+    state.now -= 1;
+    gateway.remember(result.observation, result.receipt);
+    assert.equal(gateway.latest(), undefined);
+  });
+});
+
+test("最近主动观察只用原始回执；切换模型、换人或撤权后丢弃", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, state, authorizations } = await setup(dir, { modelTarget: "model-a", allowProactive: true });
+    const initial = state.stamp;
+    for (const invalidate of [
+      () => { state.fingerprint = "model-b"; },
+      () => { state.stamp = { ...initial, activationEpoch: 3 }; },
+      () => { state.stamp = { ...initial, profileRevision: 2 }; },
+      () => authorizations.revoke(auth.id),
+    ]) {
+      state.stamp = initial;
+      state.fingerprint = "model-a";
+      const result = await gateway.observe(decision(gateway.available("proactive")));
+      assert.equal(result.ok, true);
+      gateway.remember(result.observation, { ...result.receipt });
+      assert.equal(gateway.latest(), undefined);
+      gateway.remember({ ...result.observation }, result.receipt);
+      assert.equal(gateway.latest().target, auth.target);
+      await invalidate();
+      assert.equal(gateway.latest(), undefined);
+    }
+  });
+});
+
+test("聊天附图不能写入最近观察；停止观察作废在途签发和迟到的预览", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, state } = await setup(dir, { modelTarget: "model-a" });
+    const current = gateway.requestIsCurrent();
+    const chat = await gateway.capture("chat", auth);
+    gateway.remember(chat.observation, chat.receipt);
+    assert.equal(gateway.latest(), undefined);
+    gateway.clear();
+    assert.equal(current(), true);
+    const preview = await gateway.capture("preview", gateway.available("preview"));
+    gateway.invalidate();
+    assert.equal(current(), false);
+    gateway.remember(preview.observation, preview.receipt);
+    assert.equal(gateway.latest(), undefined);
+    const active = gateway.requestIsCurrent();
+    state.stamp = { ...state.stamp, activationEpoch: 3 };
+    assert.equal(active(), false);
+  });
+});
+
+test("最近观察即使无人读取也定时释放，手动清理不影响授权", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway } = await setup(dir, { ttlMs: 10 });
+    const preview = await gateway.capture("preview", auth);
+    gateway.remember(preview.observation, preview.receipt);
+    assert.equal(gateway.latest().target, auth.target);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(gateway.latest(), undefined);
+    const again = await gateway.capture("preview", gateway.available("preview"));
+    gateway.remember(again.observation, again.receipt);
+    assert.equal(gateway.latest().target, auth.target);
+    gateway.clear();
+    assert.equal(gateway.latest(), undefined);
+    assert.equal(again.isCurrent(), true);
+  });
+});
+
+test("旧授权只能本地预览，不能在调用端补写模型或主动许可", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, calls } = await setup(dir);
+    const modified = { ...auth, modelTarget: "model-a", allowProactive: true };
+    assert.equal(gateway.available("preview").id, auth.id);
+    assert.equal(gateway.available("chat"), undefined);
+    assert.equal(gateway.available("proactive"), undefined);
+    assert.equal((await gateway.capture("chat", modified)).ok, false);
+    assert.equal((await gateway.observe(decision(modified))).ok, false);
+    assert.deepEqual(calls, []);
+    assert.equal((await gateway.capture("preview", auth)).ok, true);
+  });
+});
+
+test("聊天看图须匹配当前模型，且不自动允许主动观察", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, calls, state } = await setup(dir, { modelTarget: "model-a" });
+    assert.equal(gateway.available("chat").id, auth.id);
+    assert.equal((await gateway.observe(decision(auth))).ok, false);
+    state.fingerprint = "model-b";
+    assert.equal((await gateway.capture("chat", auth)).ok, false);
+    assert.equal(gateway.available("preview").id, auth.id);
+    state.fingerprint = undefined;
+    assert.equal(gateway.available("chat"), undefined);
+    assert.deepEqual(calls, []);
+  });
+});
+
+test("候选按角色和用途筛选，多个符合的目标不能由列表顺序决定", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, calls, authorizations } = await setup(dir, { modelTarget: "model-a", allowProactive: true });
+    const other = { actionId: "window.observe", target: "win-99", modelTarget: "model-a", allowProactive: true };
+    await authorizations.issue({ ...other, characterId: "role-2" });
+    assert.equal(gateway.available("proactive").id, auth.id);
+    const second = await authorizations.issue({ ...other, characterId: "role-1" });
+    for (const purpose of ["preview", "chat", "proactive"]) {
+      assert.equal(gateway.available(purpose), undefined);
+    }
+    assert.equal((await gateway.capture("chat", second)).ok, false);
+    assert.equal((await gateway.observe(decision(auth))).ok, false);
+    assert.deepEqual(calls, []);
+    await authorizations.revoke(second.id);
+    const accepted = await gateway.observe(decision(auth));
+    assert.equal(accepted.ok, true);
+    assert.equal(accepted.receipt.revision, auth.revision + 1);
+    assert.equal((await gateway.observe(decision(auth))).ok, false);
+    assert.deepEqual(calls, [auth.target]);
+  });
+});
+
+test("预览和聊天并发抢一次授权时，只捕获一次，已消耗回执仅供该请求使用", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, calls, authorizations } = await setup(dir, {
+      usage: "once", modelTarget: "model-a", allowProactive: true,
+    });
+    assert.equal(gateway.available("proactive"), undefined);
+    const results = await Promise.all([gateway.capture("chat", auth), gateway.capture("preview", auth)]);
+    const accepted = results.filter((result) => result.ok);
+    assert.equal(accepted.length, 1);
+    assert.equal(accepted[0].isCurrent(), true);
+    assert.equal(accepted[0].receipt.status, "consumed");
+    assert.deepEqual(accepted[0].receipt, authorizations.get(auth.id));
+    assert.equal((await gateway.capture("chat", accepted[0].receipt)).ok, false);
+    assert.deepEqual(calls, [auth.target]);
+  });
+});
+
+test("验证窗口尚未完成时取消、切人再切回、换模型或网关失效均不消耗", async () => {
+  await withTmp(async (dir) => {
+    let change;
+    const { auth, state, gateway, calls, authorizations } = await setup(dir, {
+      usage: "once", modelTarget: "model-a",
+      resolveTarget: async () => { change(); return true; },
+    });
+    const controller = new AbortController();
+    for (const invalidate of [
+      () => gateway.invalidate(),
+      () => { state.stamp = { ...state.stamp, activationEpoch: state.stamp.activationEpoch + 2 }; },
+      () => { state.stamp = { ...state.stamp, profileRevision: state.stamp.profileRevision + 1 }; },
+      () => { state.fingerprint = "model-b"; },
+      () => controller.abort(),
+    ]) {
+      change = invalidate;
+      state.fingerprint = "model-a";
+      const result = await gateway.capture("chat", auth, controller.signal);
+      assert.equal(result.reason, "cancelled");
+      assert.deepEqual(authorizations.get(auth.id), auth);
+    }
+    assert.deepEqual(calls, []);
+  });
+});
+
+test("主动方案在目标校验期间到期或被暂停，不能登记使用或开始捕获", async () => {
+  await withTmp(async (dir) => {
+    let active = true;
+    const { auth, state, gateway, calls, authorizations } = await setup(dir, {
+      modelTarget: "model-a", allowProactive: true,
+      resolveTarget: async () => { state.now += 100; active = false; return true; },
+    });
+    const stale = await gateway.observe(decision(auth, { expiresAt: state.now + 100 }));
+    assert.equal(stale.reason, "cancelled");
+    active = true;
+    const paused = await gateway.observe(decision(auth), undefined, () => active);
+    assert.equal(paused.reason, "cancelled");
+    assert.deepEqual(authorizations.get(auth.id), auth);
+    assert.deepEqual(calls, []);
+  });
+});
+
+test("一次性授权登记写盘期间取消：已消耗不可恢复，但不调用捕获", async (context) => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, calls, authorizations } = await setup(dir, { usage: "once" });
+    const controller = new AbortController();
+    const write = atomicFile.writeFileAtomic;
+    context.mock.method(atomicFile, "writeFileAtomic", async (target, data) => {
+      controller.abort();
+      return write(target, data);
+    }, { times: 1 });
+    const result = await gateway.capture("preview", auth, controller.signal);
+    assert.equal(result.reason, "cancelled");
+    assert.equal(authorizations.get(auth.id).status, "consumed");
+    assert.equal((await gateway.capture("preview", auth)).ok, false);
+    assert.deepEqual(calls, []);
+  });
+});
+
+test("捕获中撤权、切人或变更接收模型，晚到的画面直接丢弃", async () => {
+  await withTmp(async (dir) => {
+    let change;
+    const { auth, state, gateway, calls, authorizations } = await setup(dir, {
+      modelTarget: "model-a", duringCapture: () => change(),
+    });
+    const original = state.stamp;
+    for (const invalidate of [
+      () => { state.stamp = { ...original, roleId: "role-2" }; },
+      () => { state.fingerprint = "model-b"; },
+      () => authorizations.revoke(auth.id),
+    ]) {
+      change = invalidate;
+      state.stamp = original;
+      state.fingerprint = "model-a";
+      const result = await gateway.capture("chat", gateway.available("chat"));
+      assert.equal(result.reason, "cancelled");
+      assert.equal(result.observation, undefined);
+    }
+    assert.deepEqual(calls, [auth.target, auth.target, auth.target]);
+  });
+});
+
+test("捕获后外发前重新验回执：取消、画面过期或续期均使旧结果失效", async () => {
+  await withTmp(async (dir) => {
+    const { auth, state, gateway, authorizations } = await setup(dir, { modelTarget: "model-a" });
+    const controller = new AbortController();
+    const first = await gateway.capture("chat", auth, controller.signal);
+    assert.equal(first.isCurrent(), true);
+    controller.abort();
+    assert.equal(first.isCurrent(), false);
+    const second = await gateway.capture("chat", gateway.available("chat"));
+    assert.equal(second.isCurrent(), true);
+    await authorizations.extend(auth.id, 100_000);
+    assert.equal(second.isCurrent(), false);
+    const last = await gateway.capture("chat", gateway.available("chat"));
+    assert.equal(last.isCurrent(), true);
+    state.now = last.observation.expiresAt;
+    assert.equal(authorizations.get(auth.id).status, "available");
+    assert.equal(last.isCurrent(), false);
+  });
+});
 
 test("有效授权：先登记使用、再观察，只把授权目标交给能力层", async () => {
   await withTmp(async (dir) => {

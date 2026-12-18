@@ -215,6 +215,10 @@ export class LifecycleStore {
     this.updatedAt.set(actorId, this.now());
   }
 
+  clearObservation(): void {
+    this.observing.clear();
+  }
+
   status(
     prefs: LifecycleObserverPreferences = {},
     scope?: LifecycleScope,

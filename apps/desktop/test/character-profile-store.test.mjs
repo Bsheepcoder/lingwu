@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import atomicFile from "../dist/main/atomic-file.js";
 import { CharacterProfileStore } from "../dist/main/character-profile-store.js";
 
 async function withTmp(fn) {
@@ -28,6 +29,38 @@ test("同一角色包并发取得身份也只有一个 id，首次自动关联�
     assert.notEqual(other.id, a.id);
     assert.notEqual(other.personaId, a.personaId);
     assert.equal(store.listPersonas().length, 2);
+  });
+});
+
+test("身份写入期间只可读已提交版本，失败不发布，队列中的下一次编辑不继承草稿", async (context) => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "character-profiles.json");
+    const issues = [];
+    const published = [];
+    const store = new CharacterProfileStore(file, (issue) => issues.push(issue), () => {
+      published.push(store.identityForRole(store.get("pack-a").id));
+    });
+    const role = await store.ensure("pack-a");
+    const previous = store.identityForRole(role.id);
+    await store.ensure("pack-a");
+    await store.bindPackageToCharacter(role.id, "pack-a");
+    const observed = [];
+    context.mock.method(atomicFile, "writeFileAtomic", async (_file, payload) => {
+      assert.equal(JSON.parse(payload).identities[0].name, "未提交的身份");
+      await Promise.resolve();
+      observed.push(store.identityForRole(role.id), store.listIdentityProfiles()[0]);
+      throw new Error("模拟写盘失败");
+    }, { times: 1 });
+    const rejected = store.updateIdentityForRole(role.id, { name: "未提交的身份" });
+    const next = store.updateIdentityProfile(role.identityId, { style: "简短" });
+    await assert.rejects(rejected, /模拟写盘失败/);
+    const committed = await next;
+    assert.deepEqual(observed, [previous, previous]);
+    assert.equal(committed.name, previous.name);
+    assert.equal(committed.style, "简短");
+    assert.deepEqual(published, [previous, committed]);
+    assert.deepEqual(issues.map((issue) => issue.event), ["character-profile-write-failed"]);
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")).identities, [committed]);
   });
 });
 

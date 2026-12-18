@@ -954,9 +954,13 @@ const bridge = new Proxy({
   },
   async getChat() {
     const vision = chatVision();
+    const items = [...(status.feed?.notebook ?? []), ...(status.feed?.treasure ?? [])];
     return {
       messages: mockChatMessages.map((item) => ({ ...item })),
       modelReady: true,
+      memoryAvailableCount: items.filter(item => item.memoryPurpose === "chat" && item.memoryModelTarget === status.modelTarget && item.roleId === activeRole()?.roleId).length,
+      memoryTarget: status.modelTarget,
+      memoryRevision: status.feed?.memoryRevision,
       personaName: activeRole()?.personaName || "未关联性格",
       context: chatContext(),
       vision,
@@ -976,20 +980,21 @@ const bridge = new Proxy({
     const at = Date.now();
     const firstItem = mockAuthorizations.find((item) => item.status === "available");
     const targetName = firstItem?.targetName;
+    const reference = typeof input === "object" && input.allowMemory === true && input.memoryTarget === status.modelTarget
+      ? [...(status.feed?.notebook ?? []), ...(status.feed?.treasure ?? [])].find(item =>
+        item.memoryPurpose === "chat" && item.memoryModelTarget === status.modelTarget && item.roleId === activeRole()?.roleId)
+      : undefined;
     mockChatMessages = [
       ...mockChatMessages,
       { id: "chat-user-" + at, role: "user", text, at },
-      { id: "chat-reply-" + at, role: "assistant", text: "我在呢。", at: at + 1 },
+      {
+        id: "chat-reply-" + at, role: "assistant", text: reference ? "你打算给植物浇水。" : "我在呢。", at: at + 1,
+        ...(reference ? { memorySources: [{ id: reference.id, title: reference.title }] } : {}),
+      },
     ];
     return {
       ok: true,
-      chat: {
-        messages: mockChatMessages.map((item) => ({ ...item })),
-        modelReady: true,
-        personaName: activeRole()?.personaName || "未关联性格",
-        context: chatContext(),
-        vision: screen,
-      },
+      chat: await bridge.getChat(),
       reply: mockChatMessages[mockChatMessages.length - 1],
       ...(includeScreen ? { includedScreen: true, ...(targetName ? { screenTargetName: targetName } : {}) } : {}),
     };
@@ -2092,6 +2097,23 @@ const bridge = new Proxy({
     if (behavior.holdFeedRemove) await new Promise((resolve) => { finishFeedRemove = resolve; });
     return next;
   },
+  async setFeedMemoryPurpose(id, purpose, stamp, modelTarget) {
+    record("setFeedMemoryPurpose", [id, purpose, stamp, modelTarget]);
+    const feed = status.feed;
+    if (!feed || feed.roleId !== activeRole()?.roleId || (purpose === "chat" && modelTarget !== status.modelTarget)) {
+      throw new Error("角色或模型已切换");
+    }
+    const update = items => items.map(item => item.id === id ? {
+      ...item, memoryPurpose: purpose, memoryModelTarget: purpose === "chat" ? modelTarget : undefined,
+    } : item);
+    status = { ...status, feed: {
+      ...feed, notebook: update(feed.notebook), treasure: update(feed.treasure), memoryRevision: (feed.memoryRevision ?? 0) + 1,
+    } };
+    mockFeeds.set(feed.roleId, status.feed);
+    if (purpose === "collection") mockChatMessages = mockChatMessages.filter(message => !message.memorySources?.some(source => source.id === id));
+    emit();
+    return snapshot();
+  },
   async readFeedClipboard(expectedRoleId) {
     record("readFeedClipboard", [expectedRoleId]);
     if (expectedRoleId !== undefined && expectedRoleId !== activeRole()?.roleId) {
@@ -2846,6 +2868,48 @@ try {
     await evalJs(`window.__mock.pushStatus({ roleInstances: ${JSON.stringify(roles)}, feed: ${JSON.stringify(feed)} })`);
 
     // 后续步骤从设置页继续。
+    await evalJs(`document.querySelector('[data-primary-nav="settings"]').click()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+  });
+
+  await step("记忆引用：按收藏授权、当轮开启、显示来源与撤回", async () => {
+    await evalJs(`window.__mock.pushStatus({modelTarget: "mock-model"})`);
+    await evalJs(`document.querySelector('[data-primary-nav="feed"]').click()`);
+    await waitFor(`document.querySelector(".view-feed:not([hidden])")`);
+    const openNote = `(() => {
+      const item = [...document.querySelectorAll(".feed-item")].find(el => el.textContent.includes("明天记得给植物浇水"));
+      if (!item) return false;
+      if (!item.querySelector(".feed-item-detail")) [...item.querySelectorAll("button")].find(button => button.textContent.trim() === "查看").click();
+      return true;
+    })()`;
+    await waitFor(openNote);
+    await waitFor(`[...document.querySelectorAll(".feed-item-detail button")].some(button => button.textContent.includes("允许对话引用") && !button.disabled)`);
+    await evalJs(`[...document.querySelectorAll(".feed-item-detail button")].find(button => button.textContent.includes("允许对话引用")).click()`);
+    await waitCall("setFeedMemoryPurpose");
+    await waitFor(`[...document.querySelectorAll(".feed-item-detail button")].some(button => button.textContent.includes("撤回对话引用"))`);
+    await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
+    await waitFor(`document.querySelector(".view-chat:not([hidden])") && !document.getElementById("chat-memory-toggle").hidden`);
+    assert.equal(await evalJs(`document.getElementById("chat-memory-toggle").getAttribute("aria-pressed")`), "false");
+    await evalJs(`document.getElementById("chat-memory-toggle").click()`);
+    await evalJs(`(() => {
+      const input = document.getElementById("chat-input");
+      input.value = "明天植物要做什么？";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("chat-send").click();
+    })()`);
+    await waitFor(`document.getElementById("chat-log").textContent.includes("参考收藏 · 明天记得给植物浇水")`);
+    assert.equal((await callsOf("sendChat")).at(-1).args[0].allowMemory, true);
+    assert.equal((await callsOf("sendChat")).at(-1).args[0].memoryTarget, "mock-model");
+    assert.equal(await evalJs(`document.getElementById("chat-memory-toggle").getAttribute("aria-pressed")`), "false");
+    await evalJs(`document.querySelector('[data-primary-nav="feed"]').click()`);
+    await waitFor(`document.querySelector(".view-feed:not([hidden])")`);
+    await waitFor(openNote);
+    await waitFor(`[...document.querySelectorAll(".feed-item-detail button")].some(button => button.textContent.includes("撤回对话引用") && !button.disabled)`);
+    await evalJs(`[...document.querySelectorAll(".feed-item-detail button")].find(button => button.textContent.includes("撤回对话引用")).click()`);
+    await waitCall("setFeedMemoryPurpose", 2);
+    await waitFor(`[...document.querySelectorAll(".feed-item-detail button")].some(button => button.textContent.includes("允许对话引用"))`);
+    await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
+    await waitFor(`document.querySelector(".view-chat:not([hidden])") && document.getElementById("chat-memory-toggle").hidden && !document.getElementById("chat-log").textContent.includes("你打算给植物浇水")`);
     await evalJs(`document.querySelector('[data-primary-nav="settings"]').click()`);
     await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
   });

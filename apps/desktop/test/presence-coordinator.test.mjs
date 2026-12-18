@@ -85,6 +85,26 @@ test("自动隐藏后的 Agent 气泡不再永久挡住主动表现；新 Agent 
   );
 });
 
+test("相同心跳不延长临时气泡，失焦不清掉后来显示的主动表达", () => {
+  let now = 0;
+  const emitted = [];
+  const coordinator = new PresenceCoordinator({ now: () => now, onBubble: (bubble) => emitted.push(bubble) });
+  const current = agentBubble();
+  coordinator.setAgentBubble(current);
+  now = 1_900;
+  coordinator.setAgentBubble(current);
+  assert.equal(coordinator.currentBubble().autoHideMs, 100);
+  now = 2_000;
+  assert.equal(coordinator.agentBlocks(), false);
+  assert.equal(coordinator.currentBubble(), undefined);
+  assert.equal(coordinator.tick(), true);
+  assert.equal(coordinator.setAgentBubble(current), false);
+  assert.equal(coordinator.presentInitiative({ id: "follow-up", title: "继续聊吧" }), "shown");
+  assert.equal(coordinator.setAgentBubble(undefined), false);
+  assert.equal(coordinator.currentBubble().title, "继续聊吧");
+  assert.equal(emitted.length, 3);
+});
+
 test("StateHost 通过唯一协调器输出气泡，主动入口与旧气泡不重复", () => {
   const emitted = [];
   const host = new StateHost(

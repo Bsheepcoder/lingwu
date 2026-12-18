@@ -20,7 +20,6 @@ import type {
   DebugStatus,
   DiagnosticsExportResult,
   ExportResult,
-  FeedAddInput,
   FeedAddResult,
   FeedItemDetail,
   FeedPickResult,
@@ -72,19 +71,16 @@ const bridge: DebugBridge = {
   listWindows: () => ipcRenderer.invoke("debug:windows") as Promise<WindowSourceView[]>,
   listAuthorizations: () =>
     ipcRenderer.invoke("authorization:list") as Promise<AuthorizationView[]>,
-  grantWindowAuthorization: (
-    target: string,
-    options?: { scope?: "window" | "screen"; usage?: "once" | "standing" },
-  ) =>
+  grantWindowAuthorization: (target, options) =>
     ipcRenderer.invoke("authorization:grant", target, options) as Promise<AuthorizationView>,
   revokeAuthorization: (id: string) =>
     ipcRenderer.invoke("authorization:revoke", id) as Promise<AuthorizationView | undefined>,
   getChat: () => ipcRenderer.invoke("chat:get") as Promise<ChatView>,
   sendChat: (input: string | ChatSendInput) =>
     ipcRenderer.invoke("chat:send", input) as Promise<ChatSendResult>,
-  clearChat: () => ipcRenderer.invoke("chat:clear") as Promise<ChatView>,
-  saveIdentity: (patch: IdentityPatch) =>
-    ipcRenderer.invoke("identity:save", patch) as Promise<DebugStatus>,
+  clearChat: (expected) => ipcRenderer.invoke("chat:clear", expected) as Promise<ChatView>,
+  saveIdentity: (patch, expected) =>
+    ipcRenderer.invoke("identity:save", patch, expected) as Promise<DebugStatus>,
   createIdentity: (input?: IdentityCreateInput) =>
     ipcRenderer.invoke("identity:create", input) as Promise<string>,
   updateIdentityProfile: (identityId: string, patch: IdentityPatch) =>
@@ -98,9 +94,9 @@ const bridge: DebugBridge = {
   setProactive: (on: boolean) => ipcRenderer.invoke("settings:proactive", on) as Promise<DebugStatus>,
   setProactiveInterval: (minutes: number) =>
     ipcRenderer.invoke("settings:proactive-interval", minutes) as Promise<DebugStatus>,
-  setProactivePaused: (paused: boolean) =>
-    ipcRenderer.invoke("proactive:pause", paused) as Promise<DebugStatus>,
-  ignoreProactive: () => ipcRenderer.invoke("proactive:ignore") as Promise<DebugStatus>,
+  setProactivePaused: (paused, expected) =>
+    ipcRenderer.invoke("proactive:pause", paused, expected) as Promise<DebugStatus>,
+  ignoreProactive: (expected) => ipcRenderer.invoke("proactive:ignore", expected) as Promise<DebugStatus>,
   stopWindowObservation: () =>
     ipcRenderer.invoke("proactive:stop-observe") as Promise<DebugStatus>,
   createRoleInstance: (packageId: string) =>
@@ -111,8 +107,8 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("roles:delete", roleId) as Promise<DebugStatus>,
   getLatestObservation: () =>
     ipcRenderer.invoke("observation:latest") as Promise<ObservationView | undefined>,
-  captureWindowObservation: () =>
-    ipcRenderer.invoke("observation:capture") as Promise<CaptureObservationResult>,
+  captureWindowObservation: (expected) =>
+    ipcRenderer.invoke("observation:capture", expected) as Promise<CaptureObservationResult>,
   getStatus: () => ipcRenderer.invoke("debug:status") as Promise<DebugStatus>,
   onStatus: (cb) => {
     const listener = (_e: unknown, s: DebugStatus): void => cb(s);
@@ -252,18 +248,14 @@ const bridge: DebugBridge = {
     ipcRenderer.invoke("model:connection", image) as Promise<DebugStatus>,
   listModels: (input?: ModelListInput) =>
     ipcRenderer.invoke("model:list-models", input) as Promise<ModelListResult>,
-  addFeed: (input: FeedAddInput, expectedRoleId?: string) =>
-    ipcRenderer.invoke("feed:add", input, expectedRoleId) as Promise<FeedAddResult>,
-  pickFeedFiles: (expectedRoleId?: string) =>
-    ipcRenderer.invoke("feed:pick-files", expectedRoleId) as Promise<FeedPickResult>,
-  getFeedDetail: (id: string, expectedRoleId?: string) =>
-    ipcRenderer.invoke("feed:detail", id, expectedRoleId) as Promise<FeedItemDetail | undefined>,
-  removeFeedItem: (id: string, expectedRoleId?: string) =>
-    ipcRenderer.invoke("feed:remove", id, expectedRoleId) as Promise<DebugStatus>,
-  readFeedClipboard: (expectedRoleId?: string) =>
-    ipcRenderer.invoke("feed:clipboard", expectedRoleId) as Promise<FeedReadClipboardResult>,
-  openFeedLink: (id: string, expectedRoleId?: string) =>
-    ipcRenderer.invoke("feed:open-link", id, expectedRoleId) as Promise<boolean>,
+  addFeed: (input, _roleId, stamp) => ipcRenderer.invoke("feed:add", input, stamp) as Promise<FeedAddResult>,
+  pickFeedFiles: (_roleId, stamp) => ipcRenderer.invoke("feed:pick-files", stamp) as Promise<FeedPickResult>,
+  getFeedDetail: (id, _roleId, stamp) => ipcRenderer.invoke("feed:detail", id, stamp) as Promise<FeedItemDetail | undefined>,
+  removeFeedItem: (id, _roleId, stamp) => ipcRenderer.invoke("feed:remove", id, stamp) as Promise<DebugStatus>,
+  setFeedMemoryPurpose: (id, purpose, stamp, modelTarget) =>
+    ipcRenderer.invoke("feed:memory-purpose", id, purpose, stamp, modelTarget) as Promise<DebugStatus>,
+  readFeedClipboard: (_roleId, stamp) => ipcRenderer.invoke("feed:clipboard", stamp) as Promise<FeedReadClipboardResult>,
+  openFeedLink: (id, _roleId, stamp) => ipcRenderer.invoke("feed:open-link", id, stamp) as Promise<boolean>,
   minimizePanel: () => ipcRenderer.send("panel:minimize"),
   closePanel: () => ipcRenderer.send("panel:close"),
   quit: () => ipcRenderer.send("app:quit"),

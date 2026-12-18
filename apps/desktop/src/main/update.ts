@@ -1271,6 +1271,10 @@ export class UpdateService {
     return [...(this.persisted?.characters ?? [])];
   }
 
+  managesCharacter(id: string): boolean {
+    return id.startsWith("hot_") && (this.persisted?.hotCharacters ?? this.persisted?.characters ?? []).includes(id);
+  }
+
   /**
    * 渲染层根目录：热更新过就用 `update/applied`，否则用安装目录里的那份。
    * 两个窗口都从这一处取，所以"换掉面板"和"换掉桌宠页"是同一件事。

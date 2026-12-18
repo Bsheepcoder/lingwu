@@ -23,6 +23,7 @@ import type {
   ThemePref,
 } from "../../shared/ipc";
 import { DEFAULT_TYPING, typingSchedule } from "../../shared/typing";
+import { attachPetFeed } from "./feed";
 
 const bridge: PetBridge = window.pet;
 
@@ -48,6 +49,9 @@ const composerStatus = document.getElementById("composer-status") as HTMLDivElem
 const composerVision = document.getElementById("composer-vision") as HTMLDivElement;
 const composerVisionToggle = document.getElementById("composer-vision-toggle") as HTMLButtonElement;
 const composerVisionState = document.getElementById("composer-vision-state") as HTMLSpanElement;
+const composerMemory = document.getElementById("composer-memory") as HTMLDivElement;
+const composerMemoryToggle = document.getElementById("composer-memory-toggle") as HTMLButtonElement;
+const composerMemoryState = document.getElementById("composer-memory-state") as HTMLSpanElement;
 const composerForm = document.getElementById("composer-form") as HTMLFormElement;
 const composerInput = document.getElementById("composer-input") as HTMLTextAreaElement;
 const composerSend = document.getElementById("composer-send") as HTMLButtonElement;
@@ -112,6 +116,22 @@ const DRAG_THRESHOLD = 4;
 
 const current = (): HTMLVideoElement => videos[active]!;
 const spare = (): HTMLVideoElement => videos[1 - active]!;
+const petFeed = attachPetFeed({
+  stage,
+  body: petBody,
+  feedback: document.querySelector<HTMLElement>("#pet-feed-feedback")!,
+  pasteButton: document.querySelector<HTMLButtonElement>('[data-action="feed-paste"]')!,
+  bridge,
+  onEnter: closeRing,
+  hitBody: (event) => {
+    if (interacting || (event.target instanceof Element && event.target.closest(".ring-btn"))) return false;
+    const video = current();
+    if (!video.src || !video.classList.contains("visible")) return false;
+    const hitbox = computeHitbox(video, computeDisplaySize(video));
+    return event.clientX >= hitbox.x && event.clientX <= hitbox.x + hitbox.width &&
+      event.clientY >= hitbox.y && event.clientY <= hitbox.y + hitbox.height;
+  },
+});
 
 async function boot(): Promise<void> {
   // 先装监听再拉首次数据：角色可能在页面加载后才导入，那时靠 push 到达
@@ -121,7 +141,7 @@ async function boot(): Promise<void> {
   wireComposer();
   applyTheme();
 
-  const character = await bridge.getCharacter();
+  const [character] = await Promise.all([bridge.getCharacter(), petFeed.loadRole()]);
   if (character) adoptCharacter(character);
 }
 
@@ -161,6 +181,19 @@ function adoptCharacter(character: CharacterView): void {
 }
 
 function handle(cmd: PetCommand): void {
+  if (cmd.type === "set-feed-role") {
+    petFeed.setRole(cmd.stamp);
+    if (!cmd.stamp || composerStamp?.roleId !== cmd.stamp.roleId ||
+        composerStamp.activationEpoch !== cmd.stamp.activationEpoch ||
+        composerStamp.profileRevision !== cmd.stamp.profileRevision) {
+      closeComposer();
+    }
+    return;
+  }
+  if (cmd.type === "feed-feedback") {
+    petFeed.showResult(cmd.feedback, cmd.stamp);
+    return;
+  }
   if (cmd.type === "set-character") {
     if (cmd.character) adoptCharacter(cmd.character);
     return;
@@ -219,6 +252,7 @@ function handle(cmd: PetCommand): void {
     if (cmd.playing) void current().play().catch(() => {});
     else {
       closeRing();
+      petFeed.reset();
       current().pause();
     }
     return;
@@ -521,7 +555,7 @@ function hideTip(): void {
 }
 
 function openRing(): void {
-  if (ringOpen || interacting || composerOpen || Date.now() < userHoldUntil) return;
+  if (ringOpen || interacting || composerOpen || petFeed.receiving() || Date.now() < userHoldUntil) return;
   const v = current();
   if (!v.src || !v.classList.contains("visible")) return;
 
@@ -577,6 +611,7 @@ function wireRing(): void {
       const action = button.dataset.action;
       closeRing();
       if (action === "chat") void openComposer();
+      else if (action === "feed-paste") petFeed.paste();
       else if (action === "panel") bridge.openPanel("panel");
       else if (action === "library") bridge.openPanel("library");
       else if (action === "scenes") bridge.openPanel("scenes");
@@ -601,6 +636,12 @@ let composerVisionReady = false;
 let composerVisionAuthorized = false;
 let composerVisionTarget = "";
 let composerIncludeScreen = false;
+let composerMemoryAvailable = false;
+let composerAllowMemory = false;
+let composerMemoryTarget: string | undefined;
+let composerStamp: PetChatView["roleStamp"];
+let composerAuthorization: string | undefined;
+let composerRevision = 0;
 
 function syncComposerVision(): void {
   const available = composerVisionReady && composerVisionAuthorized;
@@ -618,9 +659,28 @@ function syncComposerVision(): void {
         : "发送时查看当前页面";
 }
 
+function syncComposerMemory(): void {
+  if (!composerMemoryAvailable) composerAllowMemory = false;
+  composerMemoryToggle.disabled = !composerMemoryAvailable || composerBusy || composerInput.disabled;
+  composerMemoryToggle.setAttribute("aria-pressed", String(composerAllowMemory));
+  composerMemory.dataset.on = String(composerAllowMemory);
+  composerMemory.dataset.ready = String(composerMemoryAvailable);
+  composerMemoryState.textContent = composerMemoryAvailable ? "发送后关闭" : "暂无可引用的收藏";
+}
+
 async function openComposer(): Promise<void> {
   if (composerOpen) return;
+  const revision = ++composerRevision;
   composerOpen = true;
+  chatMessages = [];
+  renderComposerMessages();
+  composerInput.disabled = true;
+  composerSend.disabled = true;
+  composerMemoryAvailable = false;
+  composerAllowMemory = false;
+  syncComposerVision();
+  syncComposerMemory();
+  composerNote.textContent = "正在读取…";
   closeRing();
   showBubble(undefined);
   composerEl.dataset.open = "1";
@@ -629,8 +689,11 @@ async function openComposer(): Promise<void> {
   applyWindowSize(computeDisplaySize(current()));
   bridge.setComposerOpen(true);
   try {
-    applyChat(await bridge.getChat());
+    const view = await bridge.getChat();
+    if (revision !== composerRevision) return;
+    applyChat(view);
   } catch {
+    if (revision !== composerRevision) return;
     composerNote.textContent = "没能读到会话，稍后再试";
   }
   // 等展开动画起头再聚焦，避免焦点环闪在未定位的输入框上。
@@ -643,13 +706,18 @@ async function openComposer(): Promise<void> {
 
 function closeComposer(): void {
   if (!composerOpen) return;
+  composerRevision += 1;
   composerOpen = false;
   if (composerFocusTimer !== undefined) {
     window.clearTimeout(composerFocusTimer);
     composerFocusTimer = undefined;
   }
   cancelTyping();
+  composerMemoryAvailable = false;
+  composerAllowMemory = false;
   setComposerBusy(false);
+  chatMessages = [];
+  renderComposerMessages();
   composerEl.dataset.open = "0";
   composerEl.setAttribute("aria-hidden", "true");
   document.body.classList.remove("composer-open");
@@ -664,6 +732,11 @@ function wireComposer(): void {
     if (composerVisionToggle.disabled) return;
     composerIncludeScreen = !composerIncludeScreen;
     syncComposerVision();
+  });
+  composerMemoryToggle.addEventListener("click", () => {
+    if (composerMemoryToggle.disabled) return;
+    composerAllowMemory = !composerAllowMemory;
+    syncComposerMemory();
   });
 
   composerForm.addEventListener("submit", (event) => {
@@ -711,6 +784,7 @@ function setComposerBusy(next: boolean): void {
   composerStatus.dataset.state = next ? "typing" : "idle";
   composerStatus.setAttribute("aria-hidden", next ? "false" : "true");
   syncComposerVision();
+  syncComposerMemory();
 }
 
 /** 用已落定的消息整体重画。 */
@@ -737,6 +811,18 @@ function renderComposerMessages(): void {
     text.className = "composer-msg-bubble";
     text.textContent = message.text;
     row.append(text);
+    if (message.role === "assistant" && message.memorySources?.length) {
+      const titles = message.memorySources
+        .map((source) => source.title.trim())
+        .filter(Boolean)
+        .slice(0, 3);
+      if (titles.length > 0) {
+        const provenance = document.createElement("p");
+        provenance.className = "composer-msg-sources";
+        provenance.textContent = `引用收藏：${titles.join("、")}`;
+        row.append(provenance);
+      }
+    }
     composerLog.append(row);
   }
   scrollComposerToEnd();
@@ -753,8 +839,14 @@ function scrollComposerToEnd(): void {
  * 才整体重画。
  */
 function applyChat(view: PetChatView): void {
-  const key = `${view.context?.characterName ?? ""}|${view.personaName ?? ""}`;
+  composerMemoryTarget = view.memoryTarget;
+  const key = JSON.stringify(view.roleStamp) ?? `${view.context?.characterName ?? ""}|${view.personaName ?? ""}`;
+  composerStamp = view.roleStamp;
+  composerAuthorization = view.vision?.authorizationId;
   if (key !== chatContextKey) {
+    composerInput.value = "";
+    composerIncludeScreen = false;
+    composerAllowMemory = false;
     chatContextKey = key;
     chatMessages = [];
   }
@@ -767,7 +859,9 @@ function applyChat(view: PetChatView): void {
   composerVisionReady = Boolean(view.vision?.visionReady);
   composerVisionAuthorized = Boolean(view.vision?.authorizationReady);
   composerVisionTarget = view.vision?.targetNames[0] ?? "";
+  composerMemoryAvailable = (view.memoryAvailableCount ?? 0) > 0;
   syncComposerVision();
+  syncComposerMemory();
 
   chatMessages = view.messages;
   if (view.messages.length === 0) {
@@ -776,7 +870,8 @@ function applyChat(view: PetChatView): void {
   }
   // 条数一致时只同步文本，逐字阶段不会被整屏重建打断。
   const rows = composerLog.querySelectorAll<HTMLDivElement>(".composer-msg");
-  if (rows.length === chatMessages.length) {
+  if (rows.length === chatMessages.length && !composerLog.querySelector(".composer-msg-sources") &&
+      !chatMessages.some((message) => message.memorySources?.length)) {
     chatMessages.forEach((message, index) => {
       const text = rows[index]?.querySelector<HTMLParagraphElement>(".composer-msg-bubble");
       if (text && text.textContent !== message.text) text.textContent = message.text;
@@ -857,8 +952,12 @@ function typeOutLastMessage(): void {
 }
 
 async function sendComposerMessage(): Promise<void> {
+  if (!composerOpen || composerInput.disabled || composerBusy) return;
+  const revision = composerRevision;
   const value = composerInput.value.trim();
   if (!value) return;
+  const allowMemory = composerAllowMemory && composerMemoryAvailable;
+  composerAllowMemory = false;
   composerInput.value = "";
   composerInput.style.height = "auto";
   cancelTyping();
@@ -869,7 +968,14 @@ async function sendComposerMessage(): Promise<void> {
   setComposerBusy(true);
 
   try {
-    const result = await bridge.sendChat({ text: value, includeScreen: composerIncludeScreen });
+    const result = await bridge.sendChat({
+      text: value,
+      includeScreen: composerIncludeScreen,
+      ...(allowMemory ? { allowMemory: true, memoryTarget: composerMemoryTarget } : {}),
+      ...(composerStamp ? { expectedRoleStamp: composerStamp } : {}),
+      ...(composerIncludeScreen && composerAuthorization ? { authorizationId: composerAuthorization } : {}),
+    });
+    if (revision !== composerRevision) return;
     if (result.chat) applyChat(result.chat);
     if (result.ok) {
       if (result.includedScreen) {
@@ -884,13 +990,14 @@ async function sendComposerMessage(): Promise<void> {
       }
     }
   } catch (error) {
+    if (revision !== composerRevision) return;
     composerNote.textContent = `发送失败：${error instanceof Error ? error.message : String(error)}`;
     if (composerIncludeScreen) {
       composerIncludeScreen = false;
       syncComposerVision();
     }
   } finally {
-    if (!typingCancel) setComposerBusy(false);
+    if (revision === composerRevision && !typingCancel) setComposerBusy(false);
   }
 }
 
@@ -901,7 +1008,7 @@ function wireInteractions(): void {
 
   petBody.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    if (composerOpen) return;
+    if (composerOpen || petFeed.receiving()) return;
     const v = current();
     if (!v.src || !pointIn(e.clientX, e.clientY, v.getBoundingClientRect())) return;
     interacting = true;

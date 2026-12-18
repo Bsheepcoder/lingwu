@@ -38,7 +38,8 @@ test("气泡文案：waiting 持久并带项目与证据；working 自动隐藏"
 test("气泡文案：没有焦点或 offline 时不出气泡；无 label 时用 cwd 目录名", () => {
   assert.equal(buildAgentBubble("waiting", undefined), undefined);
   assert.equal(buildAgentBubble("offline", focus()), undefined);
-  const b = buildAgentBubble("thinking", focus({ label: undefined, cwd: "/Users/me/proj", evidence: undefined }));
+  assert.equal(buildAgentBubble("waiting", focus({ state: "working" })), undefined);
+  const b = buildAgentBubble("thinking", focus({ state: "thinking", label: undefined, cwd: "/Users/me/proj", evidence: undefined }));
   assert.equal(b.detail, "proj");
   assert.equal(b.title, "思考中");
 });
@@ -66,15 +67,65 @@ test("StateHost：焦点变化下发气泡，重复内容不重发，evidence �
   assert.equal(bubbles.at(-1), undefined, "焦点丢失清空气泡");
 });
 
-test("StateHost：非 Agent 来源（面板调试）清空气泡", () => {
+test("StateHost：面板调试和随机灌态只改动画，不生成也不清除真实审批", () => {
   const bubbles = [];
   const host = new StateHost(
     () => {},
     { onStatus() {}, onCharacter() {}, onBubble: (b) => bubbles.push(b) },
     { disableDecay: true, settings: () => ({ autoPlay: false }) },
   );
-  host.apply("working", "agent:open-vetta", focus({ adapterId: "open-vetta", session: "open-vetta:s1" }));
-  assert.ok(bubbles.at(-1)?.title);
+  host.apply("waiting", "panel", focus());
+  host.flood(2, ["error"]);
+  assert.equal(bubbles.length, 0);
+  assert.equal(host.agentBlocks(), false);
+  host.apply("waiting", "agent:dsh", focus());
   host.apply("idle", "panel");
-  assert.equal(bubbles.at(-1), undefined);
+  host.flood(2, ["error"]);
+  assert.equal(bubbles.length, 1);
+  assert.equal(bubbles.at(-1)?.state, "waiting");
+  assert.equal(host.agentBlocks(), true);
+  host.resetAgent();
+  assert.equal(host.agentBlocks(), false);
+});
+
+test("StateHost：A 的等待动画仍在驻留时，B 立即显示工作事实，不收到审批通知", () => {
+  let now = 1000;
+  const bubbles = [];
+  const notices = [];
+  const host = new StateHost(
+    () => {},
+    {
+      onStatus() {},
+      onCharacter() {},
+      onBubble(bubble, notifyAgent) {
+        bubbles.push(bubble);
+        if (notifyAgent) notices.push(bubble.detail);
+      },
+    },
+    { now: () => now, disableDecay: true, settings: () => ({ autoPlay: false }) },
+  );
+  host.apply("waiting", "agent:dsh", focus({ label: "A" }));
+  now += 100;
+  host.apply("working", "agent:dsh", focus({ session: "dsh:s2", label: "B", state: "working" }));
+  assert.equal(host.status().state, "waiting");
+  assert.equal(host.status().pending, "working");
+  assert.equal(host.status().bubble?.title, "正在干活");
+  assert.equal(host.status().bubble?.detail, "B · 工具 x1");
+  now += 400;
+  host.tick();
+  assert.equal(host.status().state, "working");
+  assert.deepEqual(bubbles.map((bubble) => bubble?.state), ["waiting", "working"]);
+  assert.deepEqual(notices, ["A · 工具 x1"]);
+});
+
+test("StateHost：更换角色后只恢复仍有效的工作提示，不重复通知", () => {
+  const events = [];
+  const host = new StateHost(() => {}, {
+    onStatus() {},
+    onCharacter: () => events.push("角色"),
+    onBubble: (bubble, notifyAgent) => events.push([bubble?.state, notifyAgent]),
+  });
+  host.apply("waiting", "agent:dsh", focus());
+  host.setCharacter({ view: { id: "new", groups: [], actions: [], scenes: [] } });
+  assert.deepEqual(events, [["waiting", true], "角色", ["waiting", false]]);
 });

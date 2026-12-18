@@ -37,9 +37,10 @@ test("桥接插件：审批存在时 waiting 且证据带审批内容；否则�
   const empty = makeBridge({ connected: true, approvals: [], sessions: [baseSession] });
   const a = new DeepSeekHarnessAdapter({ bridge: empty });
   a.ctxRef.ctx = ctx;
-  a.emitBridge();
+  a.emitBridge(ctx);
   assert.equal(events.length, 1);
   assert.equal(events[0].state, "working");
+  assert.equal(events[0].eventId, undefined);
   assert.equal(events[0].agent.key, "deepseek-harness:abc");
   assert.match(events[0].evidence.raw, /npm test/);
   assert.equal(events[0].seq, 7);
@@ -63,11 +64,15 @@ test("桥接插件：审批存在时 waiting 且证据带审批内容；否则�
   });
   const b = new DeepSeekHarnessAdapter({ bridge: withApproval });
   b.ctxRef.ctx = ctx;
-  b.emitBridge();
+  b.emitBridge(ctx);
   assert.equal(events.length, 1);
   assert.equal(events[0].state, "waiting");
+  assert.equal(events[0].eventId, "ap-1");
   assert.match(events[0].evidence.raw, /待审批：bash · rm -rf build/);
   assert.match(events[0].evidence.raw, /工作区外/);
+  b.ctxRef.ctx = { ...ctx };
+  b.emitBridge(ctx);
+  assert.equal(events.length, 1);
 });
 
 test("桥接未连接时不产生事件（projcache 观察器兜底）", () => {
@@ -76,6 +81,6 @@ test("桥接未连接时不产生事件（projcache 观察器兜底）", () => {
     bridge: makeBridge({ connected: false, approvals: [], sessions: [] }),
   });
   adapter.ctxRef.ctx = { emit: (e) => events.push(e), reportError: () => {}, now: () => 0 };
-  adapter.emitBridge();
+  adapter.emitBridge(adapter.ctxRef.ctx);
   assert.equal(events.length, 0);
 });

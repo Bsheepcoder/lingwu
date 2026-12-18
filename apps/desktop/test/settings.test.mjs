@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import atomicFile from "../dist/main/atomic-file.js";
 import {
   BASE_EDGE,
   SCALE_DEFAULT,
@@ -125,6 +126,74 @@ test("原子写会串行落盘且不留下临时文件", async () => {
   });
 });
 
+test("切换写盘失败不会发布，随后保存位置与重启都保留旧实例", async (context) => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    const issues = [];
+    const store = new SettingsStore(file, (issue) => issues.push(issue));
+    await store.load();
+    await store.commitRoleSelection("pack-a", "role-a");
+    await store.flush();
+    const originalWrite = atomicFile.writeFileAtomic;
+    let rejectNext = true;
+    context.mock.method(atomicFile, "writeFileAtomic", async (target, data) => {
+      if (target === file && rejectNext) {
+        rejectNext = false;
+        assert.equal(JSON.parse(data).activeRoleId, "role-b");
+        throw new Error("模拟切换失败");
+      }
+      return originalWrite(target, data);
+    });
+    await assert.rejects(store.commitRoleSelection("pack-b", "role-b"), /模拟切换失败/);
+    assert.equal(store.all().characterId, "pack-a");
+    assert.equal(store.all().activeRoleId, "role-a");
+    assert.equal(issues.at(-1).event, "settings-write-failed");
+    store.setPosition({ x: 45, y: 78 });
+    assert.equal(await store.flush(), true);
+    const saved = await new SettingsStore(file).load();
+    assert.equal(saved.characterId, "pack-a");
+    assert.equal(saved.activeRoleId, "role-a");
+    assert.deepEqual(saved.position, { x: 45, y: 78 });
+  });
+});
+
+test("切换提交期间位置可继续更新，排队的普通写入沿用刚提交的实例", async (context) => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    await writeFile(file, JSON.stringify({ deviceId: "test", characterId: "pack-a" }));
+    const store = new SettingsStore(file);
+    await store.load();
+    assert.equal(store.all().roleSelectionVersion, undefined);
+    await store.flush();
+    assert.equal(JSON.parse(await readFile(file, "utf8")).roleSelectionVersion, undefined);
+    const originalWrite = atomicFile.writeFileAtomic;
+    const writes = [];
+    let positionSaved;
+    context.mock.method(atomicFile, "writeFileAtomic", async (target, data) => {
+      if (target === file) {
+        const payload = JSON.parse(data);
+        writes.push([payload.characterId, payload.activeRoleId]);
+        if (writes.length === 1) {
+          assert.equal(store.all().characterId, "pack-a");
+          assert.equal(store.all().activeRoleId, undefined);
+          store.setPosition({ x: 90, y: 72 });
+          positionSaved = store.flush();
+        }
+      }
+      return originalWrite(target, data);
+    });
+    await store.commitRoleSelection("pack-b", "role-b");
+    assert.equal(await positionSaved, true);
+    assert.deepEqual(writes, [["pack-b", "role-b"], ["pack-b", "role-b"]]);
+    assert.deepEqual(store.all().position, { x: 90, y: 72 });
+    const saved = await new SettingsStore(file).load();
+    assert.equal(saved.activeRoleId, "role-b");
+    assert.equal(saved.roleSelectionVersion, 1);
+    assert.equal(saved.characterId, "pack-b");
+    assert.deepEqual(saved.position, { x: 90, y: 72 });
+  });
+});
+
 test("写盘失败会保留错误并通过 flush 返回失败", async () => {
   await withTmp(async (dir) => {
     const blocker = path.join(dir, "not-a-directory");
@@ -204,7 +273,7 @@ test("改完能落盘并再读回（含位置与在用角色）", async () => {
     s.setShowPet(false);
     s.setPreviewCollapsed(true);
     s.setPosition({ x: 120, y: 340 });
-    s.setCharacterId("builtin_dafiyu");
+    await s.commitRoleSelection("builtin_dafiyu", undefined);
     await s.flush();
 
     const raw = JSON.parse(await readFile(file, "utf8"));

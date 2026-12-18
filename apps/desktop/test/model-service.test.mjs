@@ -282,6 +282,59 @@ test("结构化能力未验证时不发起方案请求，验证后才走固定�
   });
 });
 
+test("对话、观察摘要和主动方案在准备期间失效时不联网，外发后失效则丢弃响应", async () => {
+  await withTempDir(async (dir) => {
+    const image = { mimeType: "image/png", dataBase64: "AAAA" };
+    const context = buildModelPromptContext({
+      persona: createPersonaProfile("ENFP"),
+      now: 100_000,
+      facts: [],
+      actions: BUILTIN_ACTIONS,
+      constraints: [],
+    });
+    let current = true;
+    const isCurrent = () => current;
+    let probing = true;
+    let requests = 0;
+    const service = serviceAt(dir, async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (probing) return response(probeCompletion(body));
+      requests += 1;
+      current = false;
+      const content = body.response_format
+        ? JSON.stringify({ schema: 1, action: "bubble.say", params: { text: "旧提案" }, reason: "回应" })
+        : "旧回复";
+      return response(completion(content));
+    });
+    await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    await service.setCredential(SECRET);
+    const verified = await service.checkConnection(image);
+    for (const capability of ["text", "structured", "vision"]) {
+      assert.equal(verified.capabilities[capability].status, "verified");
+    }
+    probing = false;
+    for (const invoke of [
+      () => service.chat([{ role: "user", content: "看图" }], undefined, image, isCurrent),
+      () => service.summarizeImage(image, undefined, isCurrent),
+      () => service.propose(context, undefined, isCurrent),
+    ]) {
+      const before = requests;
+      current = true;
+      const queued = invoke();
+      current = false;
+      assert.equal((await queued).code, "cancelled");
+      assert.equal(requests, before);
+
+      current = true;
+      const late = await invoke();
+      assert.equal(requests, before + 1);
+      assert.equal(late.code, "cancelled");
+      assert.equal(late.text, undefined);
+      assert.equal(late.proposal, undefined);
+    }
+  });
+});
+
 test("检查期间切换模型会丢弃晚到结果，配置保存不被网络阻塞", async () => {
   await withTempDir(async (dir) => {
     let release;

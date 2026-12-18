@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import atomicFile from "../dist/main/atomic-file.js";
 import { AuthorizationStore } from "../dist/main/authorization-store.js";
 
 async function withTmp(fn) {
@@ -51,6 +52,87 @@ test("签发后落盘，重启可读；目标与角色原样保留", async () =>
     assert.equal(loaded.status, "available");
     assert.equal(loaded.characterId, "role-1");
     assert.equal(loaded.target, "win-42");
+  });
+});
+
+test("模型目标和主动许可随授权持久化，旧授权和一次性授权不扩大用途", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const { store } = setup(file);
+    const legacy = await store.issue({ characterId: "role-1", actionId: "window.observe", target: "win-1" });
+    const options = { characterId: "role-1", actionId: "window.observe", modelTarget: "model-a", allowProactive: true };
+    const standing = await store.issue({ ...options, target: "win-2" });
+    const once = await store.issue({ ...options, target: "win-3", usage: "once" });
+    const reopened = setup(file).store;
+    await reopened.load();
+    assert.equal(reopened.get(legacy.id).modelTarget, undefined);
+    assert.notEqual(reopened.get(legacy.id).allowProactive, true);
+    assert.equal(reopened.get(standing.id).modelTarget, "model-a");
+    assert.equal(reopened.get(standing.id).allowProactive, true);
+    assert.equal(reopened.get(once.id).modelTarget, "model-a");
+    assert.notEqual(reopened.get(once.id).allowProactive, true);
+  });
+});
+
+test("读取未知授权状态不会把它当可用，也不影响其他有效授权", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const { store } = setup(file);
+    const grant = await store.issue({ characterId: "role-1", actionId: "window.observe", target: "win-1" });
+    const doc = JSON.parse(await readFile(file, "utf8"));
+    doc.authorizations.push({ ...grant, id: "unknown", status: "disabled", target: "win-2" });
+    await writeFile(file, JSON.stringify(doc));
+    const reopened = setup(file).store;
+    await reopened.load();
+    assert.deepEqual(reopened.get(grant.id), grant);
+    assert.notEqual(reopened.get("unknown")?.status, "available");
+    assert.equal((await reopened.consume({ ...grant, id: "unknown" })).ok, false);
+  });
+});
+
+test("排队期间上下文失效，不签发或消耗一次性授权，也不误替换现有授权", async (context) => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const { store } = setup(file);
+    const options = { characterId: "role-1", actionId: "window.observe", target: "win-42", usage: "once" };
+    const grant = await store.issue(options);
+    let current = true;
+    const isCurrent = () => current;
+    const write = atomicFile.writeFileAtomic;
+    context.mock.method(atomicFile, "writeFileAtomic", async (target, data) => {
+      current = false;
+      return write(target, data);
+    }, { times: 1 });
+    const previous = store.issue({ ...options, target: "win-99" });
+    const consumption = store.consume({ ...grant, isCurrent });
+    const replacement = store.issue({ ...options, isCurrent });
+    await previous;
+    assert.equal((await consumption).ok, false);
+    await assert.rejects(replacement, /上下文/);
+    assert.deepEqual(store.get(grant.id), grant);
+    const reopened = setup(file).store;
+    await reopened.load();
+    assert.deepEqual(reopened.get(grant.id), grant);
+    assert.equal(reopened.list().length, 2);
+  });
+});
+
+test("消耗写盘失败不暴露候选状态，也不会污染后续写入", async (context) => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const { store, issues } = setup(file);
+    const grant = await store.issue({ characterId: "role-1", actionId: "window.observe", target: "win-42", usage: "once" });
+    context.mock.method(atomicFile, "writeFileAtomic", async (_file, data) => {
+      assert.equal(JSON.parse(data).authorizations[0].status, "consumed");
+      assert.deepEqual(store.get(grant.id), grant);
+      throw new Error("授权写入失败");
+    }, { times: 1 });
+    await assert.rejects(store.consume(grant), /授权写入失败/);
+    assert.equal(issues.at(-1).event, "authorization-write-failed");
+    assert.deepEqual(store.get(grant.id), grant);
+    const retried = await store.consume(grant);
+    assert.equal(retried.ok, true);
+    assert.equal(retried.authorization.revision, grant.revision + 1);
   });
 });
 
@@ -131,6 +213,38 @@ test("同一角色/动作/目标重复授予会替换旧机会，不叠加", asy
   });
 });
 
+test("重启后窗口编号不恢复授权，换模型后整屏授权只保留本地预览", async () => {
+  await withTmp(async dir => {
+    const file = path.join(dir, "authorizations.json");
+    const { store } = setup(file);
+    const common = { characterId: "role", actionId: "window.observe", modelTarget: "first", allowProactive: true };
+    const window = await store.issue({ ...common, target: "window:42" });
+    const screen = await store.issue({ ...common, scope: "screen", target: "screen:primary" });
+    const restored = setup(file).store;
+    await restored.reconcileObservations("first", true);
+    assert.equal(restored.get(window.id).status, "expired");
+    assert.equal(restored.get(screen.id).allowProactive, true);
+    await restored.reconcileObservations("second");
+    await restored.reconcileObservations("first");
+    const changed = restored.get(screen.id);
+    assert.equal(changed.modelTarget, undefined);
+    assert.equal(changed.allowProactive, undefined);
+    assert.equal(changed.status, "available");
+    assert.equal(changed.revision, screen.revision + 1);
+  });
+});
+
+test("停止观察与发证共用写队列，不遗漏正在提交的授权，不撤销其他角色", async () => {
+  await withTmp(async (dir) => {
+    const store = new AuthorizationStore(path.join(dir, "authorizations.json"));
+    const other = await store.issue({ characterId: "other", actionId: "window.observe", target: "win-1" });
+    const pending = store.issue({ characterId: "current", actionId: "window.observe", target: "win-1" });
+    await store.revokeObservations("current");
+    assert.equal(store.get((await pending).id).status, "revoked");
+    assert.equal(store.get(other.id).status, "available");
+  });
+});
+
 test("撤销后不可再用，重复撤销保持 revoked", async () => {
   await withTmp(async (dir) => {
     const file = path.join(dir, "authorizations.json");
@@ -200,6 +314,20 @@ test("目标窗口失效只作废该角色在该窗口上的可用授权", async
     assert.equal(env.store.get(sameTarget.id).status, "expired");
     assert.equal(env.store.get(otherTarget.id).status, "available");
     assert.equal(env.store.get(otherRole.id).status, "available");
+  });
+});
+
+test("旧目标校验迟到时，不作废已续期或同目标重新签发的授权", async () => {
+  await withTmp(async (dir) => {
+    const { store } = setup(path.join(dir, "authorizations.json"));
+    const options = { characterId: "role-1", actionId: "window.observe", target: "win-42" };
+    const first = await store.issue(options);
+    const extended = await store.extend(first.id, 120_000);
+    assert.equal(await store.invalidateTarget("role-1", "win-42", first), 0);
+    assert.deepEqual(store.get(first.id), extended);
+    const replacement = await store.issue(options);
+    assert.equal(await store.invalidateTarget("role-1", "win-42", extended), 0);
+    assert.deepEqual(store.get(replacement.id), replacement);
   });
 });
 

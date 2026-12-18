@@ -41,6 +41,8 @@ export type AuthorizationUsage = "once" | "standing";
 export type AuthorizationScope = "window" | "screen";
 
 export interface OneTimeAuthorization {
+  modelTarget?: string;
+  allowProactive?: boolean;
   id: string;
   revision: number;
   characterId: string;
@@ -308,38 +310,33 @@ export function buildDecisionIdentity(input: {
   };
 }
 
-export function sameDecisionIdentity(a: DecisionIdentity, b: DecisionIdentity): boolean {
-  if (
-    a.characterId !== b.characterId ||
-    a.personaId !== b.personaId ||
-    a.personaSignature !== b.personaSignature ||
-    a.sessionEpoch !== b.sessionEpoch ||
-    a.actionCatalogVersion !== b.actionCatalogVersion ||
-    a.facts.length !== b.facts.length
-  ) {
-    return false;
-  }
-  for (let i = 0; i < a.facts.length; i += 1) {
-    const left = a.facts[i]!;
-    const right = b.facts[i]!;
-    if (
-      left.id !== right.id ||
-      left.revision !== right.revision ||
-      left.expiresAt !== right.expiresAt
-    ) {
-      return false;
-    }
-  }
-  if (Boolean(a.authorization) !== Boolean(b.authorization)) return false;
-  if (
-    a.authorization &&
-    b.authorization &&
-    (a.authorization.id !== b.authorization.id ||
-      a.authorization.revision !== b.authorization.revision)
-  ) {
-    return false;
-  }
-  return true;
+function sameDecisionScope(left: DecisionIdentity, right: DecisionIdentity): boolean {
+  return left.characterId === right.characterId &&
+    left.personaId === right.personaId &&
+    left.personaSignature === right.personaSignature &&
+    left.sessionEpoch === right.sessionEpoch &&
+    left.actionCatalogVersion === right.actionCatalogVersion &&
+    left.authorization?.id === right.authorization?.id &&
+    left.authorization?.revision === right.authorization?.revision;
+}
+
+export function sameDecisionIdentity(left: DecisionIdentity, right: DecisionIdentity): boolean {
+  return sameDecisionScope(left, right) && left.facts.length === right.facts.length &&
+    left.facts.every((fact, index) => {
+      const other = right.facts[index]!;
+      return fact.id === other.id && fact.revision === other.revision && fact.expiresAt === other.expiresAt;
+    });
+}
+
+export function factsStillCurrent(
+  sampled: readonly FactRef[],
+  current: readonly FactRef[],
+  now: number,
+): boolean {
+  return sampled.every((fact) => {
+    const latest = current.find((item) => item.id === fact.id);
+    return latest?.revision === fact.revision && now < fact.expiresAt && now < latest.expiresAt;
+  });
 }
 
 export interface DecisionCurrentContext {
@@ -353,11 +350,9 @@ export function decisionStillCurrent(
   decision: Decision,
   current: DecisionCurrentContext,
 ): boolean {
-  if (!sameDecisionIdentity(decision.identity, current.identity)) return false;
+  if (!sameDecisionScope(decision.identity, current.identity)) return false;
   if (current.now >= decision.expiresAt) return false;
-  for (const fact of decision.identity.facts) {
-    if (current.now >= fact.expiresAt) return false;
-  }
+  if (!factsStillCurrent(decision.identity.facts, current.identity.facts, current.now)) return false;
   const authRef = decision.identity.authorization;
   if (!authRef) return true;
   const auth = current.authorization;
@@ -572,9 +567,10 @@ export class InitiativeSession {
   }
 
   /** 本次会话内拒绝/忽略累计的阻力，0–1；不是长期记忆。 */
-  resistance(now = this.now()): number {
+  resistance(now = this.now(), key?: string): number {
     this.prune(now);
-    const count = this.ignored.reduce((sum, entry) => sum + entry.count, 0);
+    const count = this.ignored.reduce((sum, entry) =>
+      key === undefined || entry.key === key || entry.key === "*" ? sum + entry.count : sum, 0);
     return Math.min(1, count * 0.3);
   }
 
@@ -625,6 +621,7 @@ export class InitiativeSession {
 
 export interface AdjudicationInput {
   now: number;
+  sessionNow?: number;
   characterId: string;
   personaId: string;
   persona: PersonaProfile;
@@ -641,6 +638,7 @@ export interface AdjudicationInput {
 export function adjudicateProposal(input: AdjudicationInput): Decision {
   const {
     now,
+    sessionNow = now,
     characterId,
     personaId,
     persona,
@@ -652,7 +650,7 @@ export function adjudicateProposal(input: AdjudicationInput): Decision {
     availableActions,
     extraBlockers = [],
   } = input;
-  const snapshot = session.snapshot(now);
+  const snapshot = session.snapshot(sessionNow);
   const authorizedRef =
     opportunity.authorizationId &&
     authorization &&
@@ -687,7 +685,7 @@ export function adjudicateProposal(input: AdjudicationInput): Decision {
   });
 
   const blockers = new Set<DecisionBlocker>([
-    ...session.blockersFor(opportunity.key, now),
+    ...session.blockersFor(opportunity.key, sessionNow),
     ...extraBlockers,
   ]);
   if (
@@ -698,18 +696,7 @@ export function adjudicateProposal(input: AdjudicationInput): Decision {
   ) {
     blockers.add("stale");
   }
-  for (const fact of opportunity.facts) {
-    const current = facts.find((item) => item.id === fact.id);
-    if (
-      !current ||
-      current.revision !== fact.revision ||
-      current.expiresAt !== fact.expiresAt ||
-      now >= fact.expiresAt ||
-      now >= current.expiresAt
-    ) {
-      blockers.add("stale");
-    }
-  }
+  if (!factsStillCurrent(opportunity.facts, facts, now)) blockers.add("stale");
 
   const parsed = parseModelProposal(input.proposal);
   if (!parsed) return base("invalid_proposal");
@@ -749,7 +736,7 @@ export function adjudicateProposal(input: AdjudicationInput): Decision {
     persona,
     {
       ...opportunity.situation,
-      resistance: clamp01(opportunity.situation.resistance + session.resistance(now)),
+      resistance: clamp01(opportunity.situation.resistance + session.resistance(sessionNow, opportunity.key)),
     },
     [...blockers],
   );

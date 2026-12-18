@@ -771,6 +771,7 @@ function applyAppUpdate(next: AppUpdateStatus | undefined): void {
 }
 
 function render(status: DebugStatus): void {
+  if (status.statusRevision !== undefined && latest?.statusRevision !== undefined && status.statusRevision < latest.statusRevision) return;
   latest = status;
   applyTheme(status.settings.theme);
   applyAppearance(status.settings);

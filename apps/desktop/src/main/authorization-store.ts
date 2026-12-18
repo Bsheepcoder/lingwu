@@ -48,6 +48,9 @@ export interface AuthorizationStoreIssue {
 }
 
 export interface IssueAuthorizationInput {
+  modelTarget?: string;
+  allowProactive?: boolean;
+  isCurrent?: () => boolean;
   characterId: string;
   actionId: string;
   target: string;
@@ -59,6 +62,7 @@ export interface IssueAuthorizationInput {
 }
 
 export interface ConsumeAuthorizationInput {
+  isCurrent?: () => boolean;
   id: string;
   characterId: string;
   actionId: string;
@@ -141,11 +145,12 @@ export class AuthorizationStore {
     if (!actionId) throw new Error("授权必须绑定动作");
     if (!target) throw new Error("授权必须绑定目标窗口");
 
-    return this.mutate(async () => {
+    return this.mutate((items) => {
+      if (input.isCurrent && !input.isCurrent()) throw new Error("授权上下文已变更，请重新选择");
       const now = this.now();
       // 同一角色、同一动作、同一目标只保留一份可用机会：
       // 重复授予是替换，不是叠加，避免界面上出现两条“可用”。
-      for (const [id, item] of this.items) {
+      for (const [id, item] of items) {
         if (
           item.status === "available" &&
           item.characterId === characterId &&
@@ -153,7 +158,7 @@ export class AuthorizationStore {
           item.target === target &&
           item.expiresAt > now
         ) {
-          this.items.set(id, { ...item, status: "expired", revision: item.revision + 1 });
+          items.set(id, { ...item, status: "expired", revision: item.revision + 1 });
         }
       }
       const usage: AuthorizationUsage = input.usage === "once" ? "once" : "standing";
@@ -171,24 +176,58 @@ export class AuthorizationStore {
         status: "available",
         usage,
         scope,
+        ...(input.modelTarget ? { modelTarget: input.modelTarget } : {}),
+        ...(usage === "standing" && input.allowProactive === true ? { allowProactive: true } : {}),
       };
-      this.items.set(authorization.id, authorization);
+      items.set(authorization.id, authorization);
       return { result: { ...authorization }, changed: true };
     });
   }
 
   /** 撤销；已消耗的授权保持 consumed，不倒退。 */
   async revoke(id: string): Promise<OneTimeAuthorization | undefined> {
-    return this.mutate(async () => {
-      const current = this.items.get(id);
+    return this.mutate((items) => {
+      const current = items.get(id);
       if (!current) return { result: undefined, changed: false };
       const refreshed = this.refresh(current);
       if (refreshed.status !== "available") {
         return { result: { ...refreshed }, changed: false };
       }
       const revoked = revokeAuthorization(refreshed);
-      this.items.set(id, revoked);
+      items.set(id, revoked);
       return { result: { ...revoked }, changed: true };
+    });
+  }
+
+  async revokeObservations(roleId: string): Promise<void> {
+    return this.mutate((items) => {
+      let changed = false;
+      for (const [id, item] of items) {
+        if (item.characterId !== roleId || item.actionId !== "window.observe" || this.refresh(item).status !== "available") continue;
+        items.set(id, revokeAuthorization(item));
+        changed = true;
+      }
+      return { result: undefined, changed };
+    });
+  }
+
+  async reconcileObservations(modelTarget: string | undefined, restarted = false): Promise<void> {
+    return this.mutate(items => {
+      let changed = false;
+      for (const [id, item] of items) {
+        if (item.actionId !== "window.observe" || item.status !== "available") continue;
+        const uncertainWindow = restarted && item.scope !== "screen";
+        if (!uncertainWindow && (!item.modelTarget || item.modelTarget === modelTarget)) continue;
+        items.set(id, {
+          ...item,
+          status: uncertainWindow ? "expired" : item.status,
+          revision: item.revision + 1,
+          modelTarget: undefined,
+          allowProactive: undefined,
+        });
+        changed = true;
+      }
+      return { result: undefined, changed };
     });
   }
 
@@ -198,18 +237,18 @@ export class AuthorizationStore {
    * 只对 `available` 的授权有效；一次性授权过期后不能复活（那是“重新授予”）。
    */
   async extend(id: string, ttlMs: number): Promise<OneTimeAuthorization | undefined> {
-    return this.mutate(async () => {
-      const current = this.items.get(id);
+    return this.mutate((items) => {
+      const current = items.get(id);
       if (!current) return { result: undefined, changed: false };
       const refreshed = this.refresh(current);
-      if (refreshed.status !== "available") return { result: { ...refreshed }, changed: false };
+      if (refreshed.status !== "available" || !isStandingGrant(refreshed)) return { result: { ...refreshed }, changed: false };
       const ttl = Math.max(1, Math.min(MAX_TTL_MS, ttlMs));
       const next: OneTimeAuthorization = {
         ...refreshed,
         expiresAt: this.now() + ttl,
         revision: refreshed.revision + 1,
       };
-      this.items.set(id, next);
+      items.set(id, next);
       return { result: { ...next }, changed: true };
     });
   }
@@ -228,16 +267,17 @@ export class AuthorizationStore {
    * 目标窗口失效：把该角色在该目标上的可用授权全部作废。
    * 不处理其他角色或别的窗口，避免一次换窗把所有授权清空。
    */
-  async invalidateTarget(characterId: string, target: string): Promise<number> {
-    return this.mutate(async () => {
+  async invalidateTarget(characterId: string, target: string, expected?: { id: string; revision: number }): Promise<number> {
+    return this.mutate((items) => {
       let changed = 0;
-      for (const [id, item] of this.items) {
+      for (const [id, item] of items) {
         if (
+          (!expected || (id === expected.id && item.revision === expected.revision)) &&
           item.characterId === characterId &&
           item.target === target &&
           this.refresh(item).status === "available"
         ) {
-          this.items.set(id, { ...this.refresh(item), status: "expired", revision: item.revision + 1 });
+          items.set(id, { ...this.refresh(item), status: "expired", revision: item.revision + 1 });
           changed += 1;
         }
       }
@@ -250,8 +290,9 @@ export class AuthorizationStore {
    * 观察动作必须在拿到成功结果之后才开始。
    */
   async consume(input: ConsumeAuthorizationInput): Promise<ConsumeAuthorizationResult> {
-    return this.mutate<ConsumeAuthorizationResult>(async () => {
-      const current = this.items.get(input.id);
+    return this.mutate<ConsumeAuthorizationResult>((items) => {
+      if (input.isCurrent && !input.isCurrent()) return { result: { ok: false, reason: "unavailable" }, changed: false };
+      const current = items.get(input.id);
       const refreshed = current ? this.refresh(current) : undefined;
       const consumed = consumeAuthorization(
         refreshed,
@@ -266,7 +307,7 @@ export class AuthorizationStore {
       if (!consumed.ok) {
         return { result: consumed, changed: false };
       }
-      this.items.set(input.id, consumed.authorization);
+      items.set(input.id, { ...consumed.authorization });
       return { result: consumed, changed: true };
     });
   }
@@ -278,18 +319,18 @@ export class AuthorizationStore {
     return { ...item };
   }
 
-  private async mutate<T>(fn: () => Promise<{ result: T; changed: boolean }>): Promise<T> {
+  private async mutate<T>(fn: (items: Map<string, OneTimeAuthorization>) => { result: T; changed: boolean }): Promise<T> {
     const run = this.writeChain.catch(() => undefined).then(async () => {
       if (!this.loaded) await this.load();
       if (this.blockedError) throw this.blockedError;
-      const before = new Map(this.items);
-      const outcome = await fn();
+      const candidate = new Map(this.items);
+      const outcome = fn(candidate);
       if (!outcome.changed) return outcome.result;
       try {
-        await this.persist();
+        await this.persist(candidate);
+        this.items = candidate;
         return outcome.result;
       } catch (error) {
-        this.items = before;
         this.report("authorization-write-failed", error instanceof Error ? error : new Error(String(error)));
         throw error;
       }
@@ -301,11 +342,11 @@ export class AuthorizationStore {
     return run;
   }
 
-  private async persist(): Promise<void> {
+  private async persist(items: Map<string, OneTimeAuthorization>): Promise<void> {
     const doc: StoreDoc = {
       format: FORMAT,
       version: VERSION,
-      authorizations: [...this.items.values()].map((item) => ({ ...item })),
+      authorizations: [...items.values()],
     };
     await writeFileAtomic(this.file, `${JSON.stringify(doc, null, 2)}\n`);
   }
@@ -318,7 +359,7 @@ export class AuthorizationStore {
       if (!existsSync(this.file)) throw new Error("授权文件不存在");
       await copyFile(this.file, backupPath, constants.COPYFILE_EXCL);
       this.report("authorization-corrupt", error, backupPath);
-      await this.persist();
+      await this.persist(this.items);
     } catch (backupError) {
       this.blockedError = backupError instanceof Error ? backupError : new Error(String(backupError));
       this.report("authorization-corrupt", error);
@@ -359,10 +400,8 @@ function parseAuthorization(value: unknown): OneTimeAuthorization | undefined {
   if (typeof raw.revision !== "number" || !Number.isFinite(raw.revision)) return undefined;
   if (typeof raw.issuedAt !== "number" || !Number.isFinite(raw.issuedAt)) return undefined;
   if (typeof raw.expiresAt !== "number" || !Number.isFinite(raw.expiresAt)) return undefined;
-  const status =
-    raw.status === "consumed" || raw.status === "revoked" || raw.status === "expired"
-      ? raw.status
-      : "available";
+  const status = raw.status;
+  if (status !== "available" && status !== "consumed" && status !== "revoked" && status !== "expired") return undefined;
   const usage: AuthorizationUsage = raw.usage === "standing" ? "standing" : "once";
   const scope: AuthorizationScope = raw.scope === "screen" ? "screen" : "window";
   return {
@@ -376,6 +415,8 @@ function parseAuthorization(value: unknown): OneTimeAuthorization | undefined {
     status,
     usage,
     scope,
+    ...(typeof raw.modelTarget === "string" && raw.modelTarget ? { modelTarget: raw.modelTarget } : {}),
+    ...(usage === "standing" && raw.allowProactive === true ? { allowProactive: true } : {}),
     ...(typeof raw.consumedAt === "number" && Number.isFinite(raw.consumedAt)
       ? { consumedAt: raw.consumedAt }
       : {}),

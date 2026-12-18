@@ -5,6 +5,7 @@ import { createPersonaProfile } from "@desktop-pet/core";
 
 import { InitiativeService } from "../dist/main/initiative-service.js";
 import { PresenceCoordinator } from "../dist/main/presence-coordinator.js";
+import { SystemFacts } from "../dist/main/system-facts.js";
 
 function setup(over = {}) {
   let now = over.now ?? 1_000;
@@ -128,7 +129,7 @@ test("模型方案只带已登记动作与事实 id，交给裁决层", async ()
   assert.equal(result.decision.actionId, "bubble.say");
   assert.deepEqual(result.context.factIds, ["system.time"]);
   assert.ok(result.context.actionIds.includes("bubble.say"));
-  assert.ok(result.context.actionIds.includes("window.observe"));
+  assert.deepEqual(result.context.actionIds, ["bubble.say"]);
   assert.ok(result.context.user.includes("只能从 actions"));
   assert.equal(emitted.length, 0, "propose 只裁决，不表现");
 });
@@ -260,6 +261,9 @@ function auth(over = {}) {
     issuedAt: 0,
     expiresAt: 100_000,
     status: "available",
+    usage: "standing",
+    modelTarget: "verified-target",
+    allowProactive: true,
     ...over,
   };
 }
@@ -291,8 +295,10 @@ function loopSetup(over = {}) {
       async observe(decision) {
         observations.push(decision);
         if (over.observeError) return { ok: false, reason: over.observeError };
+        authorization.revision += 1;
         return {
           ok: true,
+          receipt: { ...authorization },
           observation: {
             target: "win-42",
             summary: "已捕获窗口画面",
@@ -310,17 +316,296 @@ function loopSetup(over = {}) {
       },
     },
     canObserve: over.canObserve ?? (() => true),
+    ...over.deps,
   });
   return { service, presence, emitted, source, observations };
 }
 
+const greeting = { schema: 1, action: "bubble.say", params: { text: "回来啦" } };
+
+function pendingProposal(deps = {}) {
+  let release;
+  const result = new Promise((resolve) => { release = resolve; });
+  const calls = [];
+  const source = {
+    calls,
+    propose(context, signal, isCurrent) {
+      calls.push({ context, signal, isCurrent });
+      return result;
+    },
+  };
+  return {
+    ...loopSetup({ source, deps }),
+    answer: (proposal = greeting) => release({ ok: true, proposal }),
+  };
+}
+
+test("同一分钟的空闲事实重采样不会误杀稍晚返回的有效提案", async () => {
+  let now = 1_000;
+  const facts = new SystemFacts({ now: () => now, idleSeconds: () => 360 });
+  const env = pendingProposal({
+    now: () => now,
+    getFacts: () => facts.refs(),
+    getModelFacts: () => facts.snapshot(),
+  });
+  const running = env.service.runReturn();
+  now += 5;
+  env.answer({ ...greeting, factIds: ["system.idle"] });
+  assert.equal((await running).ok, true);
+  assert.equal(env.emitted.length, 1);
+});
+
+test("暂停再恢复不会复活暂停前尚在等待的提案", async () => {
+  const env = pendingProposal();
+  const running = env.service.runReturn();
+  env.service.setPaused(true);
+  env.service.setPaused(false);
+  env.answer();
+  assert.equal((await running).ok, false);
+  assert.equal(env.emitted.length, 0);
+  assert.equal(env.source.calls[0].signal.aborted, true);
+  assert.equal((await env.service.runReturn()).ok, true, "新机会不继承迟到提案的冷却");
+});
+
+test("从 A 切到 B 又切回 A，首轮 A 的提案不能借用当前会话", async () => {
+  let characterId = "role-1";
+  const env = pendingProposal({
+    getActor: () => ({ characterId, personaId: "p", persona: createPersonaProfile("ENFP") }),
+  });
+  const running = env.service.runTimed();
+  characterId = "role-2";
+  env.service.invalidate(characterId);
+  characterId = "role-1";
+  env.service.invalidate(characterId);
+  env.answer();
+  assert.equal((await running).ok, false);
+  assert.equal(env.emitted.length, 0);
+  assert.equal((await env.service.runTimed()).ok, true);
+});
+
+test("声明过但不在本轮候选里的动作不能落到假执行器", async () => {
+  const calls = [];
+  const env = loopSetup({
+    source: sequenceSource([{ schema: 1, action: "pet.approach" }]),
+    deps: { onFakeAction: (id) => calls.push(id) },
+  });
+  const result = await env.service.runReturn();
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "unavailable");
+  assert.deepEqual(calls, []);
+  assert.equal(env.emitted.length, 0);
+});
+
+test("提案等待时换授权版本、事实变义或原样本过期，不能继续消费或执行", async () => {
+  for (const change of ["grant", "revision", "expired", "blocked"]) {
+    let now = 1_000;
+    let revision = "idle-6";
+    let blocked;
+    const grant = auth();
+    const env = pendingProposal({
+      now: () => now,
+      getAvailableAuthorization: () => grant,
+      getAuthorization: () => grant,
+      getBlocker: () => blocked,
+      getModelFacts: () => [
+        { id: "system.idle", revision, summary: "空闲中", observedAt: now, expiresAt: now + 20 },
+      ],
+      getFacts: undefined,
+    });
+    const running = env.service.runReturn();
+    if (change === "grant") grant.revision++;
+    if (change === "revision") revision = "idle-7";
+    if (change === "expired") now += 20;
+    if (change === "blocked") blocked = "interacting";
+    assert.equal(env.source.calls[0].isCurrent(), false, change);
+    env.answer({ schema: 1, action: "window.observe" });
+    assert.equal((await running).ok, false);
+    assert.equal(env.observations.length, 0);
+    assert.equal(env.emitted.length, 0);
+  }
+});
+
+test("取消不会清除暂停，无法中止的旧提案也不能阻塞下一轮或抢走它的执行权", async () => {
+  const env = pendingProposal();
+  const first = env.service.runTimed();
+  assert.equal((await env.service.runReturn()).reason, "busy");
+  env.service.cancelPending();
+  assert.equal(env.source.calls[0].signal.aborted, true);
+  const second = env.service.runReturn();
+  assert.equal((await first).ok, false);
+  assert.equal((await env.service.runReturn()).reason, "busy");
+  env.answer();
+  assert.equal((await second).ok, true);
+  assert.equal(env.emitted.length, 1);
+  env.service.setPaused(true);
+  env.service.cancelPending();
+  assert.equal(env.service.isPaused(), true);
+});
+
+test("总超时会中止信号并解除对失联提案源的等待，失败后进入冷却", async () => {
+  const env = pendingProposal({ timeoutMs: 20 });
+  assert.equal((await env.service.runReturn()).reason, "timeout");
+  assert.equal(env.source.calls[0].signal.aborted, true);
+  assert.equal((await env.service.runReturn()).reason, "cooldown");
+  env.answer();
+  assert.equal(env.emitted.length, 0);
+});
+
+test("系统时钟跳变不绕过冷却或模型预算；预算不足不先捕获画面", async () => {
+  let wall = 1_000;
+  let elapsed = 0;
+  const source = sequenceSource([
+    { schema: 1, action: "window.observe" }, greeting,
+    greeting,
+    { schema: 1, action: "window.observe" },
+    greeting,
+  ]);
+  const env = loopSetup({ source, deps: { now: () => wall, monotonicNow: () => elapsed } });
+  assert.equal((await env.service.runReturn()).ok, true);
+  env.presence.clearInitiative();
+  wall += 31_000;
+  assert.equal((await env.service.runReturn()).reason, "cooldown");
+  assert.equal((await env.service.runTimed()).ok, true);
+  env.presence.clearInitiative();
+  elapsed += 30_000;
+  assert.equal((await env.service.runReturn()).ok, false);
+  assert.deepEqual(source.calls[3].context.actionIds, ["bubble.say"]);
+  assert.equal(env.observations.length, 1);
+  env.service.invalidate();
+  assert.equal((await env.service.runReturn()).ok, true);
+  env.service.invalidate();
+  assert.equal((await env.service.runReturn()).reason, "budget");
+  elapsed += 30_000;
+  env.presence.clearInitiative();
+  assert.equal((await env.service.runReturn()).ok, true);
+});
+
+test("没有只供后台的有效持续授权，模型只看得到说话动作；空定时不打扰", async () => {
+  for (const patch of [{ usage: "once" }, { modelTarget: undefined }, { allowProactive: false }, { status: "revoked" }]) {
+    const env = loopSetup({ authorization: auth(patch) });
+    assert.equal((await env.service.runTimed()).reason, "no_opportunity");
+    assert.equal(env.source.calls.length, 0);
+    assert.equal((await env.service.runReturn()).ok, false);
+    assert.deepEqual(env.source.calls[0].context.actionIds, ["bubble.say"]);
+    assert.equal(env.observations.length, 0);
+  }
+});
+
+test("观察后必须有本轮有效回执，缺失、撤销、目标变化都不能发图", async () => {
+  for (const mode of ["missing", "revoked", "target"]) {
+    const grant = auth();
+    let sent = false;
+    const env = loopSetup({
+      authorization: grant,
+      deps: {
+        observer: {
+          async observe(decision, signal, isCurrent) {
+            assert.equal(isCurrent(), true);
+            assert.equal(signal.aborted, false);
+            grant.revision++;
+            const receipt = { ...grant };
+            if (mode === "revoked") grant.status = "revoked";
+            return {
+              ok: true,
+              receipt: mode === "missing" ? undefined : receipt,
+              observation: {
+                target: mode === "target" ? "win-other" : grant.target,
+                observedAt: 1_000,
+                expiresAt: 4_000,
+                image: Uint8Array.of(1),
+              },
+            };
+          },
+        },
+        summarizer: { async summarizeImage() { sent = true; return { ok: true, text: "不应发图" }; } },
+      },
+    });
+    assert.equal((await env.service.runReturn()).ok, false);
+    assert.equal(sent, false);
+    assert.equal(env.source.calls.length, 1);
+  }
+});
+
+test("视觉摘要不延长原始机会；过期、暂停、撤权后不再请求第二轮", async () => {
+  for (const change of ["deadline", "paused", "revoked"]) {
+    let elapsed = 0;
+    const grant = auth();
+    const env = loopSetup({
+      authorization: grant,
+      deps: {
+        monotonicNow: () => elapsed,
+        summarizer: {
+          async summarizeImage(image, signal, isCurrent) {
+            assert.equal(isCurrent(), true);
+            assert.equal(signal, env.source.calls[0].signal);
+            if (change === "deadline") elapsed += 30_000;
+            if (change === "revoked") grant.status = "revoked";
+            if (change === "paused") {
+              env.service.setPaused(true);
+              env.service.setPaused(false);
+            }
+            assert.equal(isCurrent(), false);
+            return { ok: true, text: "过时" };
+          },
+        },
+      },
+    });
+    assert.equal((await env.service.runTimed()).ok, false);
+    assert.equal(env.source.calls.length, 1);
+    assert.equal(env.emitted.length, 0);
+  }
+});
+
+test("第二轮不得再次观察，且回复前再次检查已登记的回执", async () => {
+  for (const revoke of [false, true]) {
+    const grant = auth();
+    const env = loopSetup({
+      authorization: grant,
+      source: {
+        calls: [],
+        async propose(context, signal, isCurrent) {
+          this.calls.push(context);
+          if (this.calls.length === 2 && revoke) {
+            grant.status = "revoked";
+            assert.equal(isCurrent(), false);
+            return { ok: true, proposal: greeting };
+          }
+          return { ok: true, proposal: { schema: 1, action: "window.observe" } };
+        },
+      },
+    });
+    assert.equal((await env.service.runReturn()).ok, false);
+    assert.equal(env.observations.length, 1);
+    assert.equal(env.source.calls.length, 2);
+    assert.deepEqual(env.source.calls[1].actionIds, ["bubble.say"]);
+    assert.equal(env.emitted.length, 0);
+  }
+});
+
+test("忽略定时表达只影响定时机会，不影响返回提醒；旧表达不能操作新角色", async () => {
+  const env = loopSetup({ source: sequenceSource([greeting]) });
+  assert.equal((await env.service.runTimed()).ok, true);
+  assert.equal(env.service.ignoreCurrent("unknown"), false);
+  assert.equal(env.service.ignoreCurrent(env.emitted[0].id), true);
+  assert.equal((await env.service.runTimed()).reason, "ignored");
+  env.presence.clearInitiative();
+  assert.equal((await env.service.runReturn()).ok, true);
+  env.service.invalidate();
+  assert.equal(env.service.ignoreCurrent(env.emitted.at(-1).id), false);
+});
+
 test("回来触发：观察授权窗口 → 视觉摘要 → 第二轮只能说一句", async () => {
-  const env = loopSetup();
+  const observations = [];
+  const env = loopSetup({ deps: { onObservation: (observation, receipt) => observations.push({ observation, receipt }) } });
   const result = await env.service.runReturn();
   assert.equal(result.ok, true);
   assert.equal(result.actionId, "bubble.say");
   assert.equal(result.summary, "屏幕上是代码编辑器");
   assert.equal(env.observations.length, 1);
+  assert.equal(observations.length, 1);
+  assert.equal(observations[0].observation.actorId, "role-1");
+  assert.equal(observations[0].receipt.id, "auth-1");
+  assert.equal(observations[0].receipt.revision, env.observations[0].identity.authorization.revision + 1);
   assert.equal(env.source.calls.length, 2);
   assert.equal(env.source.calls[1].context.actionIds.includes("window.observe"), false);
   assert.match(env.source.calls[1].context.user, /屏幕上是代码编辑器/);
@@ -338,6 +623,7 @@ test("视觉能力未通过时不消耗授权，也不触发观察", async () =>
   const result = await env.service.runReturn();
   assert.equal(result.ok, false);
   assert.equal(result.reason, "vision_unavailable");
+  assert.deepEqual(env.source.calls[0].context.actionIds, ["bubble.say"]);
   assert.equal(env.observations.length, 0);
   assert.equal(env.emitted.length, 0);
 });
@@ -381,6 +667,7 @@ test("定时观察：按同一链路观察并用气泡说话，与回来触发�
   const emitted = [];
   const presence = new PresenceCoordinator({ now: () => now, onBubble: (b) => emitted.push(b) });
   const observations = [];
+  const authorization = auth();
   const service = new InitiativeService({
     presence,
     now: () => now,
@@ -399,13 +686,15 @@ test("定时观察：按同一链路观察并用气泡说话，与回来触发�
       { schema: 1, action: "window.observe" },
       { schema: 1, action: "bubble.say", params: { text: "第三次" } },
     ]),
-    getAvailableAuthorization: () => auth(),
-    getAuthorization: (id) => (id ? auth() : undefined),
+    getAvailableAuthorization: () => authorization,
+    getAuthorization: (id) => (id === authorization.id ? authorization : undefined),
     observer: {
       async observe() {
         observations.push(now);
+        authorization.revision += 1;
         return {
           ok: true,
+          receipt: { ...authorization },
           observation: {
             target: "win-42",
             summary: "已捕获",
@@ -473,6 +762,7 @@ test("持续授权：同一份授权可驱动多次观察，不因一次使用�
         observations.push(now);
         return {
           ok: true,
+          receipt: standing,
           observation: {
             target: "win-42",
             summary: "已捕获",

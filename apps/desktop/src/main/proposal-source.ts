@@ -10,7 +10,11 @@ import type { ModelProposal, ModelPromptContext } from "@desktop-pet/core";
 import type { ModelProposalResult } from "./model-adapter";
 
 export interface ProposalSource {
-  propose(context: ModelPromptContext, signal?: AbortSignal): Promise<ModelProposalResult>;
+  propose(
+    context: ModelPromptContext,
+    signal?: AbortSignal,
+    isCurrent?: () => boolean,
+  ): Promise<ModelProposalResult>;
 }
 
 /** 测试/离线联调用：每次返回同一份方案。 */

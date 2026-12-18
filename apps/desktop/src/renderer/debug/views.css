@@ -6283,6 +6283,11 @@
 	display: none;
 }
 
+#chat-memory-toggle[aria-pressed="true"] {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
 .chat-count {
 	margin-left: auto;
 	font-variant-numeric: tabular-nums;

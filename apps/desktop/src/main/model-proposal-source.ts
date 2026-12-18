@@ -11,11 +11,11 @@ import type { ModelProposalResult } from "./model-adapter";
 import type { ProposalSource } from "./proposal-source";
 
 export interface ModelProposer {
-  propose(context: ModelPromptContext, signal?: AbortSignal): Promise<ModelProposalResult>;
+  propose(context: ModelPromptContext, signal?: AbortSignal, isCurrent?: () => boolean): Promise<ModelProposalResult>;
 }
 
 export function modelProposalSource(model: ModelProposer): ProposalSource {
   return {
-    propose: (context, signal) => model.propose(context, signal),
+    propose: (context, signal, isCurrent) => model.propose(context, signal, isCurrent),
   };
 }

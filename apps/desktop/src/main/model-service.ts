@@ -173,6 +173,15 @@ export class ModelService {
     return this.checks.vision?.status === "verified";
   }
 
+  targetFingerprint(): string | undefined {
+    return this.config ? modelTargetFingerprint(this.config) : undefined;
+  }
+
+  private requestGuard(signal?: AbortSignal, isCurrent?: () => boolean): () => boolean {
+    const generation = this.generation;
+    return () => generation === this.generation && !signal?.aborted && (isCurrent?.() ?? true);
+  }
+
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     const run = this.mutationTail.then(task, task);
     this.mutationTail = run.then(
@@ -600,7 +609,9 @@ export class ModelService {
     messages: readonly ChatTurn[],
     signal?: AbortSignal,
     image?: ModelImageInput,
+    isCurrent?: () => boolean,
   ): Promise<ModelChatResult> {
+    const valid = this.requestGuard(signal, isCurrent);
     if (!Array.isArray(messages) || messages.length === 0) {
       throw new ModelInputError("对话消息不能为空");
     }
@@ -634,16 +645,17 @@ export class ModelService {
     if (!prepared.ok) {
       return { ok: false, code: "unavailable", message: prepared.message };
     }
+    if (!valid()) return { ok: false, code: "cancelled", message: "本次对话已取消" };
     const result = await this.adapter.complete(
       messages,
       { config: prepared.config, credential: prepared.credential },
       signal,
       image,
     );
-    this.noteCall("chat", result);
-    if (this.generation !== prepared.generation) {
+    if (!valid()) {
       return { ok: false, code: "cancelled", message: "模型配置已变更，本次回复已丢弃" };
     }
+    this.noteCall("chat", result);
     return result;
   }
 
@@ -654,7 +666,9 @@ export class ModelService {
   async summarizeImage(
     image: { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string },
     signal?: AbortSignal,
+    isCurrent?: () => boolean,
   ): Promise<ModelChatResult> {
+    const valid = this.requestGuard(signal, isCurrent);
     if (this.checks.vision?.status !== "verified") {
       return {
         ok: false,
@@ -666,15 +680,16 @@ export class ModelService {
     if (!prepared.ok) {
       return { ok: false, code: "unavailable", message: prepared.message };
     }
+    if (!valid()) return { ok: false, code: "cancelled", message: "本次观察已取消" };
     const result = await this.adapter.describeImage(
       image,
       { config: prepared.config, credential: prepared.credential },
       signal,
     );
-    this.noteCall("describe", result);
-    if (this.generation !== prepared.generation) {
+    if (!valid()) {
       return { ok: false, code: "cancelled", message: "模型配置已变更，本次摘要已丢弃" };
     }
+    this.noteCall("describe", result);
     return result;
   }
 
@@ -688,10 +703,12 @@ export class ModelService {
       image?: { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string };
     },
     signal?: AbortSignal,
+    isCurrent?: () => boolean,
   ): Promise<
     | { ok: true; analysis: FeedAnalysis; model?: string }
     | ModelFailure
   > {
+    const valid = this.requestGuard(signal, isCurrent);
     if (input.image) {
       if (this.checks.vision?.status !== "verified") {
         return {
@@ -717,20 +734,21 @@ export class ModelService {
     if (!prepared.ok) {
       return { ok: false, code: "unavailable", message: prepared.message };
     }
+    if (!valid()) return { ok: false, code: "cancelled", message: "投喂已取消" };
     const result: ModelFeedAnalysisResult = await this.adapter.analyzeFeed(
       input.context,
       input.image,
       { config: prepared.config, credential: prepared.credential },
       signal,
     );
-    this.noteCall("feed", result);
-    if (this.generation !== prepared.generation) {
+    if (!valid()) {
       return {
         ok: false,
         code: "cancelled",
         message: "模型配置已变更，本次投喂整理结果已丢弃",
       };
     }
+    this.noteCall("feed", result);
     if (!result.ok) return copyFailure(result);
     return {
       ok: true,
@@ -745,7 +763,9 @@ export class ModelService {
   async propose(
     context: ModelPromptContext,
     signal?: AbortSignal,
+    isCurrent?: () => boolean,
   ): Promise<ModelProposalResult> {
+    const valid = this.requestGuard(signal, isCurrent);
     if (
       !context ||
       context.version !== 1 ||
@@ -758,19 +778,20 @@ export class ModelService {
     if (!prepared.ok) {
       return { ok: false, code: "unavailable", message: prepared.message };
     }
+    if (!valid()) return { ok: false, code: "cancelled", message: "本次主动机会已失效" };
     const result = await this.adapter.propose(
       context,
       { config: prepared.config, credential: prepared.credential },
       signal,
     );
-    this.noteCall("propose", result);
-    if (this.generation !== prepared.generation) {
+    if (!valid()) {
       return {
         ok: false,
         code: "cancelled",
         message: "模型配置已变更，本次结果已丢弃",
       };
     }
+    this.noteCall("propose", result);
     return result.ok
       ? { ok: true, proposal: result.proposal }
       : copyFailure(result);
