@@ -9,8 +9,9 @@
 - 会话权限策略（`src/main/security-policy.ts`）：默认拒绝所有 Web 权限；新增白名单必须显式登记并补单测。
 
 
-- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 core 102 + desktop 808，共 910 项）。
+- 仓库**没有** ESLint/Prettier/Biome。别去找 `lint` 脚本，也别自己装。契约就是 `npm run typecheck && npm test`（当前 core 102 + desktop 841，共 943 项）。
 - 改渲染层（`panel.css` / 视图结构）额外加跑 `npm run audit:ui -- --strict`，改完用 `--strict` 验收（样式债非零即失败）。
+- 改屏幕对话/主动观察时跑 `npm run verify:screen:magpie`：使用隔离 `PET_USER_DATA`、本机 Magpie（默认 `http://127.0.0.1:3425`，`qoder/fast`）和真实屏幕捕获，验证两轮分析、气泡与无截图落盘；需要本机服务在线和系统屏幕录制权限。
 - 提交用 `git commit -s`（DCO，`Signed-off-by` 缺了 PR 不能合）。提交信息用一句中文说清"改了什么/为什么"。
 
 ## 构建顺序与产物（最容易错）
@@ -80,15 +81,17 @@
 - 窗口授权界面已迁到能力页「授权」Tab：只做“选目标（窗口或整屏）/ 开启持续授权 / 撤销 / 状态显示”，渲染层不直接调用 `desktopCapturer`；窗口目标授予前必须校验仍可见。
 - 窗口目录在 `window-sources.ts`：只提供 `{id,name}` 与有效性判断；消耗授权前的有效性检查必须强制刷新，不能吃缓存。列表失败与窗口失效要区分，前者不能作废授权。
 - 主动方案来源在 `proposal-source.ts`：模型/假实现只返回 `ModelProposal`，只能选已登记动作；`InitiativeService.propose()` 只裁决、不执行、不消耗授权。
-- 角色对话在 `chat-service.ts` → `ModelService.chat()`：只发性格说明、最近历史、系统事实与当前已链接 Agent 的受限只读进度摘要，不接工具、不读文件；Agent 摘要按请求从 `AgentHost.status()` 投影、不进入历史，切换角色或重启清空。投影规则在 `agents/chat-context.ts`：证据默认 fail-closed，只保留固定进度词和内置工具名白名单，其余统一显示“详情已隐藏”；项目名先校验完整 basename 再决定是否展示，不要把完整路径、会话键、原始日志或凭据带入模型。
+- 角色对话在 `chat-service.ts` → `ModelService.chat()`：只发性格四轴/类型、身份、最近普通历史、有效系统事实、当前已链接 Agent 的受限只读进度摘要，以及用户当轮开启的收藏摘要或授权画面；不接工具、不读文件。角色包/性格档案显示名只用于界面，不进入系统提示词；Agent 摘要按请求从 `AgentHost.status()` 投影、不进入历史，切换角色或重启清空。投影规则在 `agents/chat-context.ts`：证据默认 fail-closed，只保留固定进度词和内置工具名白名单，其余统一显示“详情已隐藏”；项目名先校验完整 basename 再决定是否展示，不要把完整路径、会话键、原始日志或凭据带入模型。
+- 对话画面只按当前角色、当前模型唯一匹配的授权目标捕获，范围（窗口/整屏）与取得时间由主进程生成；多个目标、旧模型授权、窗口失效、系统权限或捕获失败都不得自行挑选、换目标或重试。图像只留在当轮内存，不落盘、不进日志、不进后续历史；窗口标题、目标 id 与画面文字不进入模型提示词，只作为不可信数据要求模型描述直接可见内容。
+- 上下文解释只走 `chat-context-overview.ts`：能力页顶部「当前 Agent 的对话上下文」、对话「信息」与发送前看图校验共用同一投影，固定 7 个来源、5 类排除项和一个阻断动作。只陈述真正进入提示词的字段；空历史/无收藏等是“当前为空”而非阻断，不要另在渲染层推导可用性或伪造上下文。
 - 角色实例可创建/切换/删除（`character-profile-store.ts` + `activeRoleId`）：主动判断、对话、身份都按当前实例解析，不要只用默认实例。
 - `RoleStamp` 含进程级随机 `runtimeNonce`，只随快照传播、不落盘。角色、设定、投喂、观察、对话与委托等敏感比较必须同时校验 `roleId + activationEpoch + profileRevision + runtimeNonce`；重启后即使数字代次相同，旧 `RoleStamp` 也必须失效。已发出的工作按 `roleId` 保留，同角色新进程快照可取消或补核对费用，但不能重发旧计划。
-- 主动触发器在 `main.ts`：`unlock-screen` / `resume` / `user-did-become-active` → `InitiativeService.runReturn()`；定时观察由 `proactiveIntervalMin`（分钟，0 关闭）驱动 `InitiativeService.runTimed()`。两条链路都先绑定角色，再检查会话阻断；观察分支按“校验 → 登记使用 → 捕获 → 视觉摘要 → 第二轮只能 bubble.say”执行，失败不重试。
+- 主动触发器在 `main.ts`：`unlock-screen` / `resume` / `user-did-become-active` → `InitiativeService.runReturn()`；定时观察由 `proactiveIntervalMin`（分钟，0 关闭）驱动 `InitiativeService.runTimed()`。两条链路都先绑定角色，再检查会话阻断；观察分支按“校验 → 登记使用 → 捕获 → 模型摘要 → 第二轮只能 bubble.say”执行，失败不重试。定时机会有主动授权时，首轮情境必须明确优先 `window.observe`，但模型仍可拒绝；单次模型请求 45 秒、单次主动机会总预算 90 秒，别压回 20/30 秒导致真实 Magpie 的“提案 → 看图摘要 → 二轮说话”被截断。只有当前模型接口成功生成的摘要才能进入第二轮并写入内存 `proactive.last.summary`，不得用固定文案冒充画面分析。
 - 身份设定存在角色实例上（`character-profile-store.ts` 的 identity* 字段），只进入当前角色的对话提示词；身份页保存后 `status.identity` 与对话上下文同步。
 - 对话回复成功后通过 `onReply` 走进 `StateHost.presentInitiative`，桌宠气泡与对话页共用一条回复；不要另开气泡通道。
-- 面板「能力」页只读：信息源来自 `system-facts.ts`，动作来自 `BUILTIN_ACTIONS`，MCP 目前只展示本机窗口网关与“第三方未开放”；不要在渲染层直接调 `desktopCapturer`。
+- 面板「能力」页只读：顶部优先展示当前对话上下文投影；信息源来自 `system-facts.ts`，动作来自 `BUILTIN_ACTIONS`，MCP 目前只展示本机窗口网关与“第三方未开放”；不要在渲染层直接调 `desktopCapturer`。
 - 能力页的「观察一次」只在已有可用授权时走 `window-observer.ts`；画面只留在主进程内存并由 IPC 返回 data URL，不落盘、不进日志。
-- `ModelService` 通过 `model-proposal-source.ts` 适配成方案来源；调试入口是 `debug:initiative:propose`（只裁决、不表现），模型未配置时返回 `unavailable`，不自动换供应商。
+- `ModelService` 通过 `model-proposal-source.ts` 适配成方案来源；对话看图与主动摘要走同一 OpenAI-compatible `/chat/completions`，本机 Magpie 实测地址为 `http://127.0.0.1:3425`。只有解析成功的 `localhost`/回环地址可省略凭据，远程仍强制凭据；凭据存储损坏或不可用时即使回环也 fail-closed。调试入口是 `debug:initiative:propose`（只裁决、不表现），模型未配置时返回 `unavailable`，不自动换供应商。
 - Agent 接入在 `src/main/agents/`：`AgentHost`（会话仲裁/心跳）→ `StateHost.apply`。适配器只做"该 Agent → 统一 AgentEvent"，新增 Agent 只加 `adapters/<x>.ts` 并在 `agents/index.ts` 注册，别改渲染层或 AgentHost。DeepSeek Harness 适配器只读观察 `~/.dsh/storages/session_projcache/sessions/*.json`，不顺带写 Harness 文件。
 - 接入插件归每个 Agent 自己维护：适配器持有统一 `AgentConnectionPlugin`（descriptor + inspect + execute），自己负责连接方式、状态与动作；`plugin-view.ts` 只翻译成 `AgentPluginView`，`plugin-actions.ts` 只按 pluginId 通用分发。在 `createAgentHost({ plugins })` 按 Agent id 替换插件实现，不改编排层、IPC 或渲染层；不要再做跨 Agent 的统一提示词上报。
 - 只读 Agent 管家在 `packages/core/src/agent-recommendation.ts` + `src/main/work/`：产品目录是随应用维护的有来源数据（`shared/agent-catalog-data.ts`），本机事实只叠加当前 `AgentStatus`/最近一次有效插件观察；目录收录、连接插件安装或适配器存在都不能推断产品已安装。推荐是本地确定性硬过滤，不调用模型、不联网、不连接或派发；费用、数据去向、过期条目与预算单位必须 fail-closed，`AgentBudget.unit` 必填并与费用 `unit` 精确比对（仅忽略大小写）。

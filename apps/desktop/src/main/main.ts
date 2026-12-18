@@ -89,11 +89,21 @@ import { LifecycleStore } from "./lifecycle-store";
 import { SystemFacts } from "./system-facts";
 import { modelProposalSource } from "./model-proposal-source";
 import { ChatService, type ChatActor } from "./chat-service";
+import {
+  buildChatContextOverview,
+  inspectChatVision,
+  type ChatContextOverviewInput,
+  type ChatVisionInspection,
+} from "./chat-context-overview";
 import { ChatHttpServer, CHAT_HTTP_PORT } from "./chat-http-server";
 import { createDesktopWindowCatalog, createDesktopWindowProvider } from "./desktop-window-capture";
 import { isScreenTarget } from "./window-sources";
 import { AuthorizationStore } from "./authorization-store";
-import { AuthorizedWindowObserver, ObservationGateway } from "./window-observer";
+import {
+  AuthorizedWindowObserver,
+  ObservationGateway,
+  type ObservationAvailability,
+} from "./window-observer";
 import { APP_VERSION, UpdateService } from "./update";
 import { GitHubSyncService } from "./github-sync";
 import { ModelService } from "./model-service";
@@ -152,6 +162,7 @@ import type {
   AuthorizationView,
   CapabilityOverview,
   CaptureObservationResult,
+  ChatContextOverview,
   ChatSendInput,
   ChatSendResult,
   ChatView,
@@ -606,6 +617,15 @@ function boot(): void {
       return new Map();
     }
   };
+  const windowNamesForInspections = async (
+    inspections: readonly ObservationAvailability[],
+  ): Promise<ReadonlyMap<string, string> | undefined> => {
+    const needsNames = inspections.some((inspection) => {
+      const target = inspection.authorization?.target;
+      return Boolean(target && !isScreenTarget(target));
+    });
+    return needsNames ? windowNames() : undefined;
+  };
   const observationView = (
     observation: { target: string; summary: string; observedAt: number; expiresAt: number; image?: Uint8Array },
     names: Map<string, string>,
@@ -939,7 +959,10 @@ function boot(): void {
     getAvailableAuthorization: () => observations.available("proactive"),
     getAuthorization: (id) => (id ? authorizations.get(id) : undefined),
     observer: observations,
-    summarizer: { summarizeImage: (image, signal, isCurrent) => model.summarizeImage(image, signal, isCurrent) },
+    summarizer: {
+      summarizeImage: (image, signal, isCurrent, context) =>
+        model.summarizeImage(image, signal, isCurrent, context),
+    },
     canObserve: () => model.isVisionVerified(),
     onObservation: (observation, receipt) => observations.remember(observation, receipt),
     onLifecycle: (event) => {
@@ -1132,11 +1155,46 @@ function boot(): void {
   const chatView = async (): Promise<ChatView> => {
     const actor = currentActor(false);
     const stamp = roles.current()?.stamp;
-    const [status] = await Promise.all([model.getStatus(), feed.ready()]);
-    const names = actor && observations.available("chat") ? await windowNames() : new Map<string, string>();
-    if (!actor || !roles.isCurrent(stamp)) return { messages: [], modelReady: false };
+    const [status, agentState] = await Promise.all([
+      model.getStatus(),
+      agentStateWithPlugins(),
+      feed.ready(),
+    ]);
+    const emptyView = (): ChatView => {
+      const screenPermission = screenPermissionView();
+      return {
+        messages: [],
+        modelReady: false,
+        vision: {
+          visionReady: status.capabilities.vision.status === "verified",
+          authorizationReady: false,
+          targetNames: [],
+          ready: false,
+          captureReady:
+            screenPermission === "granted" || screenPermission === "not-required",
+          screenPermission,
+          authorizationCount: 0,
+          blockedCode: "no_role",
+          blockedMessage: "还没有正在使用的数字人；请先选择或创建角色。",
+        },
+      };
+    };
+    if (!actor || !roles.isCurrent(stamp)) {
+      return emptyView();
+    }
+    const names = await windowNamesForInspections([
+      observations.inspect("chat"),
+      observations.inspect("proactive"),
+    ]);
+    if (!roles.isCurrent(stamp)) return emptyView();
     clearInvalidChatMemories(stamp.roleId);
-    const selected = observations.available("chat");
+    const projection = chatContextProjection(
+      status,
+      agentState,
+      systemFacts.snapshot(),
+      undefined,
+      names,
+    );
     return {
       ...chat.snapshot(actor, status.capabilities.text.status === "verified"),
       roleStamp: stamp,
@@ -1151,18 +1209,9 @@ function boot(): void {
         ...(actor.identity?.name ? { identityName: actor.identity.name } : {}),
         ...(actor.identity?.title ? { identityTitle: actor.identity.title } : {}),
         info: currentAgentInfo(),
+        overview: projection.overview,
       },
-      vision: {
-        visionReady: status.capabilities.vision.status === "verified",
-        authorizationReady: !!selected,
-        authorizationId: selected?.id,
-        targetNames: (selected ? [selected] : []).map((item) => {
-          if (item.scope === "screen") {
-            return item.target === "screen:all" ? "整屏（自动取首块可捕获屏幕）" : "整屏（主显示器）";
-          }
-          return names.get(item.target) ?? "已授权窗口";
-        }),
-      },
+      vision: projection.vision,
     };
   };
   const captureAuthorizedScreen = async (
@@ -1174,16 +1223,35 @@ function boot(): void {
         ok: true;
         image: ModelImageInput;
         targetName: string;
+        scope: "window" | "screen";
+        observedAt: number;
+        expiresAt: number;
         isCurrent: () => boolean;
       }
     | { ok: false; code: string; message: string }
   > => {
-    const authorization = observations.available("chat");
+    const availability = observations.inspect("chat");
+    const authorization = availability.authorization;
     if (!authorization || authorization.characterId !== actor.characterId || authorization.id !== authorizationId) {
+      const gatewayUnavailable =
+        availability.reason === "no_role" && Boolean(roles.current());
       return {
         ok: false,
-        code: "no_authorization",
-        message: "授权目标或模型已变化，请到「能力 → 授权」为当前模型保留一个明确目标",
+        code: gatewayUnavailable
+          ? "observation_unavailable"
+          : availability.reason === "ready"
+            ? "no_authorization"
+            : availability.reason,
+        message:
+          gatewayUnavailable
+            ? "观察网关当前不可用（可能正在锁屏、休眠或加载授权策略），请稍后重试"
+          : availability.reason === "multiple_authorizations"
+            ? "存在多个可用观察目标，请只保留一个匹配目标"
+            : availability.reason === "model_mismatch"
+              ? "现有授权绑定的是旧模型，请为当前模型重新授权"
+              : availability.reason === "no_role"
+                ? "没有当前数字人，请重新选择角色"
+                : "授权目标或模型已变化，请到「能力 → 授权」为当前模型保留一个明确目标",
       };
     }
     const result = await observations.capture("chat", authorization, signal);
@@ -1214,9 +1282,15 @@ function boot(): void {
           ? "整屏（自动取首块可捕获屏幕）"
           : "整屏（主显示器）"
         : names.get(result.observation.target) ?? "已授权窗口";
+    const scope = isScreenTarget(result.observation.target) ? "screen" : "window";
     const image = parseModelImage({
       mimeType: "image/png",
       dataBase64: Buffer.from(imageBytes).toString("base64"),
+      context: {
+        scope,
+        observedAt: result.observation.observedAt,
+        expiresAt: result.observation.expiresAt,
+      },
     });
     lifecycle.record(
       {
@@ -1234,6 +1308,9 @@ function boot(): void {
       ok: true,
       image,
       targetName,
+      scope,
+      observedAt: result.observation.observedAt,
+      expiresAt: result.observation.expiresAt,
       isCurrent,
     };
   };
@@ -1243,7 +1320,11 @@ function boot(): void {
     signal?: AbortSignal,
   ): Promise<ChatSendResult> => {
     const stamp = roles.current()?.stamp;
-    const cancelled = { ok: false, code: "cancelled", message: "当前数字人已切换，请重新发送" };
+    const cancelled = {
+      ok: false as const,
+      code: "cancelled",
+      message: "当前数字人已切换，请重新发送",
+    };
     if (!roles.isCurrent(stamp) || stamp.roleId !== actor.characterId) return cancelled;
     companion.cancel();
     let text = "";
@@ -1273,12 +1354,19 @@ function boot(): void {
       modelTarget: memoryTarget,
       ...(includeScreen ? { prepareImage: async (sendSignal?: AbortSignal) => {
         const modelStatus = await model.getStatus();
-        if (modelStatus.capabilities.vision.status !== "verified") {
+        if (!roles.isCurrent(stamp)) return cancelled;
+        const vision = chatContextProjection(
+          modelStatus,
+          agents.status(),
+          systemFacts.snapshot(),
+          { historyCount: 0, memoryAvailableCount: 0 },
+        ).vision;
+        if (!vision.ready) {
           return {
             ok: false,
-            code: "vision_required",
-            message: "请先在「设置 → 模型」完成看图测试，再让角色查看页面",
-          };
+            code: vision.blockedCode ?? "observation_unavailable",
+            message: vision.blockedMessage ?? "本轮无法取得授权画面，请检查模型与观察授权",
+          } as const;
         }
         const captured = await captureAuthorizedScreen(actor, authorizationId, sendSignal);
         if (!captured.ok) return captured;
@@ -1286,6 +1374,9 @@ function boot(): void {
           ok: true,
           image: captured.image,
           screenTargetName: captured.targetName,
+          screenScope: captured.scope,
+          screenObservedAt: captured.observedAt,
+          screenExpiresAt: captured.expiresAt,
           isCurrent: captured.isCurrent,
         };
       } } : {}),
@@ -1401,7 +1492,11 @@ function boot(): void {
       return "unknown";
     }
   };
-  const capabilityOverview = (): CapabilityOverview => {
+  const capabilityOverview = (
+    modelStatus: ModelStatus,
+    agentState: AgentStatus,
+    windowNameMap?: ReadonlyMap<string, string>,
+  ): CapabilityOverview => {
     const role = currentRole();
     const authorizationsForRole = role ? authorizations.list(role.id) : [];
     const availableList = authorizationsForRole.filter((item) => item.status === "available");
@@ -1414,6 +1509,16 @@ function boot(): void {
       (item) => item.status === "consumed",
     ).length;
     const facts = systemFacts.snapshot();
+    const projection = chatContextProjection(
+      modelStatus,
+      agentState,
+      facts,
+      undefined,
+      windowNameMap,
+    );
+    const chatContext = projection.overview;
+    const screenSource = chatContext.sources.find((source) => source.id === "screen");
+    const agentSource = chatContext.sources.find((source) => source.id === "agent");
     const countFacts = (kind: "time" | "idle" | "returned") =>
       facts.filter((fact) => fact.kind === kind).length;
     const actionCopy: Record<
@@ -1447,7 +1552,7 @@ function boot(): void {
       },
     };
     const servers = mcpConfig.list();
-    const screenPermission = screenPermissionView();
+    const screenPermission = projection.screenPermission;
     return {
       sources: [
         {
@@ -1493,11 +1598,14 @@ function boot(): void {
           category: "extension",
           layer: "mcp",
           provider: "本机窗口观察网关",
-          description: "只读取已授权目标的画面，画面不落盘，失败不退回整屏。",
+          description: "对话按轮查看、授权预览与允许的主动观察共用同一份授权；只读取当前模型匹配的唯一目标，画面不落盘，失败不退回整屏。",
           status: "ready",
-          detail: `可用授权 ${availableAuthorizations} 份${
-            standingAuthorizations > 0 ? `（含持续 ${standingAuthorizations} 份）` : ""
-          } · 由主动观察触发`,
+          detail: screenSource?.state === "ready"
+            ? screenSource.detail
+            : screenSource?.reason ?? screenSource?.detail ??
+              `可用授权 ${availableAuthorizations} 份${
+                standingAuthorizations > 0 ? `（含持续 ${standingAuthorizations} 份）` : ""
+              }`,
           requiresAuthorization: true,
           interfaceName: "window.observe",
         },
@@ -1508,10 +1616,10 @@ function boot(): void {
           category: "extension",
           layer: "extension",
           provider: "开放扩展接口",
-          description: "通过只读事实扩展接入应用状态，不暴露原始工具或任意读取。",
+          description: "应用状态只读来源接口已预留；目前没有接入的适配器，对话不会取得应用上下文。",
           status: "extensible",
-          detail: "扩展接口已开放 · 等待 MCP 来源接入",
-          requiresAuthorization: true,
+          detail: "尚未接入只读来源 · 不从后台读取应用标题或内容",
+          requiresAuthorization: false,
           interfaceName: "lingwu.source/1",
         },
         {
@@ -1521,10 +1629,10 @@ function boot(): void {
           category: "extension",
           layer: "extension",
           provider: "开放扩展接口",
-          description: "用户授权的页面摘要以短期事实进入，不从后台静默抓取。",
+          description: "网页摘要接口已预留；目前没有接入的适配器，对话不会后台抓取网页正文。",
           status: "extensible",
-          detail: "扩展接口已开放 · 尚未接入",
-          requiresAuthorization: true,
+          detail: "尚未接入只读来源 · 只能查看本轮明确授权的屏幕画面",
+          requiresAuthorization: false,
           interfaceName: "lingwu.source/1",
         },
         {
@@ -1534,10 +1642,12 @@ function boot(): void {
           category: "extension",
           layer: "extension",
           provider: "Agent 接入插件",
-          description: "Agent 自己维护连接和证据来源，灵坞只接收统一状态事实。",
-          status: "extensible",
-          detail: "Agent 插件接口已存在 · 由各 Agent 接入",
-          requiresAuthorization: true,
+          description: "每次提问只从 AgentHost 当前会话表读取受限只读进度；不会读取原始日志、路径、会话键、提示词或工具调用。",
+          status: agentSource?.state === "included" ? "active" : "ready",
+          detail: agentSource?.state === "included"
+            ? agentSource.detail
+            : agentSource?.reason ?? agentSource?.detail ?? "尚未接入 Agent",
+          requiresAuthorization: false,
           interfaceName: "lingwu.agent-event/1",
         },
       ],
@@ -1617,13 +1727,14 @@ function boot(): void {
           available: action.id === "bubble.say" || (action.id === "window.observe" && !!observations.available("preview")),
         };
       }),
+      chatContext,
       window: {
         available: availableAuthorizations,
-        proactiveReady: !!observations.available("proactive"),
+        proactiveReady: projection.proactiveInspection.ready,
         standing: standingAuthorizations,
         once: onceAuthorizations,
         consumed: consumedAuthorizations,
-        captureReady: screenPermission === "granted" || screenPermission === "not-required",
+        captureReady: projection.captureReady,
         screenPermission,
       },
       mcp: {
@@ -1838,6 +1949,117 @@ function boot(): void {
     const latest = agents.status();
     return observed ? mergeAgentPlugins(latest, observed.plugins) : latest;
   };
+  const chatContextProjection = (
+    modelStatus: ModelStatus,
+    agentState: AgentStatus,
+    suppliedFacts = systemFacts.snapshot(),
+    counts?: { historyCount: number; memoryAvailableCount: number },
+    windowNameMap?: ReadonlyMap<string, string>,
+  ): {
+    input: ChatContextOverviewInput;
+    overview: ChatContextOverview;
+    vision: ChatVisionInspection;
+    chatInspection: ObservationAvailability;
+    proactiveInspection: ObservationAvailability;
+    screenPermission: CapabilityOverview["window"]["screenPermission"];
+    captureReady: boolean;
+  } => {
+    const active = roles.current();
+    const actor = currentActor(false);
+    const view = host.getView();
+    const chatInspection = observations.inspect("chat");
+    const proactiveInspection = observations.inspect("proactive");
+    const screenPermission = screenPermissionView();
+    const captureReady =
+      screenPermission === "granted" || screenPermission === "not-required";
+    const proactive = companion.status();
+    const targetScope = (
+      authorization: ObservationAvailability["authorization"],
+    ): "window" | "screen" | undefined => {
+      if (!authorization) return undefined;
+      return authorization.scope ??
+        (isScreenTarget(authorization.target) ? "screen" : "window");
+    };
+    const targetNames = (
+      inspection: ObservationAvailability,
+    ): string[] | undefined => {
+      const authorization = inspection.authorization;
+      if (!authorization || isScreenTarget(authorization.target)) return undefined;
+      const name = windowNameMap?.get(authorization.target);
+      return name ? [name] : undefined;
+    };
+    const chatTargetNames = targetNames(chatInspection);
+    const proactiveTargetNames = targetNames(proactiveInspection);
+    const role: ChatContextOverviewInput["role"] = active
+      ? {
+          ...(view?.name ? { characterName: view.name, packageName: view.name } : {}),
+          ...(active.persona ? { personaName: active.persona.name } : {}),
+          ...(active.persona
+            ? { personaType: personaType(active.persona.profile) }
+            : {}),
+          ...(active.identity?.name ? { identityName: active.identity.name } : {}),
+          ...(active.identity?.title ? { identityTitle: active.identity.title } : {}),
+          ...(active.identity?.description
+            ? { identityDescription: active.identity.description }
+            : {}),
+          ...(active.identity?.style ? { identityStyle: active.identity.style } : {}),
+          ...(roles.isChanging() ? { changing: true } : {}),
+          actorReady: Boolean(actor),
+        }
+      : undefined;
+    const input: ChatContextOverviewInput = {
+      capturedAt: Date.now(),
+      ...(role ? { role } : {}),
+      model: modelStatus,
+      facts: suppliedFacts,
+      agents: {
+        status: agentState,
+        configuredAdapterId: settings.all().agents?.linkedAdapterId ?? null,
+      },
+      historyCount:
+        counts?.historyCount ??
+        (actor ? chat.nextHistoryCount(actor) : 0),
+      memoryAvailableCount:
+        counts?.memoryAvailableCount ??
+        (actor ? chat.memoryAvailable(actor) : 0),
+      screenPermission,
+      vision: {
+        inspection: chatInspection,
+        ...(chatTargetNames ? { targetNames: chatTargetNames } : {}),
+        ...(targetScope(chatInspection.authorization)
+          ? { targetScope: targetScope(chatInspection.authorization) }
+          : {}),
+        captureReady,
+        screenPermission,
+      },
+      proactive: {
+        enabled: proactive.enabled,
+        paused: proactive.paused,
+        ...(proactive.intervalMin !== undefined
+          ? { intervalMin: proactive.intervalMin }
+          : {}),
+        showPet: settings.all().showPet,
+        locked,
+        suspended,
+        inspection: proactiveInspection,
+        ...(proactiveTargetNames ? { targetNames: proactiveTargetNames } : {}),
+        ...(targetScope(proactiveInspection.authorization)
+          ? { targetScope: targetScope(proactiveInspection.authorization) }
+          : {}),
+        captureReady,
+        screenPermission,
+      },
+    };
+    return {
+      input,
+      overview: buildChatContextOverview(input),
+      vision: inspectChatVision(input),
+      chatInspection,
+      proactiveInspection,
+      screenPermission,
+      captureReady,
+    };
+  };
   const agentWorkState = async (
     fresh = false,
   ): Promise<{ state: AgentStatus; observedAt: number }> => {
@@ -2042,12 +2264,16 @@ function boot(): void {
   };
   const panelProjection = async (characters: CharacterSummary[]): Promise<Partial<DebugStatus>> => {
     const [agentState, modelStatus] = await Promise.all([agentStateWithPlugins(), model.getStatus(), feed.ready()]);
+    const windowNameMap = await windowNamesForInspections([
+      observations.inspect("chat"),
+      observations.inspect("proactive"),
+    ]);
     return {
       roleStamp: roles.current()?.stamp,
       modelTarget: model.targetFingerprint(),
       personaStudio: personaStudioStatus(),
       model: modelStatus,
-      capabilities: capabilityOverview(),
+      capabilities: capabilityOverview(modelStatus, agentState, windowNameMap),
       identity: identityView(),
       identityProfiles: identityProfileViews(),
       proactive: companion.status(),

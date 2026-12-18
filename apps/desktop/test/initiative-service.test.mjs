@@ -533,6 +533,7 @@ test("视觉摘要不延长原始机会；过期、暂停、撤权后不再请�
     const env = loopSetup({
       authorization: grant,
       deps: {
+        timeoutMs: 30_000,
         monotonicNow: () => elapsed,
         summarizer: {
           async summarizeImage(image, signal, isCurrent) {
@@ -731,6 +732,19 @@ test("定时观察：按同一链路观察并用气泡说话，与回来触发�
   assert.equal(timedAgain.reason, "cooldown");
 });
 
+test("定时观察首轮明确优先看图，取得摘要后的第二轮只允许气泡回应", async () => {
+  const env = loopSetup();
+  const result = await env.service.runTimed();
+  assert.equal(result.ok, true);
+  const firstRound = JSON.parse(env.source.calls[0].context.user);
+  assert.match(firstRound.situation, /请优先选择 window\.observe/);
+  assert.ok(firstRound.actions.some((action) => action.id === "window.observe"));
+  const secondRound = JSON.parse(env.source.calls[1].context.user);
+  assert.match(secondRound.situation, /已授权的画面摘要/);
+  assert.match(secondRound.situation, /只能根据摘要决定是否使用 bubble\.say/);
+  assert.deepEqual(secondRound.actions.map((action) => action.id), ["bubble.say"]);
+});
+
 test("持续授权：同一份授权可驱动多次观察，不因一次使用失效", async () => {
   let now = 1_000;
   const emitted = [];
@@ -789,4 +803,93 @@ test("持续授权：同一份授权可驱动多次观察，不因一次使用�
   const second = await service.runTimed();
   assert.equal(second.ok, true);
   assert.equal(observations.length, 2, "持续授权应允许再次观察");
+});
+
+test("主动摘要只返回清洗截断后的模型文本，第二轮情境不带目标标识或捕获占位摘要", async () => {
+  let contextSeen;
+  const raw = `  模型摘要\u0000\u009f\u202e ${"画面".repeat(200)}`;
+  const env = loopSetup({
+    deps: {
+      summarizer: {
+        async summarizeImage(_image, _signal, _isCurrent, context) {
+          contextSeen = context;
+          return { ok: true, text: raw };
+        },
+      },
+    },
+  });
+
+  const result = await env.service.runReturn();
+  assert.equal(result.ok, true);
+  assert.deepEqual(contextSeen, { scope: "window" });
+  assert.equal([...result.summary].length, 240);
+  assert.equal(result.summary.includes("\u0000"), false);
+  assert.equal(result.summary.includes("\u009f"), false);
+  assert.equal(result.summary.includes("\u202e"), false);
+  assert.match(result.summary, /模型摘要/);
+  assert.equal(result.summary.includes("已捕获窗口画面"), false);
+
+  const secondSituation = JSON.parse(env.source.calls[1].context.user).situation;
+  assert.match(secondSituation, /已授权的画面摘要/);
+  assert.ok(secondSituation.includes(result.summary));
+  assert.equal(secondSituation.includes("win-42"), false);
+  assert.equal(secondSituation.includes("已捕获窗口画面"), false);
+  assert.equal(env.source.calls[1].context.user.includes("data:image"), false);
+});
+
+test("主动整屏观察只向摘要器传固定范围，摘要失败或为空时不产出 summary", async () => {
+  let contextSeen;
+  const grant = auth({ target: "screen:primary", scope: "screen" });
+  const env = loopSetup({
+    authorization: grant,
+    deps: {
+      observer: {
+        async observe() {
+          grant.revision += 1;
+          return {
+            ok: true,
+            receipt: { ...grant },
+            observation: {
+              target: grant.target,
+              summary: "已捕获整屏画面",
+              observedAt: 1_000,
+              expiresAt: 61_000,
+              image: Uint8Array.of(1),
+            },
+          };
+        },
+      },
+      summarizer: {
+        async summarizeImage(_image, _signal, _isCurrent, context) {
+          contextSeen = context;
+          return { ok: true, text: "整屏左侧是聊天窗口，右侧是终端。" };
+        },
+      },
+    },
+  });
+  const result = await env.service.runReturn();
+  assert.equal(result.ok, true);
+  assert.deepEqual(contextSeen, { scope: "screen" });
+  assert.equal(result.summary, "整屏左侧是聊天窗口，右侧是终端。");
+
+  const failed = loopSetup({ summaryError: "timeout" });
+  const failedResult = await failed.service.runReturn();
+  assert.equal(failedResult.ok, false);
+  assert.equal(failedResult.reason, "timeout");
+  assert.equal("summary" in failedResult, false);
+  assert.equal(JSON.stringify(failedResult).includes("画面"), false);
+
+  const empty = loopSetup({
+    deps: {
+      summarizer: {
+        async summarizeImage() {
+          return { ok: true, text: " \u0000 " };
+        },
+      },
+    },
+  });
+  const emptyResult = await empty.service.runReturn();
+  assert.equal(emptyResult.ok, false);
+  assert.equal(emptyResult.reason, "observe_empty");
+  assert.equal("summary" in emptyResult, false);
 });

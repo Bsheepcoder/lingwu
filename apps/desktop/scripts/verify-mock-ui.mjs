@@ -27,6 +27,7 @@ import {
   OPEN_VETTA_ICON,
 } from "../dist/shared/agent-icons.js";
 import { BUILTIN_AGENT_CATALOG_RAW } from "../dist/shared/agent-catalog-data.js";
+import { buildChatContextOverview } from "../dist/main/chat-context-overview.js";
 import {
   PERSONA_DIMENSIONS,
   PERSONA_PRESETS,
@@ -631,7 +632,7 @@ const initialStatus = {
   capabilities: {
     sources: [
       { id: "system.time", name: "系统时间", kind: "system", category: "default", layer: "lumi", provider: "Lumi 系统观察", description: "当前时间", status: "active", detail: "默认提供", requiresAuthorization: false },
-      { id: "window.authorized", name: "已授权窗口", kind: "window", category: "extension", layer: "mcp", provider: "lingwu-window", description: "已授权窗口", status: "ready", detail: "需要一次性授权", requiresAuthorization: true, interfaceName: "lumi.source.window@1" },
+      { id: "window.authorized", name: "已授权窗口", kind: "window", category: "extension", layer: "mcp", provider: "lingwu-window", description: "可在对话中按轮查看，也可由主动观察节点调用；只截取唯一已授权目标。", status: "ready", detail: "需要当前模型绑定的唯一授权", requiresAuthorization: true, interfaceName: "lumi.source.window@1" },
     ],
     components: [
       { id: "orchestrator", name: "表现协调器", role: "唯一表现出口", description: "统一展示", source: "Lumi 内置组件", state: "ready" },
@@ -641,6 +642,113 @@ const initialStatus = {
       { id: "system.time", kind: "time", summary: "现在是上午", observedAt: NOW - 60_000, expiresAt: NOW + 240_000, sourceId: "system.time", sourceName: "系统时间" },
       { id: "system.returned", kind: "returned", summary: "你刚回到桌面", observedAt: NOW - 5_000, expiresAt: NOW + 115_000, sourceId: "system.returned", sourceName: "回到桌面" },
     ],
+    chatContext: {
+      capturedAt: NOW,
+      roleName: "小助手",
+      modelName: "example-model",
+      modelBaseUrl: "https://api.example.com/v1",
+      agentName: "DeepSeek Harness",
+      agentState: "active",
+      activeSessionCount: 1,
+      sources: [
+        {
+          id: "profile",
+          label: "角色设定与身份",
+          mode: "automatic",
+          state: "included",
+          source: "当前角色实例 · 系统提示词",
+          detail: "性格类型 ENFP（含四轴倾向与行为说明） · 身份名称 小助手 · 身份定位 桌面搭子 · 背景设定「住在桌面右下角的鱼。」 · 说话方式「简短、放松。」；每轮作为系统提示词发送，并随角色、性格与身份切换更新。",
+          reason:
+            "角色显示名、角色包名与性格档案显示名只用于界面；这里列出的性格字段与已填写的身份字段才会实际进入系统提示词。",
+        },
+        {
+          id: "history",
+          label: "当前会话历史",
+          mode: "automatic",
+          state: "empty",
+          source: "ChatService 当前内存会话",
+          detail: "当前还没有会带入下一轮的普通对话消息。",
+          reason: "还没有可带入的历史；发出第一条普通对话后开始累积，重启或切换角色、性格会清空。",
+        },
+        {
+          id: "facts",
+          label: "系统事实",
+          mode: "automatic",
+          state: "included",
+          source: "SystemFacts.snapshot() · 每轮实时读取",
+          detail: "本轮带入 2 条有效事实：系统时间、回到桌面。",
+          reason: "只读且带有效期；过期后自动移除，不读取窗口内容或键鼠输入。",
+        },
+        {
+          id: "agent",
+          label: "已接入 Agent 进度",
+          mode: "automatic",
+          state: "included",
+          source: "AgentHost.status() → buildAgentChatContext · 只读投影",
+          detail: "DeepSeek Harness：正在执行 · niop-atsp-doc · 工具 x1",
+          reason: "每轮提问时实时读取；仅保留固定进度词、内置工具名与校验过的项目名，不进入长期历史。",
+        },
+        {
+          id: "memory",
+          label: "收藏引用",
+          mode: "on-demand",
+          state: "empty",
+          source: "已允许对话引用的收藏 · 按角色与当前模型隔离",
+          detail: "当前没有绑定到该角色与当前模型的对话收藏。",
+          reason: "收藏需逐条设为“可用于对话”并绑定当前模型；请到收藏管理允许引用。",
+        },
+        {
+          id: "screen",
+          label: "对话查看屏幕",
+          mode: "on-demand",
+          state: "blocked",
+          source: "当前数字人的观察授权 · 当前模型绑定",
+          detail: "本轮无法附带任何窗口或整屏画面。",
+          reason: "对话看图能力尚未完成测试；请先在设置 → 模型完成对应检查。",
+        },
+        {
+          id: "proactive-screen",
+          label: "主动观察屏幕",
+          mode: "triggered",
+          state: "blocked",
+          source: "主动观察链路 · 仅内存摘要",
+          detail: "主动链路当前无法取得授权画面。",
+          reason: "主动看图能力尚未完成测试；请先在设置 → 模型完成对应检查。",
+        },
+      ],
+      excluded: [
+        {
+          id: "files",
+          label: "本机文件、命令与任意工具",
+          reason: "Lumi 对话不接工具、不读取文件、不执行命令或 MCP；上下文只来自上方列出的来源。",
+        },
+        {
+          id: "unauthorized-screen",
+          label: "未授权或未选中的屏幕与窗口",
+          reason: "没有当前角色、当前模型唯一匹配的授权时不会截图；窗口授权不会放宽成整屏，失败后也不换目标。",
+        },
+        {
+          id: "agent-raw",
+          label: "Agent 的原始日志、路径、会话键与提示词",
+          reason: "只读取字段白名单校验后的进度摘要；完整路径、会话键、原始日志、外部指令与凭据都不会进入模型。",
+        },
+        {
+          id: "other-role",
+          label: "其他数字人的设定、历史、收藏与授权",
+          reason: "角色实例、投喂、观察、对话与委托按 RoleStamp 隔离；切换角色或重启后旧上下文不会串入。",
+        },
+        {
+          id: "extensions",
+          label: "应用标题、网页正文与其他扩展来源",
+          reason: "应用与网页只读适配器尚未接入对话；不会静默抓取窗口文字或网页，只能查看你为本轮授权的那一张画面。",
+        },
+      ],
+      nextAction: {
+        label: "完成看图测试",
+        view: "settings",
+        section: "model",
+      },
+    },
     actions: [
       { id: "bubble.say", label: "说一句话", kind: "connect", description: "说一句话", origin: "lumi", component: "表现协调器", requiresAuthorization: false, available: true },
       { id: "pet.approach", label: "靠近一点", kind: "connect", description: "靠近一点", origin: "lumi", component: "动作执行器", requiresAuthorization: false, available: true },
@@ -711,15 +819,274 @@ const initialStatus = {
   },
 };
 
+function contextAuthorization(over = {}) {
+  return {
+    id: "auth-context-1",
+    revision: 1,
+    characterId: "role-dafiyu",
+    actionId: "window.observe",
+    target: "window:1",
+    targetName: "编辑器",
+    issuedAt: NOW - 60_000,
+    expiresAt: NOW + 600_000,
+    status: "available",
+    usage: "standing",
+    allowProactive: true,
+    modelTarget: "magpie",
+    scope: "window",
+    ...over,
+  };
+}
+
+function contextInspection(purpose, options = {}) {
+  const eligible = options.eligible ?? [contextAuthorization()];
+  const reason =
+    options.reason ??
+    (eligible.length > 1
+      ? "multiple_authorizations"
+      : eligible.length === 1
+        ? "ready"
+        : "no_authorization");
+  return {
+    purpose,
+    ready: reason === "ready",
+    reason,
+    ...(reason === "ready" && eligible[0] ? { authorization: eligible[0] } : {}),
+    eligible,
+    grantCount: eligible.length,
+    modelMismatchCount: options.modelMismatchCount ?? 0,
+    purposeMismatchCount: options.purposeMismatchCount ?? 0,
+    modelTarget: "magpie",
+  };
+}
+
+function contextModel(over = {}) {
+  return {
+    configured: true,
+    hasCredential: false,
+    credentialState: "missing",
+    credentialRequired: false,
+    config: {
+      adapterId: "openai-compatible",
+      baseUrl: "http://127.0.0.1:3425/v1",
+      model: "magpie",
+    },
+    ...over,
+    capabilities: {
+      text: { status: "verified", checkedAt: NOW - 30_000 },
+      structured: { status: "verified", checkedAt: NOW - 20_000 },
+      vision: { status: "verified", checkedAt: NOW - 10_000 },
+      ...(over.capabilities ?? {}),
+    },
+  };
+}
+
+function contextOverview(over = {}) {
+  const vision =
+    over.vision ?? {
+      inspection: contextInspection("chat"),
+      targetNames: ["编辑器"],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    };
+  const proactive =
+    over.proactive ?? {
+      enabled: true,
+      paused: false,
+      intervalMin: 5,
+      showPet: true,
+      locked: false,
+      suspended: false,
+      inspection: contextInspection("proactive"),
+      targetNames: ["编辑器"],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    };
+  return buildChatContextOverview({
+    capturedAt: NOW,
+    role:
+      over.role === undefined
+        ? {
+            characterName: "大肥鱼",
+            packageName: "大肥鱼",
+            personaName: "好奇联结",
+            personaType: "ENFP",
+            identityName: "小助手",
+            identityTitle: "桌面搭子",
+            identityDescription: "住在桌面右下角的鱼。",
+            identityStyle: "简短、放松。",
+            actorReady: true,
+          }
+        : over.role,
+    model: over.model ?? contextModel(),
+    facts: over.facts ?? initialStatus.capabilities.facts,
+    agents: over.agents ?? initialStatus.agents,
+    historyCount: over.historyCount ?? 6,
+    memoryAvailableCount: over.memoryAvailableCount ?? 2,
+    screenPermission: over.screenPermission ?? "granted",
+    vision,
+    proactive,
+  });
+}
+
+const contextScenarios = {
+  ready: contextOverview(),
+  empty: contextOverview({ historyCount: 0, memoryAvailableCount: 0 }),
+  agentEmpty: contextOverview({
+    agents: { ...initialStatus.agents, sessions: [] },
+  }),
+  agentUnlinked: contextOverview({
+    agents: { ...initialStatus.agents, linkedAdapterId: null, sessions: [] },
+  }),
+  agentStopped: contextOverview({
+    agents: {
+      status: { ...initialStatus.agents, linkedAdapterId: null, sessions: [] },
+      configuredAdapterId: "codex",
+    },
+  }),
+  actorNotReady: contextOverview({
+    role: {
+      characterName: "大肥鱼",
+      packageName: "大肥鱼",
+      actorReady: false,
+    },
+  }),
+  visionFailed: contextOverview({
+    model: contextModel({ capabilities: { vision: { status: "failed" } } }),
+  }),
+  multipleAuth: contextOverview({
+    vision: {
+      inspection: contextInspection("chat", {
+        eligible: [
+          contextAuthorization(),
+          contextAuthorization({ id: "auth-context-2", target: "window:2", targetName: "邮件" }),
+        ],
+      }),
+      targetNames: [],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    },
+  }),
+  noAuth: contextOverview({
+    vision: {
+      inspection: contextInspection("chat", { eligible: [] }),
+      targetNames: [],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    },
+    proactive: {
+      enabled: true,
+      paused: false,
+      intervalMin: 5,
+      showPet: true,
+      locked: false,
+      suspended: false,
+      inspection: contextInspection("proactive", { eligible: [] }),
+      targetNames: [],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    },
+  }),
+  modelMismatch: contextOverview({
+    vision: {
+      inspection: contextInspection("chat", {
+        eligible: [],
+        reason: "model_mismatch",
+        modelMismatchCount: 1,
+      }),
+      targetNames: [],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    },
+    proactive: {
+      enabled: true,
+      paused: false,
+      intervalMin: 5,
+      showPet: true,
+      locked: false,
+      suspended: false,
+      inspection: contextInspection("proactive", {
+        eligible: [],
+        reason: "model_mismatch",
+        modelMismatchCount: 1,
+      }),
+      targetNames: [],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    },
+  }),
+  proactiveDisabled: contextOverview({
+    proactive: {
+      enabled: false,
+      paused: false,
+      intervalMin: 5,
+      showPet: true,
+      locked: false,
+      suspended: false,
+      inspection: contextInspection("proactive"),
+      targetNames: ["编辑器"],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    },
+  }),
+  proactivePaused: contextOverview({
+    proactive: {
+      enabled: true,
+      paused: true,
+      intervalMin: 5,
+      showPet: true,
+      locked: false,
+      suspended: false,
+      inspection: contextInspection("proactive"),
+      targetNames: ["编辑器"],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    },
+  }),
+  proactiveMismatch: contextOverview({
+    proactive: {
+      enabled: true,
+      paused: false,
+      intervalMin: 5,
+      showPet: true,
+      locked: false,
+      suspended: false,
+      inspection: contextInspection("proactive", {
+        eligible: [],
+        reason: "model_mismatch",
+        modelMismatchCount: 1,
+      }),
+      targetNames: [],
+      targetScope: "window",
+      captureReady: true,
+      screenPermission: "granted",
+    },
+  }),
+};
+
 const preloadSource = `
+const { inspectChatVision } = require(${JSON.stringify(path.join(root, "dist", "main", "chat-context-overview.js"))});
 const initial = ${JSON.stringify(initialStatus)};
 const characterViews = ${JSON.stringify(characterViews)};
 const agentCatalogEntries = ${JSON.stringify(BUILTIN_AGENT_CATALOG_RAW)};
 const clone = (value) => structuredClone(value);
-const merge = (base, patch) => {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch)) return patch;
+const merge = (base, patch, key) => {
+  if (key === "chatContext" || !patch || typeof patch !== "object" || Array.isArray(patch)) {
+    return patch;
+  }
   const out = { ...(base && typeof base === "object" ? base : {}) };
-  for (const [key, value] of Object.entries(patch)) out[key] = merge(out[key], value);
+  for (const [entryKey, value] of Object.entries(patch)) {
+    out[entryKey] = merge(out[entryKey], value, entryKey);
+  }
   return out;
 };
 
@@ -811,20 +1178,62 @@ const chatContext = () => {
   };
 };
 const chatVision = () => {
+  const role = activeRole();
   const authorizations = mockAuthorizations.filter(
-    (item) => item.status === "available" && item.actionId === "window.observe",
+    (item) =>
+      item.status === "available" &&
+      item.actionId === "window.observe" &&
+      (!item.characterId || !role || item.characterId === role.roleId) &&
+      (!item.modelTarget || item.modelTarget === status.modelTarget),
   );
-  return {
-    visionReady: status.model?.capabilities.vision.status === "verified",
-    authorizationReady: authorizations.length > 0,
-    targetNames: authorizations.map((item) =>
-      item.scope === "screen"
-        ? item.target === "screen:all"
-          ? "整屏（自动取首块可捕获屏幕）"
-          : "整屏（主显示器）"
-        : item.targetName || "已授权窗口",
-    ),
+  const inspection = {
+    purpose: "chat",
+    ready: authorizations.length === 1,
+    reason:
+      authorizations.length > 1
+        ? "multiple_authorizations"
+        : authorizations.length === 1
+          ? "ready"
+          : "no_authorization",
+    ...(authorizations.length === 1 ? { authorization: authorizations[0] } : {}),
+    eligible: authorizations,
+    grantCount: authorizations.length,
+    modelMismatchCount: mockAuthorizations.some(
+      (item) =>
+        item.status === "available" &&
+        item.actionId === "window.observe" &&
+        item.modelTarget &&
+        item.modelTarget !== status.modelTarget,
+    )
+      ? 1
+      : 0,
+    purposeMismatchCount: 0,
+    modelTarget: status.modelTarget,
   };
+  const permission = status.capabilities?.window?.screenPermission ?? "granted";
+  const targetNames = authorizations.map((item) =>
+    item.scope === "screen"
+      ? item.target === "screen:all"
+        ? "整屏（自动取首块可捕获屏幕）"
+        : "整屏（主显示器）"
+      : item.targetName || "已授权窗口",
+  );
+  return inspectChatVision({
+    role: role ? { actorReady: true } : undefined,
+    model: status.model,
+    screenPermission: permission,
+    vision: {
+      inspection,
+      targetNames,
+      ...(authorizations[0]?.scope
+        ? { targetScope: authorizations[0].scope }
+        : String(authorizations[0]?.target ?? "").startsWith("screen:")
+          ? { targetScope: "screen" }
+          : {}),
+      captureReady: status.capabilities?.window?.captureReady ?? true,
+      screenPermission: permission,
+    },
+  });
 };
 const roleStampMatches = (expected) =>
   Boolean(
@@ -2558,6 +2967,10 @@ try {
       feedFeedback: document.getElementById("feed-feedback")?.textContent,
       feedList: document.getElementById("feed-list")?.textContent,
       feedCounts: document.querySelector(".feed-counts")?.textContent,
+      chatHint: document.getElementById("chat-hint")?.textContent,
+      chatLoaded: Boolean(document.getElementById("chat-log")?.childElementCount),
+      chatVisionState: document.getElementById("chat-vision-state")?.textContent,
+      chatFeedback: document.getElementById("chat-feedback")?.textContent,
     })`).catch(() => undefined);
     throw new Error(
       `等待超时：${expression}${context ? `；现场：${JSON.stringify(context)}` : ""}`,
@@ -2752,6 +3165,63 @@ try {
     assert.match(modelCopy, /看图.*尚未测试/);
     assert.match(modelCopy, /已通过/);
     assert.match(modelCopy, /待测试/);
+
+    const originalSettingsModel = await evalJs(`window.__mock.status().model`);
+    await evalJs(`window.__mock.pushStatus({
+      model: {
+        configured: true,
+        hasCredential: false,
+        credentialState: "missing",
+        credentialRequired: true,
+        config: {
+          adapterId: "openai-compatible",
+          baseUrl: "https://remote.example.com/v1",
+          model: "example-model",
+        },
+        capabilities: {
+          text: { status: "verified", checkedAt: ${NOW} },
+          structured: { status: "verified", checkedAt: ${NOW} },
+          vision: { status: "unverified" }
+        }
+      }
+    })`);
+    await waitFor(`document.getElementById("s-model-base-url").value === "https://remote.example.com/v1"`);
+    assert.equal(
+      await evalJs(`document.getElementById("s-model-models-fetch").disabled`),
+      true,
+      "远程服务且没有凭据时不应允许获取模型列表",
+    );
+    assert.match(
+      await evalJs(`document.getElementById("s-model-key").placeholder`),
+      /输入 API Key/,
+    );
+    await evalJs(`(() => {
+      const input = document.getElementById("s-model-base-url");
+      input.value = "http://127.0.0.1:3425/v1";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(`document.getElementById("s-model-models-fetch").disabled === false`);
+    assert.match(
+      await evalJs(`document.getElementById("s-model-key").placeholder`),
+      /本机服务可留空/,
+    );
+    assert.match(
+      await evalJs(`document.querySelectorAll("#s-model-flow .model-flow-step")[1].textContent`),
+      /本机服务可留空/,
+    );
+    await evalJs(`document.getElementById("s-model-models-fetch").click()`);
+    await waitCall("listModels");
+    assert.deepEqual((await callsOf("listModels")).slice(-1)[0].args[0], {
+      baseUrl: "http://127.0.0.1:3425/v1",
+    });
+    await evalJs(`window.__mock.pushStatus({ model: ${JSON.stringify(originalSettingsModel)} })`);
+    await evalJs(`(() => {
+      const input = document.getElementById("s-model-base-url");
+      input.value = "https://api.example.com/v1";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(`document.getElementById("s-model-base-url").value === "https://api.example.com/v1"`);
+
     const originalModel = await evalJs(`window.__mock.status().model`);
     await evalJs(`(() => {
       const input = document.getElementById("s-model-base-url");
@@ -2816,6 +3286,324 @@ try {
     await waitFor(`document.getElementById("stage-meta").textContent.includes("桌面已隐藏")`);
   });
 
+  await step("能力页：对话上下文来源、阻断原因、空态与下一步导航", async () => {
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+    await waitFor(`document.getElementById("cap-chat-context")?.dataset.state === "partial"`);
+
+    const initialContext = await evalJs(`(() => {
+      const card = document.getElementById("cap-chat-context");
+      const tabs = document.querySelector(".view-capabilities .capability-tabs");
+      const position = card.compareDocumentPosition(tabs);
+      return {
+        sourceIds: [...card.querySelectorAll("[data-source-id]")].map((el) => el.dataset.sourceId),
+        exclusionIds: [...card.querySelectorAll("[data-exclusion-id]")].map((el) => el.dataset.exclusionId),
+        beforeTabs: Boolean(position & Node.DOCUMENT_POSITION_FOLLOWING) &&
+          !Boolean(position & Node.DOCUMENT_POSITION_PRECEDING),
+        badge: card.querySelector(".capability-context-status .badge")?.textContent,
+        meta: document.getElementById("cap-context-meta").textContent,
+        screenReason: document.querySelector('#cap-context-screen [data-context-reason="true"]')?.textContent,
+        proactiveReason: document.querySelector('#cap-context-proactive-screen [data-context-reason="true"]')?.textContent,
+        actionLabel: document.querySelector("#cap-context-action span")?.textContent,
+        actionHidden: document.getElementById("cap-context-next").hidden,
+        visible: card.offsetParent !== null,
+      };
+    })()`);
+    assert.deepEqual(initialContext.sourceIds, [
+      "profile",
+      "history",
+      "facts",
+      "agent",
+      "memory",
+      "screen",
+      "proactive-screen",
+    ]);
+    assert.deepEqual(initialContext.exclusionIds, [
+      "files",
+      "unauthorized-screen",
+      "agent-raw",
+      "other-role",
+      "extensions",
+    ]);
+    assert.equal(initialContext.beforeTabs, true, "对话上下文卡片必须位于能力 Tab 上方");
+    assert.equal(initialContext.visible, true);
+    assert.equal(initialContext.badge, "部分不可用");
+    assert.match(initialContext.meta, /小助手/);
+    assert.match(initialContext.meta, /example-model/);
+    assert.match(initialContext.meta, /DeepSeek Harness · 已连接 · 有活跃会话 · 1 个活跃会话/);
+    assert.match(initialContext.screenReason, /对话看图能力尚未完成测试/);
+    assert.match(initialContext.proactiveReason, /主动看图能力尚未完成测试/);
+    assert.equal(initialContext.actionLabel, "完成看图测试");
+    assert.equal(initialContext.actionHidden, false);
+
+    for (const label of ["信息源", "能力清单", "授权", "MCP"]) {
+      await evalJs(`(() => {
+        const tab = [...document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")]
+          .find((el) => el.textContent.trim() === ${JSON.stringify(label)});
+        if (!tab) throw new Error("找不到能力 Tab：${label}");
+        tab.click();
+      })()`);
+      await waitFor(`document.querySelector(".view-capabilities .capability-tabs .segmented-option[aria-pressed='true']")?.textContent.trim() === ${JSON.stringify(label)}`);
+      assert.equal(
+        await evalJs(`document.getElementById("cap-chat-context").offsetParent !== null`),
+        true,
+        `切到「${label}」后上下文卡片仍应可见`,
+      );
+    }
+
+    const pushContext = async (overview) => {
+      await evalJs(`window.__mock.pushStatus({
+        capabilities: { chatContext: ${JSON.stringify(overview)} }
+      })`);
+    };
+
+    await pushContext(contextScenarios.ready);
+    await waitFor(`document.getElementById("cap-context-history")?.textContent.includes("6 条普通对话消息")`);
+    const readyUi = await evalJs(`({
+      state: document.getElementById("cap-chat-context").dataset.state,
+      badge: document.querySelector("#cap-chat-context .capability-context-status .badge").textContent,
+      sourceStates: [...document.querySelectorAll("#cap-context-sources [data-source-id]")]
+        .map((el) => [el.dataset.sourceId, el.dataset.state]),
+      actionHidden: document.getElementById("cap-context-next").hidden,
+      agent: document.getElementById("cap-context-agent-meta").textContent,
+      profileDetail: document.querySelector("#cap-context-profile .capability-context-source-detail").textContent,
+      profileReason: document.querySelector("#cap-context-profile .capability-context-reason").textContent,
+    })`);
+    assert.equal(readyUi.state, "ready");
+    assert.equal(readyUi.badge, "已就绪");
+    assert.deepEqual(readyUi.sourceStates, [
+      ["profile", "included"],
+      ["history", "included"],
+      ["facts", "included"],
+      ["agent", "included"],
+      ["memory", "ready"],
+      ["screen", "ready"],
+      ["proactive-screen", "ready"],
+    ]);
+    assert.equal(readyUi.actionHidden, true);
+    assert.match(readyUi.agent, /Codex|DeepSeek Harness/);
+    assert.match(readyUi.profileDetail, /性格类型 ENFP（含四轴倾向与行为说明）/);
+    assert.match(readyUi.profileDetail, /背景设定「住在桌面右下角的鱼。」/);
+    assert.match(readyUi.profileDetail, /说话方式「简短、放松。」/);
+    assert.match(readyUi.profileReason, /只用于界面/);
+    assert.doesNotMatch(readyUi.profileDetail, /角色 大肥鱼|性格 好奇联结|角色包/);
+
+    await pushContext(contextScenarios.empty);
+    await waitFor(`document.getElementById("cap-context-history")?.dataset.state === "empty"`);
+    const emptyUi = await evalJs(`({
+      state: document.getElementById("cap-chat-context").dataset.state,
+      badge: document.querySelector("#cap-chat-context .capability-context-status .badge").textContent,
+      history: document.getElementById("cap-context-history").textContent,
+      memory: document.getElementById("cap-context-memory").textContent,
+      actionHidden: document.getElementById("cap-context-next").hidden,
+    })`);
+    assert.equal(emptyUi.state, "ready", "仅有空来源时不应判为部分不可用");
+    assert.equal(emptyUi.badge, "已就绪 · 部分为空");
+    assert.match(emptyUi.history, /还没有可带入的历史/);
+    assert.match(emptyUi.memory, /逐条设为“可用于对话”/);
+    assert.equal(emptyUi.actionHidden, true, "收藏为空不应成为下一步阻断");
+
+    await pushContext(contextScenarios.agentEmpty);
+    await waitFor(`document.getElementById("cap-chat-context")?.dataset.agentState === "empty"`);
+    const agentEmptyUi = await evalJs(`({
+      state: document.getElementById("cap-chat-context").dataset.state,
+      badge: document.querySelector("#cap-chat-context .capability-context-status .badge").textContent,
+      meta: document.getElementById("cap-context-agent-meta").textContent,
+      source: document.getElementById("cap-context-agent").textContent,
+      actionHidden: document.getElementById("cap-context-next").hidden,
+    })`);
+    assert.equal(agentEmptyUi.state, "ready");
+    assert.equal(agentEmptyUi.badge, "已就绪 · 部分为空");
+    assert.match(agentEmptyUi.meta, /DeepSeek Harness · 已连接 · 暂无活跃会话/);
+    assert.match(agentEmptyUi.source, /当前没有活跃会话/);
+    assert.equal(agentEmptyUi.actionHidden, true);
+
+    await pushContext(contextScenarios.agentUnlinked);
+    await waitFor(`document.getElementById("cap-chat-context")?.dataset.agentState === "unlinked"`);
+    const unlinkedUi = await evalJs(`({
+      meta: document.getElementById("cap-context-agent-meta").textContent,
+      source: document.getElementById("cap-context-agent").textContent,
+      actionLabel: document.querySelector("#cap-context-action span").textContent,
+      actionHidden: document.getElementById("cap-context-next").hidden,
+    })`);
+    assert.match(unlinkedUi.meta, /未接入 Agent · 未接入/);
+    assert.match(unlinkedUi.source, /还没有接入 Agent；在「接入」页连接后/);
+    assert.equal(unlinkedUi.actionLabel, "接入当前 Agent");
+    assert.equal(unlinkedUi.actionHidden, false);
+    await evalJs(`document.getElementById("cap-context-action").click()`);
+    await waitFor(`document.querySelector(".view-plugins:not([hidden])")`);
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+
+    await pushContext(contextScenarios.agentStopped);
+    await waitFor(`document.getElementById("cap-chat-context")?.dataset.agentState === "stopped"`);
+    const stoppedUi = await evalJs(`({
+      meta: document.getElementById("cap-context-agent-meta").textContent,
+      source: document.getElementById("cap-context-agent").textContent,
+      actionLabel: document.querySelector("#cap-context-action span").textContent,
+    })`);
+    assert.match(stoppedUi.meta, /Codex · 已配置但组件未就绪/);
+    assert.match(stoppedUi.source, /尚未安装或未启用/);
+    assert.equal(stoppedUi.actionLabel, "接入当前 Agent");
+
+    await pushContext(contextScenarios.actorNotReady);
+    await waitFor(`document.getElementById("cap-chat-context")?.dataset.state === "unavailable"`);
+    const actorUi = await evalJs(`({
+      badge: document.querySelector("#cap-chat-context .capability-context-status .badge").textContent,
+      profile: document.getElementById("cap-context-profile").textContent,
+      screen: document.getElementById("cap-context-screen").textContent,
+      actionLabel: document.querySelector("#cap-context-action span").textContent,
+    })`);
+    assert.equal(actorUi.badge, "不可用");
+    assert.match(actorUi.profile, /性格绑定或角色宿主尚未就绪/);
+    assert.match(actorUi.screen, /性格绑定或角色宿主尚未就绪/);
+    assert.equal(actorUi.actionLabel, "选择数字人");
+    await evalJs(`document.getElementById("cap-context-action").click()`);
+    await waitFor(`document.querySelector(".view-library:not([hidden])")`);
+    await waitFor(`document.querySelector('[data-role-tab="digital-humans"]').getAttribute("aria-pressed") === "true"`);
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+
+    await pushContext(contextScenarios.visionFailed);
+    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("检查未通过")`);
+    const visionFailedUi = await evalJs(`({
+      screenState: document.getElementById("cap-context-screen").dataset.state,
+      screen: document.getElementById("cap-context-screen").textContent,
+      proactive: document.getElementById("cap-context-proactive-screen").textContent,
+      actionLabel: document.querySelector("#cap-context-action span").textContent,
+    })`);
+    assert.equal(visionFailedUi.screenState, "blocked");
+    assert.match(visionFailedUi.screen, /对话看图能力检查未通过/);
+    assert.match(visionFailedUi.proactive, /主动看图能力检查未通过/);
+    assert.equal(visionFailedUi.actionLabel, "完成看图测试");
+    await evalJs(`document.getElementById("cap-context-action").click()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+    await waitFor(`document.getElementById("settings-tab-model").getAttribute("aria-selected") === "true"`);
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+
+    await pushContext(contextScenarios.multipleAuth);
+    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("2 个匹配当前模型的目标")`);
+    assert.equal(
+      await evalJs(`document.querySelector("#cap-context-action span").textContent`),
+      "处理屏幕授权",
+    );
+    await evalJs(`document.getElementById("cap-context-action").click()`);
+    await waitFor(`document.querySelector('.capability-panel[data-capability-panel="authorization"]')?.hidden === false`);
+    assert.equal(
+      await evalJs(`[...document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")].find((el) => el.textContent.trim() === "授权").getAttribute("aria-pressed")`),
+      "true",
+    );
+
+    await pushContext(contextScenarios.noAuth);
+    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("尚未为当前数字人授权观察目标")`);
+    const noAuthUi = await evalJs(`({
+      screen: document.getElementById("cap-context-screen").textContent,
+      proactive: document.getElementById("cap-context-proactive-screen").textContent,
+    })`);
+    assert.match(noAuthUi.screen, /尚未为当前数字人授权观察目标/);
+    assert.match(noAuthUi.proactive, /没有可用于主动观察的持续授权目标/);
+
+    await pushContext(contextScenarios.modelMismatch);
+    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("旧模型或缺少模型绑定")`);
+    assert.match(
+      await evalJs(`document.getElementById("cap-context-proactive-screen").textContent`),
+      /旧模型或缺少模型绑定/,
+    );
+    assert.equal(
+      await evalJs(`document.querySelector("#cap-context-action span").textContent`),
+      "处理屏幕授权",
+    );
+
+    await pushContext(contextScenarios.proactiveDisabled);
+    await waitFor(`document.getElementById("cap-context-proactive-screen")?.textContent.includes("允许角色主动行动")`);
+    const proactiveDisabledUi = await evalJs(`({
+      state: document.getElementById("cap-context-proactive-screen").dataset.state,
+      text: document.getElementById("cap-context-proactive-screen").textContent,
+      actionHidden: document.getElementById("cap-context-next").hidden,
+    })`);
+    assert.equal(proactiveDisabledUi.state, "blocked");
+    assert.match(proactiveDisabledUi.text, /在「能力 → 主动性」开启「允许角色主动行动」/);
+    assert.equal(proactiveDisabledUi.actionHidden, true);
+
+    await pushContext(contextScenarios.proactivePaused);
+    await waitFor(`document.getElementById("cap-context-proactive-screen")?.textContent.includes("本次会话已暂停主动观察")`);
+    assert.equal(
+      await evalJs(`document.getElementById("cap-context-next").hidden`),
+      true,
+    );
+
+    await pushContext(contextScenarios.proactiveMismatch);
+    await waitFor(`document.getElementById("cap-context-proactive-screen")?.textContent.includes("现有观察授权属于旧模型或缺少模型绑定")`);
+    assert.equal(
+      await evalJs(`document.querySelector("#cap-context-action span").textContent`),
+      "处理屏幕授权",
+    );
+
+    await evalJs(`window.__mock.pushStatus({
+      capabilities: { chatContext: undefined }
+    })`);
+    await waitFor(`document.getElementById("cap-chat-context")?.dataset.state === "unavailable"`);
+    const fallbackUi = await evalJs(`({
+      fallbackHidden: document.getElementById("cap-context-fallback").hidden,
+      sourcesHidden: document.getElementById("cap-context-sources").closest(".capability-context-section").hidden,
+      excludedHidden: document.getElementById("cap-context-excluded").closest(".capability-context-section").hidden,
+      nextHidden: document.getElementById("cap-context-next").hidden,
+      sources: document.querySelectorAll("#cap-context-sources [data-source-id]").length,
+      role: document.getElementById("cap-context-role").textContent,
+    })`);
+    assert.equal(fallbackUi.fallbackHidden, false);
+    assert.equal(fallbackUi.sourcesHidden, true);
+    assert.equal(fallbackUi.excludedHidden, true);
+    assert.equal(fallbackUi.nextHidden, true);
+    assert.equal(fallbackUi.sources, 0);
+    assert.match(fallbackUi.role, /尚未同步/);
+    assert.match(
+      await evalJs(`document.getElementById("cap-context-fallback").textContent`),
+      /不会根据旧字段猜测对话实际拿到了什么/,
+    );
+
+    await pushContext(initialStatus.capabilities.chatContext);
+    await waitFor(`document.querySelectorAll("#cap-context-sources [data-source-id]").length === 7`);
+
+    const proactiveReasons = [
+      ["observe_empty", "没有取得可用的画面摘要"],
+      ["model_mismatch", "现有授权绑定的是旧模型"],
+      ["multiple_authorizations", "存在多个可用授权目标"],
+      ["proactive_not_allowed", "当前授权未允许主动观察"],
+      ["no_role", "没有当前数字人"],
+      ["no_authorization", "没有可用的观察授权"],
+    ];
+    for (const [code, expected] of proactiveReasons) {
+      await evalJs(`window.__mock.pushStatus({
+        proactive: {
+          ...${JSON.stringify(initialStatus.proactive)},
+          last: { at: ${NOW}, ok: false, actionId: "window.observe", reason: ${JSON.stringify(code)} },
+        },
+      })`);
+      await waitFor(`document.getElementById("cap-proactive-note").textContent.includes(${JSON.stringify(expected)})`);
+      const text = await evalJs(`document.getElementById("cap-proactive-note").textContent`);
+      assert.match(text, /没有行动/);
+      assert.equal(text.includes(code), false, `主动提示不应回显英文 code：${code}`);
+    }
+
+    await evalJs(`document.querySelector('[data-primary-nav="panel"]').click()`);
+    await waitFor(`document.querySelector(".view-panel:not([hidden])")`);
+    for (const [code, expected] of proactiveReasons) {
+      await evalJs(`window.__mock.pushStatus({
+        proactive: {
+          ...${JSON.stringify(initialStatus.proactive)},
+          last: { at: ${NOW}, ok: false, actionId: "window.observe", reason: ${JSON.stringify(code)} },
+        },
+      })`);
+      await waitFor(`document.querySelector('.readiness-item[data-readiness="proactive"] .readiness-item-note').textContent.includes(${JSON.stringify(expected)})`);
+      const text = await evalJs(`document.querySelector('.readiness-item[data-readiness="proactive"] .readiness-item-note').textContent`);
+      assert.match(text, /未行动/);
+      assert.equal(text.includes(code), false, `准备度提示不应回显英文 code：${code}`);
+    }
+    await evalJs(`window.__mock.pushStatus({ proactive: ${JSON.stringify(initialStatus.proactive)} })`);
+  });
+
   await step("能力授权：窗口列表、授予一次与撤销（从模型页迁入）", async () => {
     await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
@@ -2866,7 +3654,10 @@ try {
     await evalJs(`document.querySelector('[data-primary-nav="chat"]').click()`);
     await waitFor(`document.querySelector(".view-chat:not([hidden])")`);
     await waitFor(`document.getElementById("chat-hint").textContent.includes("好奇联结")`);
-    assert.match(await evalJs(`document.getElementById("chat-vision-state").textContent`), /看图测试/);
+    assert.match(
+      await evalJs(`document.getElementById("chat-vision-state").textContent`),
+      /对话看图能力尚未完成测试/,
+    );
     const ordinaryChatBefore = (await callsOf("sendChat")).length;
     await evalJs(`(() => {
       const input = document.getElementById("chat-input");
@@ -2924,12 +3715,30 @@ try {
     })()`);
     await evalJs(`document.getElementById("chat-send").click()`);
     await waitFor(`window.__mock.calls().filter((c) => c.method === "sendChat").at(-1)?.args[0]?.includeScreen === true`);
-    assert.deepEqual((await callsOf("sendChat")).slice(-1)[0].args[0], {
-      text: "看看这个页面",
-      includeScreen: true,
-    });
+    const screenRequest = (await callsOf("sendChat")).slice(-1)[0].args[0];
+    assert.equal(screenRequest.text, "看看这个页面");
+    assert.equal(screenRequest.includeScreen, true);
+    assert.match(screenRequest.authorizationId, /^auth-mock-/);
     await waitFor(`document.getElementById("chat-feedback").textContent.includes("本轮已查看")`);
     assert.ok((await callsOf("sendChat")).length > ordinaryChatBefore);
+
+    await evalJs(`window.__mock.pushStatus({
+      model: { capabilities: { vision: { status: "unverified" } } }
+    })`);
+    await waitFor(`document.getElementById("chat-vision-toggle").disabled === true`);
+    await waitFor(`document.getElementById("chat-vision-state").textContent.includes("对话看图能力尚未完成测试")`);
+    const staleVisionUi = await evalJs(`({
+      state: document.getElementById("chat-vision-state").textContent,
+      action: document.querySelector("#chat-vision-action span")?.textContent,
+      actionHidden: document.getElementById("chat-vision-action").hidden,
+      toggleDisabled: document.getElementById("chat-vision-toggle").disabled,
+      includeScreen: document.getElementById("chat-vision").dataset.on,
+    })`);
+    assert.match(staleVisionUi.state, /对话看图能力尚未完成测试/);
+    assert.equal(staleVisionUi.action, "模型设置");
+    assert.equal(staleVisionUi.actionHidden, false);
+    assert.equal(staleVisionUi.toggleDisabled, true);
+    assert.equal(staleVisionUi.includeScreen, "false");
 
     await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);

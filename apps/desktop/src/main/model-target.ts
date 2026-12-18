@@ -11,11 +11,17 @@ import {
   OPENAI_COMPATIBLE_ADAPTER_ID,
   type ModelConfigInput,
   type ModelConfigView,
+  type ModelImageContext,
   type ModelImageInput,
   type ModelImageMimeType,
 } from "../shared/model";
 
-export const DEFAULT_MODEL_TIMEOUT_MS = 20_000;
+export {
+  isLoopbackModelBaseUrl,
+  modelRequiresCredential,
+} from "../shared/model";
+
+export const DEFAULT_MODEL_TIMEOUT_MS = 45_000;
 export const MAX_MODEL_RESPONSE_BYTES = 512 * 1024;
 export const MAX_MODEL_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_MODEL_CREDENTIAL_CHARS = 8_192;
@@ -149,8 +155,28 @@ export function parseModelImage(raw: unknown): ModelImageInput {
   if (bytes.length > MAX_MODEL_IMAGE_BYTES) {
     throw new ModelInputError("视觉测试图不能超过 5 MB");
   }
+  const context = parseImageContext(input.context);
   return {
     mimeType: input.mimeType as ModelImageMimeType,
     dataBase64: data,
+    ...(context ? { context } : {}),
   };
+}
+
+function parseImageContext(raw: unknown): ModelImageContext | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const input = raw as Partial<ModelImageContext>;
+  const scope = input.scope === "window" || input.scope === "screen" ? input.scope : undefined;
+  const observedAt = validTimestamp(input.observedAt) ? Math.round(input.observedAt!) : undefined;
+  const expiresAt = validTimestamp(input.expiresAt) ? Math.round(input.expiresAt!) : undefined;
+  if (!scope && observedAt === undefined && expiresAt === undefined) return undefined;
+  return {
+    ...(scope ? { scope } : {}),
+    ...(observedAt !== undefined ? { observedAt } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+  };
+}
+
+function validTimestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 8_640_000_000_000_000;
 }

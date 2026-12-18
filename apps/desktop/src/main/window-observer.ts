@@ -54,6 +54,11 @@ export type WindowObservationResult =
       reason:
         | "not_observation"
         | "missing_authorization"
+        | "no_role"
+        | "no_authorization"
+        | "model_mismatch"
+        | "multiple_authorizations"
+        | "proactive_not_allowed"
         | "mismatch"
         | "expired"
         | "unavailable"
@@ -63,6 +68,8 @@ export type WindowObservationResult =
         | "cancelled";
       message?: string;
     };
+
+type WindowObservationFailure = Extract<WindowObservationResult, { ok: false }>;
 
 export class AuthorizedWindowObserver {
   private readonly now: () => number;
@@ -186,7 +193,29 @@ export class AuthorizedWindowObserver {
   }
 }
 
-type ObservationPurpose = "preview" | "chat" | "proactive";
+export type ObservationPurpose = "preview" | "chat" | "proactive";
+
+export type ObservationAvailabilityReason =
+  | "ready"
+  | "no_role"
+  | "no_authorization"
+  | "model_mismatch"
+  | "multiple_authorizations"
+  | "proactive_not_allowed";
+
+export interface ObservationAvailability {
+  purpose: ObservationPurpose;
+  ready: boolean;
+  reason: ObservationAvailabilityReason;
+  /** 仅 ready 时存在；调用方不得自行从列表里挑一项。 */
+  authorization?: OneTimeAuthorization;
+  eligible: OneTimeAuthorization[];
+  /** 当前角色全部可用的 window.observe 授权数（未按用途/模型过滤）。 */
+  grantCount: number;
+  modelMismatchCount: number;
+  purposeMismatchCount: number;
+  modelTarget?: string;
+}
 
 interface ObservationGatewayOptions {
   current: () => RoleStamp | undefined;
@@ -252,12 +281,75 @@ export class ObservationGateway {
     return purpose === "chat" || (grant.usage === "standing" && grant.allowProactive === true);
   }
 
-  available(purpose: ObservationPurpose): OneTimeAuthorization | undefined {
+  inspect(purpose: ObservationPurpose): ObservationAvailability {
     const stamp = this.options.current();
-    if (!stamp) return undefined;
-    const choices = this.options.authorizations.list(stamp.roleId)
-      .filter(item => item.status === "available" && this.permits(item, purpose));
-    return choices.length === 1 ? choices[0] : undefined;
+    const modelTarget = this.options.targetFingerprint();
+    if (!stamp) {
+      return {
+        purpose,
+        ready: false,
+        reason: "no_role",
+        eligible: [],
+        grantCount: 0,
+        modelMismatchCount: 0,
+        purposeMismatchCount: 0,
+        ...(modelTarget ? { modelTarget } : {}),
+      };
+    }
+    const grants = this.options.authorizations.list(stamp.roleId)
+      .filter(item => item.status === "available" && item.actionId === "window.observe");
+    const modelMatches = (grant: OneTimeAuthorization): boolean =>
+      Boolean(modelTarget) && grant.modelTarget === modelTarget;
+    const eligible = grants.filter(item => this.permits(item, purpose));
+    const modelMismatchCount =
+      purpose === "preview" ? 0 : grants.filter(item => !modelMatches(item)).length;
+    const purposeMismatchCount =
+      purpose === "proactive"
+        ? grants.filter(item => modelMatches(item) && !this.permits(item, purpose)).length
+        : 0;
+    let reason: ObservationAvailabilityReason;
+    if (eligible.length > 1) {
+      reason = "multiple_authorizations";
+    } else if (eligible.length === 1) {
+      reason = "ready";
+    } else if (grants.length === 0) {
+      reason = "no_authorization";
+    } else if (purpose !== "preview" && modelMismatchCount === grants.length) {
+      reason = "model_mismatch";
+    } else if (purpose === "proactive" && purposeMismatchCount > 0) {
+      reason = "proactive_not_allowed";
+    } else {
+      reason = "no_authorization";
+    }
+    const authorization = reason === "ready" ? eligible[0] : undefined;
+    return {
+      purpose,
+      ready: reason === "ready",
+      reason,
+      ...(authorization ? { authorization } : {}),
+      eligible,
+      grantCount: grants.length,
+      modelMismatchCount,
+      purposeMismatchCount,
+      ...(modelTarget ? { modelTarget } : {}),
+    };
+  }
+
+  available(purpose: ObservationPurpose): OneTimeAuthorization | undefined {
+    const inspected = this.inspect(purpose);
+    return inspected.ready ? inspected.authorization : undefined;
+  }
+
+  private denial(availability: ObservationAvailability): WindowObservationFailure {
+    const reason = availability.reason === "ready" ? "no_authorization" : availability.reason;
+    const messages: Record<Exclude<ObservationAvailabilityReason, "ready">, string> = {
+      no_role: "没有当前数字人或正在切换，无法使用观察授权",
+      no_authorization: "尚未为当前数字人授权观察目标",
+      model_mismatch: "现有观察授权不属于当前模型，请为当前模型重新授权目标",
+      multiple_authorizations: "存在多个可用观察目标，请只保留一个匹配目标",
+      proactive_not_allowed: "当前观察授权未允许主动观察，请开启持续授权并允许主动观察",
+    };
+    return { ok: false, reason, message: messages[reason] };
   }
 
   private guard(purpose: ObservationPurpose, grant: OneTimeAuthorization): () => boolean {
@@ -266,10 +358,16 @@ export class ObservationGateway {
   }
 
   async observe(decision: Decision, signal?: AbortSignal, isCurrent?: () => boolean): Promise<WindowObservationResult> {
-    const grant = this.available("proactive");
+    const availability = this.inspect("proactive");
+    const grant = availability.authorization;
     const ref = decision.identity.authorization;
-    if (!grant || ref?.id !== grant.id || ref.revision !== grant.revision) {
-      return { ok: false, reason: "missing_authorization" };
+    if (!grant) return this.denial(availability);
+    if (ref?.id !== grant.id || ref.revision !== grant.revision) {
+      return {
+        ok: false,
+        reason: "missing_authorization",
+        message: "授权目标或版本已变化，请重新选择",
+      };
     }
     const guard = this.guard("proactive", grant);
     const result = await this.options.observer.observe(decision, signal, () => guard() && (isCurrent?.() ?? true));
@@ -278,8 +376,10 @@ export class ObservationGateway {
   }
 
   async capture(purpose: "preview" | "chat", grant: OneTimeAuthorization, signal?: AbortSignal) {
-    const selected = this.available(purpose);
-    if (!selected || selected.id !== grant.id || selected.revision !== grant.revision) {
+    const availability = this.inspect(purpose);
+    const selected = availability.authorization;
+    if (!selected) return this.denial(availability);
+    if (selected.id !== grant.id || selected.revision !== grant.revision) {
       return { ok: false, reason: "missing_authorization", message: "请重新选择授权目标" } as const;
     }
     const guard = this.guard(purpose, selected);

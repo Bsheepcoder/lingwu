@@ -21,6 +21,7 @@ import {
   type ModelOperation,
   type ModelStatus,
   type ModelUsage,
+  type ObservationSummaryContext,
 } from "../shared/model";
 import { writeFileAtomic } from "./atomic-file";
 import {
@@ -38,6 +39,7 @@ import {
   DEFAULT_MODEL_TIMEOUT_MS,
   ModelInputError,
   modelConfigView,
+  modelRequiresCredential,
   modelTargetFingerprint,
   normalizeModelBaseUrl,
   normalizeModelCredential,
@@ -70,7 +72,7 @@ type PreparedTarget =
       ok: true;
       config: ModelConfigView;
       generation: number;
-      credential: string;
+      credential?: string;
     }
   | { ok: false; message: string };
 
@@ -301,6 +303,7 @@ export class ModelService {
       credentialState: this.credential.state,
       ...(this.credential.error ? { credentialError: this.credential.error } : {}),
       ...(this.config ? { config: { ...this.config } } : {}),
+      credentialRequired: modelRequiresCredential(this.config?.baseUrl),
       capabilities: this.capabilities(),
     };
   }
@@ -447,7 +450,7 @@ export class ModelService {
     return this.enqueue(async () => {
       await this.ensureLoaded();
       if (!this.config) {
-        return { ok: false, message: "请先保存模型配置并填写凭据" };
+        return { ok: false, message: this.configError ?? "请先保存模型配置" };
       }
       if (requireStructured && this.checks.structured?.status !== "verified") {
         return {
@@ -458,13 +461,22 @@ export class ModelService {
       const config = { ...this.config };
       const generation = this.generation;
       const credential = await this.readCredentialForRequest();
-      if (!credential) {
+      if (!credential && (this.credential.state !== "missing" || modelRequiresCredential(config.baseUrl))) {
         return {
           ok: false,
-          message: this.credential.error ?? "请先保存模型凭据",
+          message:
+            this.credential.error ??
+            (modelRequiresCredential(config.baseUrl)
+              ? "请先保存模型凭据"
+              : "无法确认本机模型凭据状态，请检查凭据存储"),
         };
       }
-      return { ok: true, config, generation, credential };
+      return {
+        ok: true,
+        config,
+        generation,
+        ...(credential ? { credential } : {}),
+      };
     });
   }
 
@@ -581,19 +593,38 @@ export class ModelService {
     if (!resolvedBaseUrl) {
       return { ok: false, models: [], message: "请先填写模型服务地址" };
     }
-    let credential = inlineCredential;
-    if (!credential) {
-      credential = await this.readCredentialForRequest();
-    }
-    if (!credential) {
+    if (
+      !inlineCredential &&
+      (this.credential.state === "error" || this.credential.state === "unavailable")
+    ) {
       return {
         ok: false,
         models: [],
-        message: this.credential.error ?? "请先填写或保存模型凭据",
+        message: this.credential.error ?? "无法确认本机模型凭据状态，请检查凭据存储",
+      };
+    }
+    let credential = inlineCredential;
+    let credentialError: string | undefined;
+    if (!credential && resolvedBaseUrl === this.config?.baseUrl) {
+      credential = await this.readCredentialForRequest();
+      credentialError = this.credential.error;
+    }
+    if (!credential && (credentialError || modelRequiresCredential(resolvedBaseUrl))) {
+      return {
+        ok: false,
+        models: [],
+        message:
+          credentialError ??
+          (baseUrl !== undefined
+            ? "请先填写此服务的模型凭据"
+            : "请先保存模型凭据"),
       };
     }
     const config = modelConfigView(resolvedBaseUrl, this.config?.model ?? "pending");
-    const result = await this.adapter.listModels({ config, credential });
+    const result = await this.adapter.listModels({
+      config,
+      ...(credential ? { credential } : {}),
+    });
     this.noteCall("models", {
       ok: result.ok,
       ...(result.ok ? {} : { message: result.message }),
@@ -667,6 +698,7 @@ export class ModelService {
     image: { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string },
     signal?: AbortSignal,
     isCurrent?: () => boolean,
+    context?: ObservationSummaryContext,
   ): Promise<ModelChatResult> {
     const valid = this.requestGuard(signal, isCurrent);
     if (this.checks.vision?.status !== "verified") {
@@ -685,6 +717,7 @@ export class ModelService {
       image,
       { config: prepared.config, credential: prepared.credential },
       signal,
+      context,
     );
     if (!valid()) {
       return { ok: false, code: "cancelled", message: "模型配置已变更，本次摘要已丢弃" };

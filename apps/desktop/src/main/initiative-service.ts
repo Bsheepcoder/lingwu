@@ -15,17 +15,20 @@ import {
 } from "@desktop-pet/core";
 
 import type { InitiativeFakeResult, InitiativeProposalResult } from "../shared/ipc";
+import type { ObservationSummaryContext } from "../shared/model";
 import { InitiativeRuntime, type InitiativeActor } from "./initiative-runtime";
 import { MAX_MODEL_IMAGE_BYTES } from "./model-target";
 import type { PresenceCoordinator } from "./presence-coordinator";
 import { INITIATIVE_CONSTRAINTS, type ProposalSource } from "./proposal-source";
 import type { AuthorizedWindowObserver, WindowObservation } from "./window-observer";
+import { isScreenTarget } from "./window-sources";
 
 export interface ObservationSummarizer {
   summarizeImage(
     image: { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string },
     signal?: AbortSignal,
     isCurrent?: () => boolean,
+    context?: ObservationSummaryContext,
   ): Promise<{ ok: true; text: string } | { ok: false; code: string; message: string }>;
 }
 
@@ -87,6 +90,7 @@ export interface InitiativeServiceDeps {
 
 const DEFAULT_TEXT = "回来啦，先歇一会儿";
 const MAX_TEXT_CHARS = 60;
+const MAX_OBSERVATION_SUMMARY_CHARS = 240;
 const FAKE_KEY = "fake:return";
 const RETURN_KEY = "return:desk";
 const TIMED_KEY = "timer:observe";
@@ -147,7 +151,7 @@ export class InitiativeService {
   constructor(private readonly deps: InitiativeServiceDeps) {
     this.now = deps.now ?? Date.now;
     this.monotonicNow = deps.monotonicNow ?? deps.now ?? (() => performance.now());
-    this.timeoutMs = deps.timeoutMs ?? 30_000;
+    this.timeoutMs = deps.timeoutMs ?? 90_000;
     this.session = new InitiativeSession({ now: this.monotonicNow });
     this.runtime = new InitiativeRuntime({
       session: this.session,
@@ -406,7 +410,11 @@ export class InitiativeService {
     const { opportunity, facts, actor, grant, controller } = scope;
     this.emitLifecycle({ kind: "opportunity", key: opportunity.key, factCount: facts.length, authorizationId: grant?.id });
     const timed = opportunity.key === TIMED_KEY;
-    const situation = timed ? "到了定时观察的时间" : "用户刚回到桌面";
+    const situation = timed
+      ? grant
+        ? "到了定时主动查看屏幕的时间：本轮可查看唯一已授权目标，请优先选择 window.observe 取得当前画面。"
+        : "到了定时机会，但当前没有可用的主动观察授权；请根据系统事实决定是否用 bubble.say，或选择 no_action。"
+      : "用户刚回到桌面";
     let summary: string | undefined;
     for (const round of [1, 2] as const) {
       const mayObserve = round === 1 && grant;
@@ -415,7 +423,10 @@ export class InitiativeService {
       if (!valid()) return { ok: false, reason: "stale" };
       this.calls.push(this.monotonicNow());
       const proposed = await this.request(actor, round === 1 ? opportunity : { ...opportunity, authorizationId: undefined },
-        facts, actions, summary ? `${situation}，已授权的画面摘要：${summary}` : situation,
+        facts, actions,
+        summary
+          ? `${situation}。已授权的画面摘要：${summary}。本轮只能根据摘要决定是否使用 bubble.say，或选择 no_action。`
+          : situation,
         this.deps.proposalSource, controller.signal, valid);
       if (!valid()) return { ok: false, reason: "stale" };
       if (!proposed.ok) return { ok: false, reason: proposed.code };
@@ -485,12 +496,19 @@ export class InitiativeService {
     this.deps.onObservation?.({ ...observation, actorId }, receipt);
     if (!valid()) return { ok: false, reason: "stale" };
     this.calls.push(this.monotonicNow());
-    const description = await summarizer.summarizeImage({
-      mimeType: "image/png",
-      dataBase64: Buffer.from(image).toString("base64"),
-    }, scope.controller.signal, valid);
+    const description = await summarizer.summarizeImage(
+      {
+        mimeType: "image/png",
+        dataBase64: Buffer.from(image).toString("base64"),
+      },
+      scope.controller.signal,
+      valid,
+      { scope: isScreenTarget(grant.target) ? "screen" : "window" },
+    );
     if (!valid()) return { ok: false, reason: "stale" };
-    return description.ok ? description : { ok: false, reason: description.code };
+    if (!description.ok) return { ok: false, reason: description.code };
+    const summary = normalizeObservationSummary(description.text);
+    return summary ? { ok: true, text: summary } : { ok: false, reason: "observe_empty" };
   }
 
   fakeSay(text?: string): InitiativeFakeResult {
@@ -543,4 +561,16 @@ function normalizeText(text: string | undefined): string {
   if (!clean) return DEFAULT_TEXT;
   const chars = [...clean];
   return chars.length > MAX_TEXT_CHARS ? `${chars.slice(0, MAX_TEXT_CHARS - 1).join("")}…` : clean;
+}
+
+function normalizeObservationSummary(text: string): string {
+  const clean = text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  const chars = [...clean];
+  return chars.length > MAX_OBSERVATION_SUMMARY_CHARS
+    ? `${chars.slice(0, MAX_OBSERVATION_SUMMARY_CHARS - 1).join("")}…`
+    : clean;
 }

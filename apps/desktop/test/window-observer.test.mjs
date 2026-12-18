@@ -487,3 +487,119 @@ test("调用前已取消：不消耗授权、不调用观察", async () => {
     assert.equal(env.authorizations.get(env.auth.id).status, "available");
   });
 });
+
+test("inspect 区分无角色、无授权、模型不匹配、多授权和主动未获准", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, state, authorizations } = await setup(dir, { modelTarget: "model-a" });
+
+    const ready = gateway.inspect("chat");
+    assert.equal(ready.ready, true);
+    assert.equal(ready.reason, "ready");
+    assert.equal(ready.authorization.id, auth.id);
+    assert.equal(ready.grantCount, 1);
+    assert.equal(gateway.available("chat").id, auth.id);
+
+    const preview = gateway.inspect("preview");
+    assert.equal(preview.ready, true);
+    assert.equal(preview.modelMismatchCount, 0);
+
+    const proactive = gateway.inspect("proactive");
+    assert.equal(proactive.ready, false);
+    assert.equal(proactive.reason, "proactive_not_allowed");
+    assert.equal(proactive.authorization, undefined);
+    assert.equal(proactive.purposeMismatchCount, 1);
+    assert.equal(gateway.available("proactive"), undefined);
+
+    state.fingerprint = "model-b";
+    const mismatch = gateway.inspect("chat");
+    assert.equal(mismatch.ready, false);
+    assert.equal(mismatch.reason, "model_mismatch");
+    assert.equal(mismatch.modelMismatchCount, 1);
+    assert.deepEqual(mismatch.eligible, []);
+    assert.equal(gateway.inspect("preview").reason, "ready", "本地预览不受模型切换影响");
+
+    state.fingerprint = "model-a";
+    const second = await authorizations.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "win-99",
+      ttlMs: 60_000,
+      modelTarget: "model-a",
+      allowProactive: true,
+      usage: "standing",
+    });
+    const ambiguous = gateway.inspect("chat");
+    assert.equal(ambiguous.ready, false);
+    assert.equal(ambiguous.reason, "multiple_authorizations");
+    assert.equal(ambiguous.eligible.length, 2);
+    assert.equal(ambiguous.authorization, undefined);
+    assert.equal(gateway.available("chat"), undefined);
+
+    await authorizations.revoke(second.id);
+    assert.equal(gateway.inspect("chat").reason, "ready");
+    await authorizations.revoke(auth.id);
+    assert.equal(gateway.inspect("chat").reason, "no_authorization");
+
+    state.stamp = undefined;
+    const noRole = gateway.inspect("chat");
+    assert.equal(noRole.ready, false);
+    assert.equal(noRole.reason, "no_role");
+    assert.equal(noRole.grantCount, 0);
+  });
+});
+
+test("执行入口复用 inspect 的真实阻断原因，且不擅自选择多个目标", async () => {
+  await withTmp(async (dir) => {
+    const { auth, gateway, state, authorizations } = await setup(dir, { modelTarget: "model-a" });
+
+    state.fingerprint = "model-b";
+    const mismatchCapture = await gateway.capture("chat", auth);
+    assert.equal(mismatchCapture.ok, false);
+    assert.equal(mismatchCapture.reason, "model_mismatch");
+    assert.match(mismatchCapture.message, /不属于当前模型/);
+    const mismatchObserve = await gateway.observe(decision(auth));
+    assert.equal(mismatchObserve.reason, "model_mismatch");
+
+    state.fingerprint = "model-a";
+    const proactive = await gateway.observe(decision(auth));
+    assert.equal(proactive.ok, false);
+    assert.equal(proactive.reason, "proactive_not_allowed");
+    assert.match(proactive.message, /未允许主动观察/);
+
+    const second = await authorizations.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "win-99",
+      ttlMs: 60_000,
+      modelTarget: "model-a",
+      allowProactive: true,
+      usage: "standing",
+    });
+    const third = await authorizations.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "win-77",
+      ttlMs: 60_000,
+      modelTarget: "model-a",
+      allowProactive: true,
+      usage: "standing",
+    });
+    const ambiguousCapture = await gateway.capture("chat", auth);
+    assert.equal(ambiguousCapture.reason, "multiple_authorizations");
+    assert.match(ambiguousCapture.message, /只保留一个/);
+    const ambiguousObserve = await gateway.observe(decision(auth));
+    assert.equal(ambiguousObserve.reason, "multiple_authorizations");
+
+    await authorizations.revoke(second.id);
+    await authorizations.revoke(third.id);
+    await authorizations.revoke(auth.id);
+    const none = await gateway.observe(decision(auth));
+    assert.equal(none.reason, "no_authorization");
+    assert.match(none.message, /尚未为当前数字人授权/);
+
+    state.stamp = undefined;
+    const noRole = await gateway.capture("preview", auth);
+    assert.equal(noRole.reason, "no_role");
+    assert.match(noRole.message, /没有当前数字人/);
+  });
+});

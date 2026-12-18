@@ -78,6 +78,10 @@ import { parseRepoAddress, repoAddressOf } from "../../shared/repo-address";
 import { desktopBounds, type PetPresence } from "../../shared/perception";
 import { createAgentRecommendView } from "./agent-recommend-view";
 import { createLibraryView as createLibraryViewImpl } from "./library-view";
+import {
+  modelRequiresCredential,
+  type ModelListEntry,
+} from "../../shared/model";
 import { createTypewriter } from "./typewriter";
 import { createWorkHistoryView } from "./work-history-view";
 
@@ -1010,6 +1014,14 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     vision_unavailable: "视觉能力未通过检查",
     observe_not_connected: "观察链路未接通",
     target_invalid: "授权窗口已关闭",
+    observe_empty: "没有取得可用的画面摘要",
+    model_mismatch: "现有授权绑定的是旧模型",
+    multiple_authorizations: "存在多个可用授权目标",
+    proactive_not_allowed: "当前授权未允许主动观察",
+    no_role: "没有当前数字人",
+    no_authorization: "没有可用的观察授权",
+    screen_permission: "系统屏幕录制权限未开启",
+    observation_unavailable: "观察网关暂时不可用",
     timeout: "模型响应超时",
     unavailable_model: "模型不可用",
   };
@@ -3660,6 +3672,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   let modelNameDirty = false;
   let readingVision = false;
   let modelList: string[] = [];
+  let modelListEntries: ModelListEntry[] = [];
   let modelListBase = "";
   const modelConfigDirty = (): boolean => modelBaseDirty || modelNameDirty;
 
@@ -3854,16 +3867,38 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const canCheckModel = (): boolean =>
     Boolean(
       modelState.configured &&
-        modelState.hasCredential &&
+        !credentialStoreBlocked() &&
+        (!savedRequiresCredential() || modelState.hasCredential) &&
         !modelState.configError &&
         !modelConfigDirty(),
     );
+  const credentialStoreBlocked = (): boolean =>
+    modelState.credentialState === "unavailable" || modelState.credentialState === "error";
+  const savedRequiresCredential = (): boolean =>
+    modelState.credentialRequired ??
+    modelRequiresCredential(modelState.config?.baseUrl);
 
   const refreshModelControls = (): void => {
     const busy = modelAction !== undefined || readingVision;
     if (!modelState.hasCredential && modelClearArmed) resetModelClearArm();
     const configReady = Boolean(modelState.configured && !modelConfigDirty());
-    const credentialReady = Boolean(configReady && modelState.hasCredential);
+    const credentialReady = Boolean(
+      configReady &&
+        !credentialStoreBlocked() &&
+        (!savedRequiresCredential() || modelState.hasCredential),
+    );
+    const baseUrl = modelBaseInput.el.value.trim();
+    const inlineKey = modelKeyInput.el.value.trim();
+    const addressChanged = baseUrl !== (modelState.config?.baseUrl ?? "");
+    const draftRequiresCredential = modelRequiresCredential(baseUrl);
+    modelFlowCredential.textContent = draftRequiresCredential
+      ? "2 保存凭据"
+      : "2 凭据（本机服务可留空）";
+    modelKeyInput.el.placeholder = modelState.hasCredential
+      ? "已保存，输入新值可替换"
+      : draftRequiresCredential
+        ? "输入 API Key（不会回显）"
+        : "本机服务可留空；需要鉴权时填写（不会回显）";
     const capabilities = modelState.capabilities;
     const testReady = Boolean(
       credentialReady &&
@@ -3886,23 +3921,24 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       busy || !modelState.configured || modelConfigDirty();
     modelKeyClearBtn.disabled = busy || !modelState.hasCredential;
     const blocked = busy || !canCheckModel();
-    const baseUrl = modelBaseInput.el.value.trim();
-    const inlineKey = modelKeyInput.el.value.trim();
-    const addressChanged = baseUrl !== (modelState.config?.baseUrl ?? "");
     const canFetchList =
       Boolean(baseUrl) &&
-      (Boolean(inlineKey) || (modelState.hasCredential && !addressChanged));
+      (!draftRequiresCredential ||
+        Boolean(inlineKey) ||
+        (modelState.hasCredential && !addressChanged));
     modelFetchModelsBtn.disabled = busy || !canFetchList;
     modelFetchModelsBtn.title = canFetchList
       ? "从当前服务地址读取可用模型列表"
-      : "填写服务地址和凭据后获取模型列表";
+      : "填写服务地址和所需凭据后获取模型列表";
     modelListSelect.disabled = busy || modelList.length === 0;
     modelListSelect.hidden = modelList.length === 0;
     modelConnectBtn.disabled = blocked;
     modelVisionBtn.disabled = blocked;
     modelVisionBtn.title = canCheckModel()
       ? "选择本机测试图，不上传桌面截图"
-      : "先保存服务配置和凭据";
+      : !savedRequiresCredential()
+        ? "请先保存模型服务地址和模型名"
+        : "先保存服务配置和凭据";
   };
 
   function saveModelConfig(): void {
@@ -4026,7 +4062,12 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       return;
     }
     const addressChanged = baseUrl !== (modelState.config?.baseUrl ?? "");
-    if (!inlineKey && (!modelState.hasCredential || addressChanged)) {
+    const draftRequiresCredential = modelRequiresCredential(baseUrl);
+    if (
+      draftRequiresCredential &&
+      !inlineKey &&
+      (!modelState.hasCredential || addressChanged)
+    ) {
       ctx.toast(
         addressChanged
           ? "更换服务地址后，请填写新凭据再获取模型列表"
@@ -4045,6 +4086,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       });
       if (!result.ok || result.models.length === 0) {
         modelList = [];
+        modelListEntries = [];
         modelListBase = "";
         modelListSelect.replaceChildren();
         modelListSelect.hidden = true;
@@ -4052,13 +4094,22 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
         return;
       }
       modelList = [...result.models];
+      modelListEntries = result.entries ? result.entries.map(entry => ({ ...entry })) : [];
       modelListBase = baseUrl;
       modelListSelect.replaceChildren();
-      const placeholder = h("option", { text: `选择模型（${modelList.length} 个可用）` });
+      const visionCount = modelListEntries.filter(entry => entry.supportsVision).length;
+      const placeholder = h("option", {
+        text: visionCount > 0
+          ? `选择模型（${modelList.length} 个可用，${visionCount} 个声明支持看图）`
+          : `选择模型（${modelList.length} 个可用）`,
+      });
       placeholder.value = "";
       modelListSelect.append(placeholder);
+      const entries = new Map(modelListEntries.map(entry => [entry.id, entry]));
       for (const model of modelList) {
-        const option = h("option", { text: model });
+        const option = h("option", {
+          text: entries.get(model)?.supportsVision ? `${model} · 支持看图` : model,
+        });
         option.value = model;
         modelListSelect.append(option);
       }
@@ -4083,7 +4134,9 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       ctx.toast(
         modelConfigDirty()
           ? "请先保存模型配置"
-          : "请先保存模型配置和凭据，或检查系统安全存储",
+          : !savedRequiresCredential()
+            ? "请先保存模型配置，或检查系统安全存储"
+            : "请先保存模型配置和凭据，或检查系统安全存储",
         "error",
       );
       return;
@@ -4131,7 +4184,12 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   function chooseVisionImage(): void {
     if (modelAction || readingVision) return;
     if (!canCheckModel()) {
-      ctx.toast("请先保存模型配置和凭据", "error");
+      ctx.toast(
+        !savedRequiresCredential()
+          ? "请先保存模型配置，或检查系统安全存储"
+          : "请先保存模型配置和凭据",
+        "error",
+      );
       return;
     }
     modelVisionFile.click();
@@ -4245,9 +4303,6 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     const config = modelState.config;
     if (!modelBaseDirty) modelBaseInput.set(config?.baseUrl ?? "");
     if (!modelNameDirty) modelNameInput.set(config?.model ?? "");
-    modelKeyInput.el.placeholder = modelState.hasCredential
-      ? "已保存，输入新值可替换"
-      : "输入 API Key（不会回显）";
 
     const hasError = Boolean(
       modelState.configError ||
@@ -4257,7 +4312,11 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     );
     modelStatusDot.classList.toggle(
       "live",
-      Boolean(modelState.configured && modelState.hasCredential),
+      Boolean(
+        modelState.configured &&
+          !credentialStoreBlocked() &&
+          (!savedRequiresCredential() || modelState.hasCredential),
+      ),
     );
     modelStatusDot.classList.toggle("danger", hasError);
     if (modelState.configError) {
@@ -4266,15 +4325,23 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     } else if (!modelState.configured) {
       modelStatusTitle.textContent = "尚未配置用户模型";
       modelStatusNote.textContent =
-        "由你提供兼容 OpenAI 的服务、模型和凭据；灵坞不内置模型，也不会自动切换到别家服务。";
-    } else if (!modelState.hasCredential) {
+        "由你提供兼容 OpenAI 的服务与模型；远程服务需要凭据，本机回环服务可留空。灵坞不内置模型，也不会自动切换到别家服务。";
+    } else if (credentialStoreBlocked()) {
+      modelStatusTitle.textContent = "模型凭据存储不可用";
+      modelStatusNote.textContent =
+        modelState.credentialError ?? "无法确认本机凭据状态，请检查系统安全存储后重试";
+    } else if (savedRequiresCredential() && !modelState.hasCredential) {
       modelStatusTitle.textContent = "模型配置已保存，等待凭据";
       modelStatusNote.textContent = modelState.credentialError
         ? modelState.credentialError
         : `${config?.model ?? ""} · ${config?.baseUrl ?? ""} · 凭据只保存在本机安全存储`;
     } else {
       modelStatusTitle.textContent = "模型配置已就绪";
-      modelStatusNote.textContent = `${config?.model ?? ""} · ${config?.baseUrl ?? ""} · 凭据已加密保存，不会进入同步或诊断`;
+      modelStatusNote.textContent = `${config?.model ?? ""} · ${config?.baseUrl ?? ""} · ${
+        !savedRequiresCredential()
+          ? "本机回环服务无需凭据"
+          : "凭据已加密保存，不会进入同步或诊断"
+      }`;
     }
     modelStatusNote.classList.toggle("error", hasError);
 
@@ -4325,7 +4392,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     divider(),
     fieldBlock(
       "模型凭据",
-      "API Key 只存本机安全存储；不回显、不同步、不进入诊断或模型上下文",
+      "API Key 只存本机安全存储；不回显、不同步、不进入诊断或模型上下文。本机回环服务可留空",
       modelKeyInput.el,
       modelKeySaveBtn,
       modelKeyClearBtn,
@@ -4337,7 +4404,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     divider(),
     h("p", {
       class: "model-help model-help-bottom",
-      text: "模型只能看到性格行为说明、有效事实、已登记动作和约束；不能访问存储、MCP 或原始工具。服务地址、模型或凭据变化后，旧检查结果会失效。",
+      text: "对话可读取角色设定、当前文字会话、有效系统事实、当前链接 Agent 的安全进度摘要，以及本轮明确开启的收藏或授权画面；能力页会逐项列出当前可用来源与阻断原因。模型不能访问文件、工具、MCP 或 Agent 原始日志。服务地址、模型或凭据变化后，旧检查结果会失效。",
     }),
   );
   const modelCard = card(
@@ -5576,6 +5643,14 @@ export function createCapabilitiesView(ctx: ViewContext): ViewInstance {
     target_invalid: "授权窗口已关闭",
     target_unknown: "暂时无法确认窗口",
     provider_failed: "窗口画面获取失败",
+    observe_empty: "没有取得可用的画面摘要",
+    model_mismatch: "现有授权绑定的是旧模型",
+    multiple_authorizations: "存在多个可用授权目标",
+    proactive_not_allowed: "当前授权未允许主动观察",
+    no_role: "没有当前数字人",
+    no_authorization: "没有可用的观察授权",
+    screen_permission: "系统屏幕录制权限未开启",
+    observation_unavailable: "观察网关暂时不可用",
     ignored_by_user: "你刚刚忽略了这次",
     timeout: "模型响应超时",
     unavailable_model: "模型不可用",
@@ -6182,8 +6257,18 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     label: "去授权",
     variant: "link",
     onClick: () => {
+      const code = current.vision?.blockedCode;
       if (!hasRole) ctx.go("library", "digital-humans");
-      else if (!current.vision?.visionReady) ctx.go("settings", "model");
+      else if (
+        !current.modelReady ||
+        code === "model_missing" ||
+        code === "credential_missing" ||
+        code === "text_unverified" ||
+        code === "vision_unverified" ||
+        !current.vision?.visionReady
+      ) {
+        ctx.go("settings", "model");
+      }
       else ctx.go("capabilities", "authorization");
     },
   });
@@ -6324,10 +6409,12 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   let includeScreen = false;
   let includeMemory = false;
   let memoryRevision: number | undefined;
-  let visionRefreshSequence = 0;
   let visionKey = "";
   let contextKey = "";
   let visionRefreshInFlight = false;
+  let visionRefreshPending = false;
+  let visionRefreshEpoch = 0;
+  let visionStatusKey = "";
   const maxChars = 2000;
   const sendLabel = send.querySelector("span")!;
   const statusActionLabel = statusAction.querySelector("span")!;
@@ -6403,25 +6490,35 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     castSelect.disabled = locked || loadFailed || (latestStatus?.roleInstances?.length ?? 0) <= 1;
     const visionReady = Boolean(current.vision?.visionReady);
     const authorizationReady = Boolean(current.vision?.authorizationReady);
-    const visionAvailable = ready && hasRole && visionReady && authorizationReady;
+    const visionAvailable = ready && hasRole &&
+      (current.vision?.ready ?? (visionReady && authorizationReady));
     if (!visionAvailable && includeScreen) includeScreen = false;
     visionToggle.set(includeScreen);
-    visionToggle.el.disabled = locked || !ready || !hasRole || !visionReady || !authorizationReady;
+    visionToggle.el.disabled = locked || !visionAvailable;
     visionAction.hidden =
-      !hasRole || (visionReady && authorizationReady) || locked;
+      !hasRole || visionAvailable || locked;
     visionAction.disabled = locked;
+    const blockedCode = current.vision?.blockedCode;
     visionAction.querySelector("span")!.textContent = !hasRole
       ? "选择数字人"
-      : !authorizationReady
-        ? "去授权"
-        : "去测试";
+      : blockedCode === "model_missing" ||
+          blockedCode === "credential_missing" ||
+          blockedCode === "text_unverified" ||
+          blockedCode === "vision_unverified" ||
+          !current.modelReady ||
+          !visionReady
+        ? "模型设置"
+        : blockedCode === "screen_permission"
+          ? "检查权限"
+          : "去授权";
     visionBar.dataset.on = String(includeScreen);
     visionBar.dataset.ready = String(visionAvailable);
-    visionState.textContent = !visionReady
-      ? "需要先完成看图测试"
-      : !authorizationReady
-        ? "需要先在「能力 → 授权」选择页面"
-        : `${current.vision?.targetNames[0] ?? "已授权页面"} · 每次发送时查看`;
+    visionState.textContent = current.vision?.blockedMessage ??
+      (!visionReady
+        ? "需要先完成看图测试"
+        : !authorizationReady
+          ? "需要先在「能力 → 授权」选择页面"
+          : `${current.vision?.targetNames[0] ?? "已授权页面"} · 每次发送时查看`);
     prompts.hidden = !ready || locked || Boolean(input.value);
     log.setAttribute("aria-busy", String(loading));
   }
@@ -6466,24 +6563,69 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     statusHint.title = statusHint.textContent;
   }
 
-  async function refreshVisionContext(): Promise<void> {
-    if (operation || switchingRole || pendingRoleId || !hasRole || visionRefreshInFlight) {
+  function visionStatusKeyOf(status: DebugStatus): string {
+    const active = status.roleInstances?.find((item) => item.active);
+    const screenSource =
+      status.capabilities?.chatContext?.sources.find((source) => source.id === "screen") ?? null;
+    return JSON.stringify([
+      active?.roleId ?? status.character?.id ?? "",
+      status.roleStamp ?? null,
+      status.modelTarget ?? "",
+      status.model ?? null,
+      status.capabilities?.window ?? null,
+      screenSource,
+    ]);
+  }
+
+  function invalidateVisionRefresh(requeue: boolean): void {
+    if (requeue && visionRefreshInFlight) visionRefreshPending = true;
+    visionRefreshEpoch += 1;
+  }
+
+  function drainVisionRefresh(): void {
+    if (
+      visionRefreshInFlight ||
+      !visionRefreshPending ||
+      operation ||
+      switchingRole ||
+      pendingRoleId ||
+      !hasRole
+    ) {
       return;
     }
+    visionRefreshPending = false;
     visionRefreshInFlight = true;
-    const sequence = ++visionRefreshSequence;
-    try {
-      const view = await ctx.bridge.getChat();
-      if (sequence !== visionRefreshSequence || operation || switchingRole || pendingRoleId) {
-        return;
-      }
-      applyVision(view);
-      applyContext(view.context);
-    } catch {
-      /* 授权刷新失败不覆盖当前会话；发送时仍会由主进程重新校验。 */
-    } finally {
-      if (sequence === visionRefreshSequence) visionRefreshInFlight = false;
-    }
+    const epoch = visionRefreshEpoch;
+    const roleKey = lastChatKey;
+    void ctx.bridge
+      .getChat()
+      .then((view) => {
+        if (
+          epoch !== visionRefreshEpoch ||
+          roleKey !== lastChatKey ||
+          operation ||
+          switchingRole ||
+          pendingRoleId ||
+          !hasRole
+        ) {
+          return;
+        }
+        applyVision(view);
+        applyContext(view.context);
+      })
+      .catch(() => {
+        /* 授权刷新失败不覆盖当前会话；发送时仍会由主进程重新校验。 */
+      })
+      .finally(() => {
+        visionRefreshInFlight = false;
+        drainVisionRefresh();
+      });
+  }
+
+  async function refreshVisionContext(): Promise<void> {
+    invalidateVisionRefresh(false);
+    visionRefreshPending = hasRole;
+    if (hasRole) drainVisionRefresh();
   }
 
   const syncCast = (status: DebugStatus): void => {
@@ -6545,6 +6687,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     castConfirm.hidden = true;
     if (latestStatus) syncCast(latestStatus);
     castSelect.focus();
+    drainVisionRefresh();
   }
 
   function confirmRoleSwitch(): void {
@@ -6557,6 +6700,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   function switchRole(roleId: string): void {
     if (switchingRole) return;
     switchingRole = true;
+    invalidateVisionRefresh(true);
     if (latestStatus) syncCast(latestStatus);
     showFeedback("");
     void ctx.bridge
@@ -6578,6 +6722,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         switchingRole = false;
         if (latestStatus) syncCast(latestStatus);
         if (!el.hidden && document.activeElement === document.body) castSelect.focus();
+        drainVisionRefresh();
       });
   }
 
@@ -6622,7 +6767,12 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     const nextKey = [
       view.vision?.visionReady ?? false,
       view.vision?.authorizationReady ?? false,
+      view.vision?.ready ?? false,
       view.vision?.authorizationId ?? "",
+      view.vision?.blockedCode ?? "",
+      view.vision?.blockedMessage ?? "",
+      view.vision?.authorizationCount ?? 0,
+      view.vision?.targetScope ?? "",
       ...(view.vision?.targetNames ?? []),
     ].join("|");
     if (visionKey === nextKey) return;
@@ -6646,14 +6796,34 @@ export function createChatView(ctx: ViewContext): ViewInstance {
           h("span", { class: "chat-context-label", text: label }),
           h("span", { class: "chat-context-value", text: value }),
         );
+        el.title = `${label}：${value}`;
         return el;
       };
+      const overview = context.overview;
+      const activeSources = overview?.sources
+        .filter(source => source.state === "included" || source.state === "ready")
+        .map(source => `${source.label}${source.state === "ready" ? "（按需）" : ""}`) ?? [];
+      const blockedSources = overview?.sources
+        .filter(source => source.state === "blocked")
+        .map(source => `${source.label}：${source.reason ?? "暂不可用"}`) ?? [];
       contextBar.append(
         item("角色", context.characterName),
         item("身份", context.identityName ?? "未设定"),
         item("角色包", context.packageName),
         item("性格", `${context.personaName} · ${context.personaType}`),
         item("信息", context.info.length ? context.info.join(" · ") : "暂无"),
+        ...(overview
+          ? [
+              item("当前来源", activeSources.length ? activeSources.join("、") : "暂无可用来源"),
+              ...(blockedSources.length
+                ? [item("暂不可用", blockedSources.join("；"))]
+                : []),
+              item(
+                "不会带入",
+                overview.excluded.map(source => source.label).join("、"),
+              ),
+            ]
+          : []),
       );
     } else {
       setContextOpen(false);
@@ -6706,6 +6876,8 @@ export function createChatView(ctx: ViewContext): ViewInstance {
 
   async function loadChat(): Promise<void> {
     const request = ++revision;
+    invalidateVisionRefresh(false);
+    visionRefreshPending = false;
     typewriter.finish();
     setTyping(false);
     operation = "load";
@@ -6717,12 +6889,14 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       if (request !== revision) return;
       operation = undefined;
       render(view);
+      drainVisionRefresh();
     } catch (error) {
       if (request !== revision) return;
       operation = undefined;
       loadFailed = true;
       syncSession();
       showFeedback(`读取对话失败：${error instanceof Error ? error.message : String(error)}`, "error");
+      drainVisionRefresh();
     }
   }
 
@@ -6737,6 +6911,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     typewriter.finish();
     input.focus();
     operation = "send";
+    invalidateVisionRefresh(true);
     syncControls();
     setTyping(true, withScreen ? "viewing" : "thinking");
     showFeedback("");
@@ -6782,6 +6957,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       if (request === revision) {
         operation = undefined;
         syncControls();
+        drainVisionRefresh();
       }
     }
   }
@@ -6790,6 +6966,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     if (operation || clearConfirm.hidden) return;
     const request = ++revision;
     operation = "clear";
+    invalidateVisionRefresh(true);
     closeClearConfirm(false);
     typewriter.finish();
     setTyping(false);
@@ -6808,6 +6985,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       if (request === revision) {
         operation = undefined;
         syncControls();
+        drainVisionRefresh();
         if (!el.hidden && document.activeElement === document.body) input.focus();
       }
     }
@@ -6847,6 +7025,9 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     latestStatus = status;
     const active = status.roleInstances?.find((item) => item.active);
     hasRole = Boolean(active || (!status.roleInstances && status.character));
+    const nextVisionStatusKey = visionStatusKeyOf(status);
+    const visionStatusChanged = nextVisionStatusKey !== visionStatusKey;
+    visionStatusKey = nextVisionStatusKey;
     const nextKey = status.roleStamp ? JSON.stringify([status.roleStamp, status.modelTarget]) :
       `${status.character?.id ?? ""}|${active?.roleId ?? ""}|${active?.personaId ?? ""}`;
     const sessionChanged = nextKey !== lastChatKey;
@@ -6883,7 +7064,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     syncCast(status);
     if (sessionChanged || (status.identity?.updatedAt !== lastIdentityAt && !operation)) {
       lastIdentityAt = status.identity?.updatedAt;
-      void loadChat().then(() => refreshVisionContext());
+      void loadChat();
       return;
     }
     if (status.model && !operation) {
@@ -6893,25 +7074,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         syncSession();
       }
     }
-    const visionReady = status.model?.capabilities.vision.status === "verified";
-    if (status.model && current.vision && visionReady !== current.vision.visionReady) {
-      const nextVision = { ...current.vision, visionReady };
-      current = {
-        ...current,
-        vision: nextVision,
-      };
-      visionKey = [
-        nextVision.visionReady,
-        nextVision.authorizationReady,
-        nextVision.authorizationId ?? "",
-        ...nextVision.targetNames,
-      ].join("|");
-      syncVision();
-    }
-    if (!status.model && current.vision && current.vision.visionReady) {
-      current = { ...current, vision: { ...current.vision, visionReady: false } };
-      syncVision();
-    }
+    if (visionStatusChanged) void refreshVisionContext();
   }
 
   return { el, update, refresh: refreshVisionContext };

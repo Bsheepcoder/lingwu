@@ -77,7 +77,14 @@ export class CompanionRuntime {
     try {
       const result = await (trigger === "return" ? initiatives.runReturn() : initiatives.runTimed());
       if (this.pending !== request || !roles.isCurrent(stamp)) return;
-      this.last = { at: this.now(), ok: result.ok, actionId: result.actionId, reason: result.reason ?? "accepted" };
+      const summary = result.ok ? normalizeSummary(result.summary) : undefined;
+      this.last = {
+        at: this.now(),
+        ok: result.ok,
+        actionId: result.actionId,
+        reason: result.reason ?? "accepted",
+        ...(summary ? { summary } : {}),
+      };
     } catch {
       if (this.pending === request && roles.isCurrent(stamp)) {
         this.last = { at: this.now(), ok: false, reason: "unavailable" };
@@ -105,4 +112,14 @@ export class CompanionRuntime {
     this.timer = undefined;
     this.interrupt();
   }
+}
+
+function normalizeSummary(value: string | undefined): string | undefined {
+  const clean = value
+    ?.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return undefined;
+  const chars = [...clean];
+  return chars.length > 280 ? `${chars.slice(0, 279).join("")}…` : clean;
 }

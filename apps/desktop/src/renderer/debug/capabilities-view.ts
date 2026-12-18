@@ -8,6 +8,11 @@
 import type {
   AuthorizationView,
   CapabilityOverview,
+  ChatContextActionView,
+  ChatContextOverview,
+  ChatContextSourceMode,
+  ChatContextSourceState,
+  ChatContextSourceView,
   DebugStatus,
   McpServerConfigView,
   McpServerTransport,
@@ -29,6 +34,29 @@ import {
 import type { ViewContext, ViewInstance } from "./views";
 
 type CapabilityTab = "info" | "capability" | "authorization" | "mcp";
+
+const contextStateCopy: Readonly<
+  Record<ChatContextSourceState, { text: string; tone: "accent" | "muted" | "warning" }>
+> = {
+  included: { text: "已带入", tone: "accent" },
+  ready: { text: "可用", tone: "accent" },
+  empty: { text: "当前为空", tone: "muted" },
+  blocked: { text: "不可用", tone: "warning" },
+};
+
+const contextModeCopy: Readonly<Record<ChatContextSourceMode, string>> = {
+  automatic: "自动",
+  "on-demand": "按轮",
+  triggered: "触发",
+};
+
+const contextAgentStateCopy: Readonly<Record<string, string>> = {
+  disabled: "接入总闸关闭",
+  unlinked: "未接入",
+  stopped: "已配置但组件未就绪",
+  empty: "已连接 · 暂无活跃会话",
+  active: "已连接 · 有活跃会话",
+};
 
 const sectionLabel = (text: string): HTMLElement =>
   h("p", { class: "section-label", text });
@@ -62,7 +90,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   });
   const header = pageHeader({
     title: "能力",
-    note: "信息源 · 能力清单 · 观察授权 · MCP",
+    note: "对话上下文 · 信息源 · 观察授权 · MCP",
   });
   const body = h("div", { class: "view-scroll capability-body capability-v2" });
   const roleBar = h("section", {
@@ -103,6 +131,258 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         ? `${active.personaName}${active.personaType ? ` · ${active.personaType}` : ""}`
         : "未关联性格"
     } · ${active.identityName ? `身份 ${active.identityName}` : "未定义身份"}`;
+  };
+
+  // ── 当前 Agent 的对话上下文 ───────────────────────────
+
+  let contextActionTarget: ChatContextActionView | undefined;
+  const contextBadge = badge("尚未同步", "muted");
+  const contextRole = h("p", {
+    id: "cap-context-role",
+    class: "capability-context-meta",
+    text: "上下文主体：尚未同步",
+  });
+  const contextModel = h("p", {
+    id: "cap-context-model",
+    class: "capability-context-meta",
+    text: "模型：尚未同步",
+  });
+  const contextAgent = h("p", {
+    id: "cap-context-agent-meta",
+    class: "capability-context-meta",
+    text: "当前 Agent：尚未同步",
+  });
+  const contextFallback = h(
+    "div",
+    { id: "cap-context-fallback", class: "capability-notice", hidden: true },
+    h("p", {
+      class: "capability-notice-copy",
+      text: "当前主进程尚未提供对话上下文投影，请完成更新并重启 Lumi 后再查看；这里不会根据旧字段猜测对话实际拿到了什么。",
+    }),
+  );
+  const contextSources = h("div", {
+    id: "cap-context-sources",
+    class: "capability-context-sources",
+  });
+  const contextExcluded = h("div", {
+    id: "cap-context-excluded",
+    class: "capability-context-excluded",
+  });
+  const contextSourcesSection = h(
+    "section",
+    { class: "capability-context-section" },
+    h("p", {
+      class: "capability-context-section-title",
+      text: "会带入或可按轮取得的来源",
+    }),
+    contextSources,
+  );
+  const contextExcludedSection = h(
+    "section",
+    { class: "capability-context-section" },
+    h("p", {
+      class: "capability-context-section-title",
+      text: "明确不会进入这段对话的内容",
+    }),
+    contextExcluded,
+  );
+  const contextNextCopy = h("p", {
+    class: "capability-context-next-copy",
+    text: "按当前阻断原因，建议先处理：",
+  });
+  const contextAction = button({
+    id: "cap-context-action",
+    label: "查看建议",
+    variant: "primary",
+    onClick: () => {
+      if (!contextActionTarget) return;
+      ctx.go(contextActionTarget.view, contextActionTarget.section);
+    },
+  });
+  const contextNext = h(
+    "div",
+    { id: "cap-context-next", class: "capability-context-next", hidden: true },
+    contextNextCopy,
+    contextAction,
+  );
+  const chatContextCard = card(
+    "settings-group capability-context-card",
+    h(
+      "div",
+      { class: "authorization-head capability-context-head" },
+      h(
+        "div",
+        {},
+        h("h2", {
+          id: "cap-context-title",
+          class: "capability-context-title",
+          text: "当前 Agent 的对话上下文",
+        }),
+        help("这里直接对应当前角色下一轮实际发给模型的内容；每项都标明来源、带入方式，以及现在为什么不能用。"),
+      ),
+      h("div", { class: "capability-context-status" }, contextBadge),
+    ),
+    h(
+      "div",
+      { id: "cap-context-meta", class: "capability-context-meta-grid" },
+      contextRole,
+      contextModel,
+      contextAgent,
+    ),
+    contextFallback,
+    contextSourcesSection,
+    divider("capability-context-divider"),
+    contextExcludedSection,
+    contextNext,
+  );
+  chatContextCard.id = "cap-chat-context";
+  chatContextCard.dataset.state = "unavailable";
+
+  const renderContextSource = (source: ChatContextSourceView): HTMLElement => {
+    const state = contextStateCopy[source.state] ?? {
+      text: source.state,
+      tone: "muted" as const,
+    };
+    const row = h("article", {
+      id: `cap-context-${source.id}`,
+      class: "capability-context-source",
+      dataset: {
+        sourceId: source.id,
+        state: source.state,
+        mode: source.mode,
+      },
+    });
+    const head = h("div", { class: "capability-context-source-head" });
+    head.append(
+      h("p", {
+        class: "capability-context-source-label",
+        text: source.label,
+      }),
+      h(
+        "div",
+        { class: "capability-context-source-tags" },
+        badge(state.text, state.tone),
+        badge(contextModeCopy[source.mode] ?? source.mode, "default"),
+      ),
+    );
+    row.append(
+      head,
+      h("p", {
+        class: "capability-context-source-origin",
+        text: `来源：${source.source}`,
+      }),
+      h("p", {
+        class: "capability-context-source-detail",
+        text: source.detail,
+      }),
+    );
+    if (source.reason) {
+      row.append(
+        h("p", {
+          class: "capability-context-reason",
+          dataset: { contextReason: "true" },
+          text: `原因：${source.reason}`,
+        }),
+      );
+    }
+    return row;
+  };
+
+  const renderContextExclusion = (
+    item: ChatContextOverview["excluded"][number],
+  ): HTMLElement => {
+    const row = h("article", {
+      class: "capability-context-exclusion",
+      dataset: { exclusionId: item.id },
+    });
+    row.append(
+      h(
+        "div",
+        { class: "capability-context-exclusion-head" },
+        h("p", {
+          class: "capability-context-exclusion-label",
+          text: item.label,
+        }),
+        badge("不会带入", "muted"),
+      ),
+      h("p", {
+        class: "capability-context-exclusion-reason",
+        text: item.reason,
+      }),
+    );
+    return row;
+  };
+
+  const renderChatContext = (overview: ChatContextOverview | undefined): void => {
+    contextActionTarget = undefined;
+    if (!overview) {
+      chatContextCard.dataset.state = "unavailable";
+      contextBadge.textContent = "尚未同步";
+      contextBadge.className = "badge muted";
+      contextRole.textContent = "上下文主体：尚未同步";
+      contextModel.textContent = "模型：尚未同步";
+      contextAgent.textContent = "当前 Agent：尚未同步";
+      contextFallback.hidden = false;
+      contextSourcesSection.hidden = true;
+      contextExcludedSection.hidden = true;
+      contextNext.hidden = true;
+      contextSources.replaceChildren();
+      contextExcluded.replaceChildren();
+      delete chatContextCard.dataset.agentState;
+      return;
+    }
+    contextFallback.hidden = true;
+    contextSourcesSection.hidden = false;
+    contextExcludedSection.hidden = false;
+    const profile = overview.sources.find((source) => source.id === "profile");
+    const coreReady = profile?.state === "included";
+    const hasBlocked = overview.sources.some((source) => source.state === "blocked");
+    const hasEmpty = overview.sources.some((source) => source.state === "empty");
+    const state = !coreReady ? "unavailable" : hasBlocked ? "partial" : "ready";
+    chatContextCard.dataset.state = state;
+    if (state === "ready") {
+      contextBadge.textContent = hasEmpty ? "已就绪 · 部分为空" : "已就绪";
+      contextBadge.className = hasEmpty ? "badge muted" : "badge accent";
+    } else if (state === "partial") {
+      contextBadge.textContent = "部分不可用";
+      contextBadge.className = "badge default";
+    } else {
+      contextBadge.textContent = "不可用";
+      contextBadge.className = "badge warning";
+    }
+    contextRole.textContent = `上下文主体：${overview.roleName ?? "未激活数字人"}`;
+    contextModel.textContent = overview.modelName
+      ? `模型：${overview.modelName}${overview.modelBaseUrl ? ` · ${overview.modelBaseUrl}` : ""}`
+      : "模型：未配置";
+    const agentLabel = overview.agentName ?? "未接入 Agent";
+    const agentStateText = overview.agentState
+      ? contextAgentStateCopy[overview.agentState] ?? overview.agentState
+      : "状态未知";
+    const sessionCount =
+      overview.agentState === "active" && overview.activeSessionCount !== undefined
+        ? ` · ${overview.activeSessionCount} 个活跃会话`
+        : "";
+    contextAgent.textContent = `当前 Agent：${agentLabel} · ${agentStateText}${sessionCount}`;
+    if (overview.agentState) chatContextCard.dataset.agentState = overview.agentState;
+    else delete chatContextCard.dataset.agentState;
+
+    const sources = overview.sources.map(renderContextSource);
+    if (sources.length === 0) {
+      sources.push(
+        h("div", { class: "capability-empty" }, help("主进程没有返回任何上下文字段。")),
+      );
+    }
+    contextSources.replaceChildren(...sources);
+    contextExcluded.replaceChildren(...overview.excluded.map(renderContextExclusion));
+
+    contextActionTarget = overview.nextAction;
+    contextNext.hidden = !contextActionTarget;
+    if (contextActionTarget) {
+      contextNextCopy.textContent = `按当前阻断原因，建议先处理：${contextActionTarget.label}`;
+      const label = contextAction.querySelector<HTMLSpanElement>("span");
+      if (label) label.textContent = contextActionTarget.label;
+      else contextAction.textContent = contextActionTarget.label;
+    }
   };
 
   // ── 主动性总控 ────────────────────────────────────────
@@ -323,6 +603,14 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     target_invalid: "授权窗口已关闭",
     target_unknown: "暂时无法确认窗口",
     provider_failed: "窗口画面获取失败",
+    observe_empty: "没有取得可用的画面摘要",
+    model_mismatch: "现有授权绑定的是旧模型",
+    multiple_authorizations: "存在多个可用授权目标",
+    proactive_not_allowed: "当前授权未允许主动观察",
+    no_role: "没有当前数字人",
+    no_authorization: "没有可用的观察授权",
+    screen_permission: "系统屏幕录制权限未开启",
+    observation_unavailable: "观察网关暂时不可用",
     ignored_by_user: "你刚刚忽略了这次",
     timeout: "模型响应超时",
     unavailable_model: "模型不可用",
@@ -532,7 +820,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
           "div",
           {},
           sectionLabel("信息源"),
-          help("系统默认提供时间、空闲与回来事实；窗口、应用、网页与 Agent 通过统一接口只读接入。"),
+          help("这里列出系统与扩展能力目录；当前对话实际带入哪些来源、为什么不能用，以顶部「当前 Agent 的对话上下文」为准。"),
         ),
       ),
       sourceList,
@@ -1501,6 +1789,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
 
   body.append(
     roleBar,
+    chatContextCard,
     proactiveCard,
     h("div", { class: "capability-tabs" }, tabs.el),
     infoPanel,
@@ -1679,7 +1968,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     }
     const standing = cap.window.standing ?? 0;
     const once = cap.window.once ?? Math.max(0, cap.window.available - standing);
-    windowNote.textContent = `当前数字人可用观察授权 ${cap.window.available} 份（持续 ${standing} · 一次性 ${once}），已消耗一次性授权 ${cap.window.consumed} 份。主动观察需要单独允许，请只保留一个对应目标。`;
+    windowNote.textContent = `当前数字人可用观察授权 ${cap.window.available} 份（持续 ${standing} · 一次性 ${once}），已消耗一次性授权 ${cap.window.consumed} 份。对话看图与主动观察都要求目标匹配当前模型且只保留一个；主动观察还需单独允许。`;
   };
 
   let observationTimer: number | undefined;
@@ -1868,6 +2157,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         else renderObservation(undefined);
       }
       applyRoleContext(status);
+      renderChatContext(status.capabilities?.chatContext);
       if (status.proactive) applyProactive(status.proactive);
       renderProactiveReadiness(status);
       const cap = status.capabilities;

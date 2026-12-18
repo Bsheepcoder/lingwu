@@ -1100,6 +1100,8 @@ export interface CapabilityOverview {
   components: LumiComponentView[];
   facts: CapabilityFactView[];
   actions: CapabilityActionView[];
+  /** 当前数字人对话实际可取得的上下文、按需入口与阻断原因。 */
+  chatContext?: ChatContextOverview;
   window: {
     proactiveReady?: boolean;
     available: number;
@@ -1166,7 +1168,71 @@ export interface ChatContextView {
   identityName?: string;
   identityTitle?: string;
   info: string[];
+  /** 与能力页使用同一份上下文投影，供对话「信息」入口说明来源。 */
+  overview?: ChatContextOverview;
 }
+
+export type ChatContextSourceId =
+  | "profile"
+  | "history"
+  | "facts"
+  | "agent"
+  | "memory"
+  | "screen"
+  | "proactive-screen";
+
+export type ChatContextSourceMode = "automatic" | "on-demand" | "triggered";
+export type ChatContextSourceState = "included" | "ready" | "empty" | "blocked";
+
+export interface ChatContextSourceView {
+  id: ChatContextSourceId;
+  label: string;
+  mode: ChatContextSourceMode;
+  state: ChatContextSourceState;
+  /** 数据真正来自哪一层。 */
+  source: string;
+  /** 此刻会带入的内容或可取得的范围。 */
+  detail: string;
+  /** 不可取得、当前为空或需要用户操作的具体原因。 */
+  reason?: string;
+}
+
+export interface ChatContextExclusionView {
+  id: "files" | "unauthorized-screen" | "agent-raw" | "other-role" | "extensions";
+  label: string;
+  reason: string;
+}
+
+export interface ChatContextActionView {
+  label: string;
+  view: PanelView;
+  section?: string;
+}
+
+export interface ChatContextOverview {
+  capturedAt: number;
+  roleName?: string;
+  modelName?: string;
+  modelBaseUrl?: string;
+  agentName?: string;
+  agentState?: "disabled" | "unlinked" | "stopped" | "empty" | "active";
+  activeSessionCount?: number;
+  sources: ChatContextSourceView[];
+  excluded: ChatContextExclusionView[];
+  nextAction?: ChatContextActionView;
+}
+
+export type ChatVisionBlockCode =
+  | "no_role"
+  | "model_missing"
+  | "credential_missing"
+  | "text_unverified"
+  | "vision_unverified"
+  | "screen_permission"
+  | "no_authorization"
+  | "model_mismatch"
+  | "multiple_authorizations"
+  | "observation_unavailable";
 
 export interface ChatVisionView {
   authorizationId?: string;
@@ -1176,6 +1242,14 @@ export interface ChatVisionView {
   authorizationReady: boolean;
   /** 当前数字人可用的观察目标名称（仅展示，不传给模型）。 */
   targetNames: string[];
+  /** 当前模型与授权是否允许这一轮真正查看页面。 */
+  ready?: boolean;
+  captureReady?: boolean;
+  screenPermission?: ScreenPermissionView;
+  authorizationCount?: number;
+  targetScope?: "window" | "screen";
+  blockedCode?: ChatVisionBlockCode;
+  blockedMessage?: string;
 }
 
 export type ChatRole = "user" | "assistant";

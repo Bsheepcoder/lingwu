@@ -1,6 +1,6 @@
 {
   "name": "@desktop-pet/desktop",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "灵坞 Lumi · A little world of digital life.",
@@ -20,6 +20,7 @@
     "verify:mock:ui": "npm run build && node scripts/verify-mock-ui.mjs && node scripts/verify-mock-pet.mjs",
     "verify:mock": "npm run build && node scripts/verify-mock-ui.mjs && node scripts/verify-mock-pet.mjs && node scripts/verify-app-update-ui.mjs",
     "verify:agent:work": "npm run build && node scripts/verify-agent-work.mjs",
+    "verify:screen:magpie": "npm run build && node scripts/verify-magpie-screen.mjs",
     "audit:ui": "npm run build && node scripts/audit-ui.mjs",
     "update:pack": "npm run build && node scripts/build-update.mjs",
     "dist:win": "npm run build && npm run icon && electron-builder --win --x64",

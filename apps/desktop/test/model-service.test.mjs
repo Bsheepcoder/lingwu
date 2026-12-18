@@ -180,7 +180,7 @@ test("三项能力分别检查并持久化，视觉失败不关闭文本与结�
       dataBase64: Buffer.from("test-image").toString("base64"),
     });
     assert.equal(status.capabilities.vision.status, "failed");
-    assert.match(status.capabilities.vision.error, /HTTP 400/);
+    assert.match(status.capabilities.vision.error, /支持图片输入/);
     assert.equal(status.capabilities.text.status, "verified");
     assert.equal(status.capabilities.structured.status, "verified");
     assert.equal(requests.length, 3);
@@ -677,5 +677,171 @@ test("投喂整理按能力门控：文字需文本通过，图片另需视觉�
     });
     const withVision = await service.analyzeFeed(imageInput);
     assert.equal(withVision.ok, true);
+  });
+});
+
+test("本机回环模型无需凭据即可检查、看图、列表和对话，且不发送 Authorization", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const observedAt = 1_800_000_000_000;
+    const fetchImpl = async (url, init) => {
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      requests.push({ url, init, body });
+      if (init.method === "GET") {
+        return response({
+          data: [
+            { id: "text-only", modalities: { input: ["text"] } },
+            { id: "qoder/fast", modalities: { input: ["text", "image"] } },
+          ],
+        });
+      }
+      if (body.response_format) return response(probeCompletion(body));
+      if (String(body.messages[0]?.content ?? "").includes("connectivity probe")) {
+        return response(completion("LINGWU_OK"));
+      }
+      if (String(body.messages[0]?.content ?? "").includes("屏幕观察摘要器")) {
+        return response(completion("整屏显示代码编辑器和终端输出。"));
+      }
+      return response(completion("我看到左侧是项目目录，右侧是编辑器。"));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    const saved = await service.saveConfig({
+      baseUrl: "http://127.0.0.1:3425/v1",
+      model: "qoder/fast",
+    });
+    assert.equal(saved.hasCredential, false);
+    assert.equal(saved.credentialRequired, false);
+
+    const image = {
+      mimeType: "image/png",
+      dataBase64: Buffer.from("page").toString("base64"),
+    };
+    const checked = await service.checkConnection(image);
+    assert.equal(checked.capabilities.text.status, "verified");
+    assert.equal(checked.capabilities.structured.status, "verified");
+    assert.equal(checked.capabilities.vision.status, "verified");
+
+    const listed = await service.listModels();
+    assert.deepEqual(listed.models, ["qoder/fast", "text-only"]);
+    assert.deepEqual(listed.entries, [
+      {
+        id: "qoder/fast",
+        inputModalities: ["text", "image"],
+        supportsVision: true,
+      },
+      { id: "text-only", inputModalities: ["text"], supportsVision: false },
+    ]);
+
+    const chatted = await service.chat(
+      [{ role: "user", content: "帮我看看当前窗口" }],
+      undefined,
+      { ...image, context: { scope: "window", observedAt } },
+    );
+    assert.equal(chatted.ok, true);
+    const chatBody = requests.at(-1).body;
+    const parts = chatBody.messages.at(-1).content;
+    assert.equal(parts[0].text, "帮我看看当前窗口");
+    assert.match(parts[1].text, /窗口画面/);
+    assert.match(parts[1].text, /2027-01-15T08:00:00\.000Z/);
+    assert.equal(parts[2].type, "image_url");
+
+    const summarized = await service.summarizeImage(image, undefined, undefined, { scope: "screen" });
+    assert.equal(summarized.ok, true);
+    assert.match(requests.at(-1).body.messages[1].content[0].text, /整屏画面/);
+    assert.equal(requests.some((item) => "Authorization" in item.init.headers), false);
+    assert.equal(JSON.stringify(requests).includes("Bearer"), false);
+  });
+});
+
+test("远程模型仍强制凭据，且不会把已保存凭据发给另一个地址", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (url, init) => {
+      requests.push({ url, init });
+      return response(JSON.stringify({ data: [{ id: "local" }] }));
+    };
+    const service = serviceAt(dir, fetchImpl);
+    const saved = await service.saveConfig({ baseUrl: BASE_URL, model: "model-a" });
+    assert.equal(saved.credentialRequired, true);
+    assert.equal(saved.hasCredential, false);
+    await assert.rejects(() => service.checkConnection(), /凭据/);
+    const noSavedCredential = await service.listModels();
+    assert.equal(noSavedCredential.ok, false);
+    assert.match(noSavedCredential.message, /保存模型凭据/);
+    assert.equal((await service.chat([{ role: "user", content: "在吗" }])).ok, false);
+    assert.equal(requests.length, 0);
+
+    await service.setCredential(SECRET);
+    const otherRemote = await service.listModels({ baseUrl: "https://other.example.test/v1" });
+    assert.equal(otherRemote.ok, false);
+    assert.match(otherRemote.message, /此服务的模型凭据/);
+    assert.equal(requests.length, 0, "不能把原服务的凭据发给临时远端地址");
+
+    const otherLocal = await service.listModels({ baseUrl: "http://127.0.0.1:3425/v1" });
+    assert.equal(otherLocal.ok, true);
+    assert.equal(requests.length, 1);
+    assert.equal("Authorization" in requests[0].init.headers, false);
+    assert.equal(requests[0].url, "http://127.0.0.1:3425/v1/models");
+  });
+});
+
+test("本机回环模型也不能绕过损坏或不可用的凭据存储", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (url, init) => {
+      requests.push({ url, init });
+      return response("不应联网");
+    };
+    const service = serviceAt(dir, fetchImpl);
+    await service.saveConfig({ baseUrl: "http://127.0.0.1:3425/v1", model: "qoder/fast" });
+    await service.setCredential(SECRET);
+
+    encryptionAvailable = false;
+    try {
+      const blocked = serviceAt(dir, fetchImpl);
+      const status = await blocked.getStatus();
+      assert.equal(status.credentialRequired, false);
+      assert.equal(status.credentialState, "unavailable");
+      await assert.rejects(() => blocked.checkConnection(), /安全存储不可用/);
+      const listed = await blocked.listModels();
+      assert.equal(listed.ok, false);
+      assert.match(listed.message, /安全存储不可用/);
+      const otherLocal = await blocked.listModels({
+        baseUrl: "http://127.0.0.1:3430/v1",
+      });
+      assert.equal(otherLocal.ok, false);
+      assert.match(otherLocal.message, /安全存储不可用/);
+      assert.equal(requests.length, 0);
+    } finally {
+      encryptionAvailable = true;
+    }
+  });
+});
+
+test("本机回环模型遇到损坏凭据文件仍 fail-closed", async () => {
+  await withTempDir(async (dir) => {
+    const requests = [];
+    const fetchImpl = async (url, init) => {
+      requests.push({ url, init });
+      return response("不应联网");
+    };
+    const initial = serviceAt(dir, fetchImpl);
+    await initial.saveConfig({ baseUrl: "http://127.0.0.1:3425/v1", model: "qoder/fast" });
+    await writeFile(path.join(dir, "model-credential.bin"), Buffer.from("damaged credential"));
+
+    const blocked = serviceAt(dir, fetchImpl);
+    const status = await blocked.getStatus();
+    assert.equal(status.credentialRequired, false);
+    assert.equal(status.credentialState, "error");
+    await assert.rejects(() => blocked.checkConnection(), /无法解密/);
+    const listed = await blocked.listModels();
+    assert.equal(listed.ok, false);
+    assert.match(listed.message, /无法解密/);
+    const otherLocal = await blocked.listModels({
+      baseUrl: "http://127.0.0.1:3430/v1",
+    });
+    assert.equal(otherLocal.ok, false);
+    assert.match(otherLocal.message, /无法解密/);
+    assert.equal(requests.length, 0);
   });
 });
