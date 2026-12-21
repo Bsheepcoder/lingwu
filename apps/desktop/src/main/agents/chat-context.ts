@@ -122,6 +122,24 @@ export interface AgentChatContext {
   agents: AgentChatAgent[];
 }
 
+/**
+ * 适配器是否真的建立了只读数据通道。
+ *
+ * 主动上报类 Agent 会先启动本机接收器，再等待 Agent 侧插件握手；`running`
+ * 只表示接收器已启动，不能单独当作“已接入”。插件投影存在时以它为准；
+ * 单测或旧宿主没有插件投影时回退到运行态。
+ */
+export function agentChannelConnected(
+  status: AgentStatus,
+  adapterId: string,
+): boolean {
+  const adapter = status.adapters.find((item) => item.id === adapterId && item.enabled);
+  if (!status.enabled || !adapter?.running) return false;
+  const plugin = status.plugins?.find((item) => item.id === adapterId);
+  if (typeof adapter.connected === "boolean") return adapter.connected;
+  return plugin ? plugin.connected === true : true;
+}
+
 export function buildAgentChatContext(
   status: AgentStatus,
   now = Date.now(),
@@ -134,7 +152,8 @@ export function buildAgentChatContext(
   const adapter = status.adapters.find((item) => item.id === linkedId && item.enabled);
   if (!adapter) return undefined;
 
-  const activeSessions = adapter.running
+  const connected = agentChannelConnected(status, adapter.id);
+  const activeSessions = connected
     ? status.sessions
         .filter((session) => session.adapterId === adapter.id && session.active)
         .sort((left, right) =>
@@ -162,7 +181,7 @@ export function buildAgentChatContext(
     agents: [{
       id: adapter.id,
       name: cleanText(adapter.displayName, MAX_NAME_CHARS) ?? "已接入 Agent",
-      running: adapter.running,
+      running: connected,
       activeSessionCount: activeSessions.length,
       sessions,
     }],

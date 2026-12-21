@@ -328,7 +328,7 @@ export class OpenAiCompatibleModelAdapter {
           { role: "user", content: "Reply with LINGWU_OK." },
         ],
         stream: false,
-        max_tokens: 32,
+        max_tokens: 128,
       };
     } else {
       const content =
@@ -356,7 +356,7 @@ export class OpenAiCompatibleModelAdapter {
           { role: "user", content },
         ],
         stream: false,
-        max_tokens: 256,
+        max_tokens: 512,
         response_format: { type: "json_object" },
       };
     }
@@ -466,7 +466,7 @@ export class OpenAiCompatibleModelAdapter {
           },
         ],
         stream: false,
-        max_tokens: 260,
+        max_tokens: 768,
       },
       signal,
     );
@@ -537,7 +537,7 @@ export class OpenAiCompatibleModelAdapter {
         { role: "user", content: context.user },
       ],
       stream: false,
-      max_tokens: 300,
+      max_tokens: 1024,
       response_format: { type: "json_object" },
     };
     const result = await this.postChat(target, request, signal);

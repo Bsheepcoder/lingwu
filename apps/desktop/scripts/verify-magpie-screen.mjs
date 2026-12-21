@@ -504,14 +504,21 @@ try {
   status = await evaluate(
     `window.debug.setProactivePaused(false, ${JSON.stringify(status.roleStamp)})`,
   );
+  assert.equal(
+    status.settings?.permissions?.screenObservation,
+    true,
+    "屏幕观察权限默认开启，不要求用户再逐目标授权",
+  );
 
-  const authorization = await evaluate(`window.debug.grantWindowAuthorization("screen:primary", ${JSON.stringify({
-    scope: "screen",
-    usage: "standing",
-    expectedRoleStamp: status.roleStamp,
-    modelTarget: status.modelTarget,
-    allowProactive: true,
-  })})`);
+  const availableAuthorizations = (await evaluate("window.debug.listAuthorizations()"))
+    .filter((item) => item.status === "available" && item.actionId === "window.observe");
+  assert.equal(
+    availableAuthorizations.length,
+    1,
+    "当前角色与模型应自动维护唯一一份主屏观察授权",
+  );
+  const authorization = availableAuthorizations[0];
+  assert.equal(authorization.target, "screen:primary");
   assert.equal(authorization.scope, "screen");
   assert.equal(authorization.usage, "standing");
   assert.equal(authorization.allowProactive, true);
@@ -530,7 +537,7 @@ try {
   assert.deepEqual(
     chatContext.sources.map((source) => source.id),
     ["profile", "history", "facts", "agent", "memory", "screen", "proactive-screen"],
-    "能力页应明确列出模型对话实际会使用的 7 个上下文来源",
+    "主进程上下文投影应保留 7 个来源，其中主动来源归入主动性卡",
   );
   assert.equal(chatContext.excluded.length, 5, "上下文投影应明确列出 5 类排除项");
   const screenSource = chatContext.sources.find((source) => source.id === "screen");
@@ -550,26 +557,36 @@ try {
       state: card?.dataset.state,
       sources: document.querySelectorAll("#cap-context-sources [data-source-id]").length,
       excluded: document.querySelectorAll("#cap-context-excluded [data-exclusion-id]").length,
+      excludedOpen: document.querySelector(".capability-boundary-details")?.open,
+      proactiveRow: document.getElementById("cap-context-proactive-screen"),
       screenState: document.getElementById("cap-context-screen")?.dataset.state,
       hasAction: !document.getElementById("cap-context-next")?.hidden,
       tabsVisible: Boolean(tabs && tabs.offsetParent !== null),
+      tabs: [...(tabs?.querySelectorAll(".segmented-option") ?? [])].map((el) => el.textContent.trim()),
+      readiness: document.getElementById("cap-readiness-steps")?.textContent ?? "",
       meta: document.getElementById("cap-context-meta")?.textContent ?? "",
     };
   })()`);
   assert.notEqual(renderedContext.state, "unavailable");
-  assert.equal(renderedContext.sources, 7);
+  assert.equal(renderedContext.sources, 6, "能力页对话来源只展示 Lumi 对话实际可用的 6 项");
   assert.equal(renderedContext.excluded, 5);
+  assert.equal(renderedContext.excludedOpen, false, "排除项应默认折叠");
+  assert.equal(renderedContext.proactiveRow, null, "主动观察不得混入对话来源列表");
   assert.equal(renderedContext.screenState, "ready");
   assert.equal(
     renderedContext.hasAction,
     Boolean(chatContext.nextAction),
     "界面只显示投影给出的单一下一步动作",
   );
-  assert.equal(renderedContext.tabsVisible, true, "顶部上下文卡不得挤掉四个能力分区");
+  assert.equal(renderedContext.tabsVisible, true, "顶部上下文卡不得挤掉能力分区");
+  assert.deepEqual(renderedContext.tabs, ["能力清单", "MCP"]);
+  for (const label of ["屏幕观察权限", "系统录屏权限", "主动陪伴权限"]) {
+    assert.ok(renderedContext.readiness.includes(label), `主动性准备清单缺少 ${label}`);
+  }
   assert.equal(renderedContext.meta.includes(model), true);
 
   const prompt =
-    "请只读取本轮附带的授权屏幕截图。画面中央最大的英文数字编号是什么？只输出这串编号，不要解释，也不要猜测。";
+    "请只读取本轮附带的屏幕截图。画面中央最大的英文数字编号是什么？只输出这串编号，不要解释，也不要猜测。";
   let chatResult;
   let chatMatched = false;
   const chatStartedAt = Date.now();
@@ -619,7 +636,7 @@ try {
       event.status === "success" &&
       event.actionId === "window.observe",
   );
-  assert.equal(chatObserved, true, "对话看图链路应留下授权观察成功事件");
+  assert.equal(chatObserved, true, "对话看图链路应留下屏幕观察成功事件");
   console.log("[verify-magpie-screen] Lumi 对话 → 授权截图 → Magpie：通过");
 
   status = await evaluate("window.debug.setProactive(true)");

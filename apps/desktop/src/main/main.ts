@@ -527,7 +527,9 @@ function boot(): void {
     if (!bubble || (bubble.state !== "waiting" && bubble.state !== "error")) return;
     if (!Notification.isSupported()) return;
     new Notification({
-      title: bubble.state === "waiting" ? "灵坞 · 需要你确认" : "灵坞 · Agent 出错了",
+      title: `灵坞${bubble.source ? ` · ${bubble.source}` : ""} · ${
+        bubble.state === "waiting" ? "需要你确认" : "出错了"
+      }`,
       body: bubble.detail ?? bubble.title,
     }).show();
   };
@@ -574,6 +576,7 @@ function boot(): void {
     return true;
   };
 
+  let reconcileObservations: (restarted?: boolean) => Promise<void> = async () => undefined;
   const roles: RoleRuntime = new RoleRuntime({
     profiles: characterProfiles,
     settings,
@@ -592,6 +595,7 @@ function boot(): void {
       composing = false;
       pet?.send({ type: "set-composer", open: false });
       pet?.send({ type: "set-feed-role", stamp });
+      void reconcileObservations();
     },
     beforeRemove: (id) => authorizations.revokeObservations(id),
     onMirrorError: (error) => diagnostics.error("character-selection-mirror", error),
@@ -934,12 +938,34 @@ function boot(): void {
     observer: windowObserver,
     current: () => !observationReady || locked || suspended || roles.isChanging() ? undefined : roles.current()?.stamp,
     targetFingerprint: () => model.targetFingerprint(),
+    permissionEnabled: () => settings.all().permissions?.screenObservation !== false,
   });
-  const reconcileObservations = async (restarted = false): Promise<void> => {
+  let reconcileAfterRoleChange: NodeJS.Timeout | undefined;
+  reconcileObservations = async (_restarted = false): Promise<void> => {
+    if (roles.isChanging()) {
+      observationReady = false;
+      if (!reconcileAfterRoleChange) {
+        reconcileAfterRoleChange = setTimeout(() => {
+          reconcileAfterRoleChange = undefined;
+          void reconcileObservations();
+        }, 0);
+        reconcileAfterRoleChange.unref?.();
+      }
+      return;
+    }
+    if (reconcileAfterRoleChange) {
+      clearTimeout(reconcileAfterRoleChange);
+      reconcileAfterRoleChange = undefined;
+    }
     const revision = ++observationConfigRevision;
     observationReady = false;
     try {
-      await authorizations.reconcileObservations(model.targetFingerprint(), restarted);
+      await authorizations.syncManagedScreenObservation({
+        ...(roles.isChanging() ? {} : roles.current() ? { characterId: roles.current()!.role.id } : {}),
+        ...(model.targetFingerprint() ? { modelTarget: model.targetFingerprint() } : {}),
+        enabled: settings.all().permissions?.screenObservation !== false,
+        allowProactive: true,
+      });
       if (revision === observationConfigRevision) observationReady = true;
     } catch (error) {
       diagnostics.error("observation-policy-save-failed", error);
@@ -984,7 +1010,7 @@ function boot(): void {
           stage: "observe",
           status: "success",
           title: "发现主动机会",
-          detail: `${event.key === "timer:observe" ? "定时观察" : "刚回到桌面"} · ${event.factCount} 项有效事实${event.authorizationId ? " · 可主动观察" : " · 无主动观察授权"}`,
+          detail: `${event.key === "timer:observe" ? "定时观察" : "刚回到桌面"} · ${event.factCount} 项有效事实${event.authorizationId ? " · 可主动观察" : " · 屏幕观察未就绪"}`,
           ...(event.authorizationId ? { actionId: "window.observe" } : {}),
         },
         actor,
@@ -1012,8 +1038,8 @@ function boot(): void {
           {
             stage: "observe",
             status: "running",
-            title: "开始观察已授权窗口",
-            detail: "校验窗口与观察授权后，只截取授权目标",
+            title: "开始观察当前屏幕",
+            detail: "校验屏幕权限、角色与模型后，只读取主显示器",
             ...(event.authorizationId ? { actionId: "window.observe" } : {}),
           },
           actor,
@@ -1245,23 +1271,25 @@ function boot(): void {
         message:
           gatewayUnavailable
             ? "观察网关当前不可用（可能正在锁屏、休眠或加载授权策略），请稍后重试"
+          : availability.reason === "permission_disabled"
+            ? "屏幕观察权限已在「设置 → 权限」中关闭；开启后再试"
           : availability.reason === "multiple_authorizations"
-            ? "存在多个可用观察目标，请只保留一个匹配目标"
+            ? "屏幕观察状态异常，请重新打开「设置 → 权限」中的屏幕观察"
             : availability.reason === "model_mismatch"
-              ? "现有授权绑定的是旧模型，请为当前模型重新授权"
+              ? "屏幕观察仍绑定旧模型，请到「设置 → 权限」重新开关一次"
               : availability.reason === "no_role"
                 ? "没有当前数字人，请重新选择角色"
-                : "授权目标或模型已变化，请到「能力 → 授权」为当前模型保留一个明确目标",
+                : "当前无法取得屏幕画面，请检查「设置 → 权限」和系统屏幕录制权限",
       };
     }
     const result = await observations.capture("chat", authorization, signal);
     if (!result.ok) {
       const message =
         result.reason === "target_invalid"
-          ? "授权窗口已经关闭，请到「能力 → 授权」重新选择"
+          ? "当前屏幕不可用，请检查显示器连接与系统屏幕录制权限"
           : result.reason === "missing_authorization" || result.reason === "expired"
-            ? "页面授权已经失效，请到「能力 → 授权」重新开启"
-            : result.message ?? "这次没有取得授权画面";
+            ? "屏幕观察权限已失效，请到「设置 → 权限」重新开启屏幕观察"
+            : result.message ?? "这次没有取得屏幕画面";
       return { ok: false, code: result.reason, message };
     }
     const imageBytes = result.observation.image;
@@ -1277,11 +1305,11 @@ function boot(): void {
       return { ok: false, code: "cancelled", message: "角色或授权已变化，本次页面画面已丢弃" };
     }
     const targetName =
-      result.observation.target.startsWith("screen:")
-        ? result.observation.target === "screen:all"
-          ? "整屏（自动取首块可捕获屏幕）"
-          : "整屏（主显示器）"
-        : names.get(result.observation.target) ?? "已授权窗口";
+      result.observation.target === "screen:primary"
+        ? "当前屏幕（主显示器）"
+        : result.observation.target.startsWith("screen:")
+          ? "当前屏幕"
+          : names.get(result.observation.target) ?? "当前屏幕";
     const scope = isScreenTarget(result.observation.target) ? "screen" : "window";
     const image = parseModelImage({
       mimeType: "image/png",
@@ -1296,7 +1324,7 @@ function boot(): void {
       {
         stage: "observe",
         status: "success",
-        title: "对话前查看授权页面",
+        title: "对话前查看屏幕",
         detail: result.observation.summary,
         target: result.observation.target,
         actionId: "window.observe",
@@ -1546,7 +1574,7 @@ function boot(): void {
         origin: "lumi",
       },
       "window.observe": {
-        description: "只截取已授权目标窗口，生成短期观察摘要，不退回整屏。",
+        description: "在当前角色与模型下读取主显示器画面，只进入当轮模型请求或主动链路内存。",
         component: "窗口观察网关",
         origin: "mcp",
       },
@@ -1593,19 +1621,17 @@ function boot(): void {
         },
         {
           id: "window.observe",
-          name: "已授权窗口",
+          name: "当前屏幕",
           kind: "window",
           category: "extension",
           layer: "mcp",
           provider: "本机窗口观察网关",
-          description: "对话按轮查看、授权预览与允许的主动观察共用同一份授权；只读取当前模型匹配的唯一目标，画面不落盘，失败不退回整屏。",
+          description: "由「设置 → 权限」统一开关；对话按轮查看、主动观察与手动预览共用同一权限。只读取主显示器，画面不落盘、不进入历史，失败不换目标。",
           status: "ready",
           detail: screenSource?.state === "ready"
             ? screenSource.detail
             : screenSource?.reason ?? screenSource?.detail ??
-              `可用授权 ${availableAuthorizations} 份${
-                standingAuthorizations > 0 ? `（含持续 ${standingAuthorizations} 份）` : ""
-              }`,
+              "屏幕观察尚未就绪",
           requiresAuthorization: true,
           interfaceName: "window.observe",
         },
@@ -1672,15 +1698,15 @@ function boot(): void {
           id: "executor",
           name: "动作执行器",
           role: "能力执行",
-          description: "执行已登记动作；需要授权的动作必须在调用前通过观察授权守卫。",
+          description: "执行已登记动作；需要读取屏幕的动作必须在调用前通过权限与系统捕获守卫。",
           source: "Lumi 内置组件",
           state: "ready",
         },
         {
           id: "authorization",
-          name: "观察授权守卫",
+          name: "屏幕权限守卫",
           role: "权限门",
-          description: "授权绑定当前数字人与目标窗口或整屏；持续授权可反复使用，过期、撤销或窗口失效即拒绝。",
+          description: "把「设置 → 权限」映射到当前角色与模型；关闭权限、切换角色或模型配置变化时立即失效。",
           source: "Lumi 内置组件",
           state: "ready",
         },
@@ -2693,10 +2719,13 @@ function boot(): void {
     if (!actor) return { ok: false, code: "no_character", message: "还没有角色" };
     const authorization = observations.available("preview");
     if (!authorization) {
+      const disabled = settings.all().permissions?.screenObservation === false;
       return {
         ok: false,
-        code: "no_authorization",
-        message: "请先在「能力 → 授权」保留一个明确的观察目标",
+        code: disabled ? "permission_disabled" : "no_authorization",
+        message: disabled
+          ? "屏幕观察权限已在「设置 → 权限」中关闭"
+          : "屏幕观察尚未就绪，请确认当前角色、模型与系统屏幕录制权限",
       };
     }
     companion.cancel();
@@ -3246,6 +3275,16 @@ function boot(): void {
 
   ipcMain.handle("settings:proactive", async (_e, on: unknown): Promise<DebugStatus> => {
     if (typeof on === "boolean") settings.setProactive(on);
+    companion.configure();
+    await panel?.pushStatus();
+    return status();
+  });
+
+  ipcMain.handle("settings:screen-observation", async (_e, on: unknown): Promise<DebugStatus> => {
+    if (typeof on === "boolean") settings.setScreenObservation(on);
+    companion.invalidateObservation();
+    observations.invalidate();
+    await reconcileObservations();
     companion.configure();
     await panel?.pushStatus();
     return status();

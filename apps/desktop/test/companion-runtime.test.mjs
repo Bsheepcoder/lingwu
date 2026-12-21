@@ -52,7 +52,7 @@ test("主动观察成功时把模型摘要留在内存状态，供界面与验�
   assert.equal(changes.length, 1);
 });
 
-test("主动摘要截断到 280 字，失败结果不冒充满屏摘要", async () => {
+test("主动摘要截断到 280 字，未开口或失败时仍保留已经生成的分析摘要", async () => {
   const long = setup({
     ok: true,
     actionId: "bubble.say",
@@ -62,7 +62,18 @@ test("主动摘要截断到 280 字，失败结果不冒充满屏摘要", async 
   assert.equal([...long.companion.status().last.summary].length, 280);
   assert.match(long.companion.status().last.summary, /…$/);
 
-  const failed = setup({ ok: false, reason: "below_threshold", summary: "不应展示" });
+  const blocked = setup({
+    ok: false,
+    actionId: "bubble.say",
+    reason: "blocked_by_agent",
+    summary: "画面里是测试报告，进度 42%。",
+  });
+  await blocked.companion.trigger("return");
+  assert.equal(blocked.companion.status().last.ok, false);
+  assert.equal(blocked.companion.status().last.reason, "blocked_by_agent");
+  assert.equal(blocked.companion.status().last.summary, "画面里是测试报告，进度 42%。");
+
+  const failed = setup({ ok: false, reason: "below_threshold" });
   await failed.companion.trigger("return");
   assert.equal(failed.companion.status().last.ok, false);
   assert.equal(failed.companion.status().last.summary, undefined);

@@ -95,6 +95,7 @@ async function setup(dir, over = {}) {
     now,
     current: () => state.stamp,
     targetFingerprint: () => state.fingerprint,
+    ...(over.permissionEnabled ? { permissionEnabled: over.permissionEnabled } : {}),
   });
   return { authorizations, auth, observer, gateway, calls, state };
 }
@@ -548,6 +549,56 @@ test("inspect 区分无角色、无授权、模型不匹配、多授权和主动
   });
 });
 
+test("屏幕观察权限关闭时立即阻断所有用途，不在捕获或观察实现中途继续执行", async () => {
+  await withTmp(async (dir) => {
+    let enabled = false;
+    const { auth, gateway, calls } = await setup(dir, {
+      modelTarget: "model-a",
+      allowProactive: true,
+      permissionEnabled: () => enabled,
+    });
+
+    for (const purpose of ["preview", "chat", "proactive"]) {
+      const inspected = gateway.inspect(purpose);
+      assert.equal(inspected.ready, false);
+      assert.equal(inspected.reason, "permission_disabled");
+      assert.equal(inspected.authorization, undefined);
+      assert.deepEqual(inspected.eligible, []);
+    }
+    const capture = await gateway.capture("chat", auth);
+    assert.equal(capture.ok, false);
+    assert.equal(capture.reason, "permission_disabled");
+    assert.match(capture.message, /设置中关闭/);
+    const observe = await gateway.observe(decision(auth));
+    assert.equal(observe.ok, false);
+    assert.equal(observe.reason, "permission_disabled");
+    assert.deepEqual(calls, []);
+
+    enabled = true;
+    assert.equal(gateway.inspect("chat").reason, "ready");
+  });
+});
+
+test("捕获途中关闭屏幕观察权限时丢弃画面并阻止后续使用", async () => {
+  await withTmp(async (dir) => {
+    let enabled = true;
+    const { auth, gateway, calls, authorizations } = await setup(dir, {
+      modelTarget: "model-a",
+      permissionEnabled: () => enabled,
+      duringCapture: () => {
+        enabled = false;
+      },
+    });
+    const result = await gateway.capture("chat", auth);
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "cancelled");
+    assert.equal(result.observation, undefined);
+    assert.deepEqual(calls, [auth.target]);
+    assert.equal(authorizations.get(auth.id).status, "available");
+    assert.equal(gateway.inspect("chat").reason, "permission_disabled");
+  });
+});
+
 test("执行入口复用 inspect 的真实阻断原因，且不擅自选择多个目标", async () => {
   await withTmp(async (dir) => {
     const { auth, gateway, state, authorizations } = await setup(dir, { modelTarget: "model-a" });
@@ -556,7 +607,7 @@ test("执行入口复用 inspect 的真实阻断原因，且不擅自选择多�
     const mismatchCapture = await gateway.capture("chat", auth);
     assert.equal(mismatchCapture.ok, false);
     assert.equal(mismatchCapture.reason, "model_mismatch");
-    assert.match(mismatchCapture.message, /不属于当前模型/);
+    assert.match(mismatchCapture.message, /仍绑定旧模型/);
     const mismatchObserve = await gateway.observe(decision(auth));
     assert.equal(mismatchObserve.reason, "model_mismatch");
 
@@ -586,7 +637,7 @@ test("执行入口复用 inspect 的真实阻断原因，且不擅自选择多�
     });
     const ambiguousCapture = await gateway.capture("chat", auth);
     assert.equal(ambiguousCapture.reason, "multiple_authorizations");
-    assert.match(ambiguousCapture.message, /只保留一个/);
+    assert.match(ambiguousCapture.message, /屏幕观察状态异常/);
     const ambiguousObserve = await gateway.observe(decision(auth));
     assert.equal(ambiguousObserve.reason, "multiple_authorizations");
 
@@ -595,7 +646,7 @@ test("执行入口复用 inspect 的真实阻断原因，且不擅自选择多�
     await authorizations.revoke(auth.id);
     const none = await gateway.observe(decision(auth));
     assert.equal(none.reason, "no_authorization");
-    assert.match(none.message, /尚未为当前数字人授权/);
+    assert.match(none.message, /屏幕观察尚未就绪/);
 
     state.stamp = undefined;
     const noRole = await gateway.capture("preview", auth);

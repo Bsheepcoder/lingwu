@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { CODEX_ICON } from "../dist/shared/agent-icons.js";
 import { buildAgentBubble } from "../dist/shared/bubble.js";
 import { StateHost } from "../dist/main/state-host.js";
 
@@ -42,6 +43,29 @@ test("气泡文案：没有焦点或 offline 时不出气泡；无 label 时用 
   const b = buildAgentBubble("thinking", focus({ state: "thinking", label: undefined, cwd: "/Users/me/proj", evidence: undefined }));
   assert.equal(b.detail, "proj");
   assert.equal(b.title, "思考中");
+});
+
+test("Agent 气泡携带来源名称与受控 SVG 图标，非法图标被丢弃", () => {
+  const bubble = buildAgentBubble(
+    "working",
+    focus({ adapterName: "Codex", icon: CODEX_ICON, state: "working" }),
+  );
+  assert.equal(bubble?.source, "Codex");
+  assert.equal(bubble?.icon, CODEX_ICON);
+  assert.ok(bubble?.id);
+
+  for (const icon of [
+    "https://example.com/codex.svg",
+    "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    `data:image/svg+xml;charset=utf-8,${"x".repeat(17_000)}`,
+  ]) {
+    const invalid = buildAgentBubble("working", focus({ icon, state: "working" }));
+    assert.equal(invalid?.icon, undefined);
+  }
+  assert.equal(
+    buildAgentBubble("working", focus({ adapterName: undefined, state: "working" }))?.source,
+    "dsh",
+  );
 });
 
 test("StateHost：焦点变化下发气泡，重复内容不重发，evidence 变化会更新", () => {

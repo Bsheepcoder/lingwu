@@ -77,7 +77,7 @@ export class CompanionRuntime {
     try {
       const result = await (trigger === "return" ? initiatives.runReturn() : initiatives.runTimed());
       if (this.pending !== request || !roles.isCurrent(stamp)) return;
-      const summary = result.ok ? normalizeSummary(result.summary) : undefined;
+      const summary = normalizeSummary(result.summary);
       this.last = {
         at: this.now(),
         ok: result.ok,

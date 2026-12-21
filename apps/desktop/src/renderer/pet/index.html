@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src pet-media:; img-src pet-media:"
+      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; media-src pet-media:; img-src pet-media: data:"
     />
     <title>pet</title>
     <link rel="stylesheet" href="./pet.css" />
@@ -62,7 +62,11 @@
         </div>
         <div id="hint">右键导入角色包</div>
         <div id="pet-bubble" class="pet-bubble" data-show="0" data-tone="default" role="status" aria-live="polite">
-          <div id="pet-bubble-title" class="pet-bubble-title"></div>
+          <div id="pet-bubble-title" class="pet-bubble-title">
+            <img id="pet-bubble-icon" class="pet-bubble-icon" alt="" hidden />
+            <span id="pet-bubble-source" class="pet-bubble-source" hidden></span>
+            <span id="pet-bubble-title-text" class="pet-bubble-title-text"></span>
+          </div>
           <div id="pet-bubble-detail" class="pet-bubble-detail" hidden></div>
         </div>
         <div class="pet-feed-target" aria-hidden="true"><span>松手投喂</span></div>

@@ -214,6 +214,9 @@ const initialStatus = {
     updateBehavior: "download",
     deviceId: "mock-device",
     autoPlay: true,
+    proactive: true,
+    permissions: { screenObservation: true },
+    proactiveIntervalMin: 5,
     appAutoUpdate: true,
   },
   autostartEffective: true,
@@ -240,6 +243,8 @@ const initialStatus = {
     title: "正在干活",
     detail: "niop-atsp-doc · 工具 x1",
     tone: "accent",
+    source: "DeepSeek Harness",
+    icon: DEEPSEEK_HARNESS_ICON,
     autoHideMs: 60000,
   },
   log: [
@@ -563,6 +568,7 @@ const initialStatus = {
   proactive: {
     enabled: true,
     paused: false,
+    intervalMin: 5,
     last: {
       at: NOW - 30_000,
       ok: true,
@@ -571,6 +577,7 @@ const initialStatus = {
       summary: "刚刚想看看你在做什么",
     },
   },
+  modelTarget: "mock-model",
   lifecycle: {
     events: [
       {
@@ -632,7 +639,7 @@ const initialStatus = {
   capabilities: {
     sources: [
       { id: "system.time", name: "系统时间", kind: "system", category: "default", layer: "lumi", provider: "Lumi 系统观察", description: "当前时间", status: "active", detail: "默认提供", requiresAuthorization: false },
-      { id: "window.authorized", name: "已授权窗口", kind: "window", category: "extension", layer: "mcp", provider: "lingwu-window", description: "可在对话中按轮查看，也可由主动观察节点调用；只截取唯一已授权目标。", status: "ready", detail: "需要当前模型绑定的唯一授权", requiresAuthorization: true, interfaceName: "lumi.source.window@1" },
+      { id: "window.authorized", name: "当前屏幕", kind: "window", category: "extension", layer: "mcp", provider: "lingwu-window", description: "由「设置 → 权限」统一开关；对话按轮查看、主动观察与手动预览共用同一权限。只读取主显示器，画面不落盘、不进入历史，失败不换目标。", status: "ready", detail: "屏幕观察已就绪", requiresAuthorization: true, interfaceName: "lumi.source.window@1" },
     ],
     components: [
       { id: "orchestrator", name: "表现协调器", role: "唯一表现出口", description: "统一展示", source: "Lumi 内置组件", state: "ready" },
@@ -702,8 +709,8 @@ const initialStatus = {
           label: "对话查看屏幕",
           mode: "on-demand",
           state: "blocked",
-          source: "当前数字人的观察授权 · 当前模型绑定",
-          detail: "本轮无法附带任何窗口或整屏画面。",
+          source: "设置 → 权限 · 当前角色与模型",
+          detail: "本轮无法附带屏幕画面。",
           reason: "对话看图能力尚未完成测试；请先在设置 → 模型完成对应检查。",
         },
         {
@@ -712,7 +719,7 @@ const initialStatus = {
           mode: "triggered",
           state: "blocked",
           source: "主动观察链路 · 仅内存摘要",
-          detail: "主动链路当前无法取得授权画面。",
+          detail: "主动链路当前无法取得屏幕画面。",
           reason: "主动看图能力尚未完成测试；请先在设置 → 模型完成对应检查。",
         },
       ],
@@ -724,8 +731,8 @@ const initialStatus = {
         },
         {
           id: "unauthorized-screen",
-          label: "未授权或未选中的屏幕与窗口",
-          reason: "没有当前角色、当前模型唯一匹配的授权时不会截图；窗口授权不会放宽成整屏，失败后也不换目标。",
+          label: "未经本轮选择或主动触发的屏幕画面",
+          reason: "关闭屏幕观察权限、未在本轮勾选查看、窗口失效或系统拒绝捕获时不会截图，也不会换目标或静默重试。",
         },
         {
           id: "agent-raw",
@@ -740,7 +747,7 @@ const initialStatus = {
         {
           id: "extensions",
           label: "应用标题、网页正文与其他扩展来源",
-          reason: "应用与网页只读适配器尚未接入对话；不会静默抓取窗口文字或网页，只能查看你为本轮授权的那一张画面。",
+          reason: "应用与网页只读适配器尚未接入对话；不会静默抓取窗口文字或网页，只能查看本轮明确选择或主动触发的那一张屏幕画面。",
         },
       ],
       nextAction: {
@@ -752,7 +759,7 @@ const initialStatus = {
     actions: [
       { id: "bubble.say", label: "说一句话", kind: "connect", description: "说一句话", origin: "lumi", component: "表现协调器", requiresAuthorization: false, available: true },
       { id: "pet.approach", label: "靠近一点", kind: "connect", description: "靠近一点", origin: "lumi", component: "动作执行器", requiresAuthorization: false, available: true },
-      { id: "window.observe", label: "看看已授权的窗口", kind: "observe", description: "观察已授权窗口", origin: "mcp", component: "一次性授权守卫", requiresAuthorization: true, available: true },
+      { id: "window.observe", label: "当前屏幕", kind: "observe", description: "在当前角色与模型下读取主显示器画面，只进入当轮模型请求或主动链路内存。", origin: "mcp", component: "屏幕权限守卫", requiresAuthorization: true, available: true },
     ],
     window: {
       available: 1,
@@ -1127,7 +1134,71 @@ const mockWindows = [
   { id: "window:1", name: "编辑器" },
   { id: "window:2", name: "邮件" },
 ];
-let mockAuthorizations = [];
+let mockAuthorizations = [
+  {
+    id: "auth-mock-primary",
+    revision: 1,
+    characterId: "role-dafiyu",
+    actionId: "window.observe",
+    target: "screen:primary",
+    targetName: "当前屏幕（主显示器）",
+    issuedAt: Date.now() - 60_000,
+    expiresAt: Date.now() + 24 * 60 * 60_000,
+    status: "available",
+    usage: "standing",
+    allowProactive: true,
+    modelTarget: "mock-model",
+    scope: "screen",
+  },
+];
+function syncMockScreenAuthorization(on) {
+  for (const item of mockAuthorizations) {
+    if (item.actionId !== "window.observe" || item.target !== "screen:primary") continue;
+    if (!on) {
+      if (item.status === "available") item.status = "expired";
+      continue;
+    }
+    const role = activeRole();
+    if (!role) continue;
+    item.status = "available";
+    item.characterId = role.roleId;
+    item.modelTarget = status.modelTarget;
+    item.allowProactive = true;
+    item.scope = "screen";
+    item.usage = "standing";
+    item.revision = (item.revision ?? 1) + 1;
+  }
+  if (!on || !activeRole()) return;
+  const primary = mockAuthorizations.find(
+    (item) => item.actionId === "window.observe" && item.target === "screen:primary",
+  );
+  if (!primary) {
+    mockAuthorizations.unshift({
+      id: "auth-mock-primary",
+      revision: 1,
+      characterId: activeRole().roleId,
+      actionId: "window.observe",
+      target: "screen:primary",
+      targetName: "当前屏幕（主显示器）",
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 24 * 60 * 60_000,
+      status: "available",
+      usage: "standing",
+      allowProactive: true,
+      modelTarget: status.modelTarget,
+      scope: "screen",
+    });
+  }
+  for (const item of mockAuthorizations) {
+    if (
+      item !== primary &&
+      item.actionId === "window.observe" &&
+      item.status === "available"
+    ) {
+      item.status = "expired";
+    }
+  }
+}
 let mockChatMessages = [];
 let feedAddedSeq = 0;
 const mockFeeds = new Map([[status.feed.roleId, status.feed]]);
@@ -1179,26 +1250,30 @@ const chatContext = () => {
 };
 const chatVision = () => {
   const role = activeRole();
-  const authorizations = mockAuthorizations.filter(
+  const permissionDisabled = status.settings?.permissions?.screenObservation === false;
+  const available = mockAuthorizations.filter(
     (item) =>
       item.status === "available" &&
       item.actionId === "window.observe" &&
       (!item.characterId || !role || item.characterId === role.roleId) &&
       (!item.modelTarget || item.modelTarget === status.modelTarget),
   );
+  const authorizations = permissionDisabled ? [] : available;
   const inspection = {
     purpose: "chat",
     ready: authorizations.length === 1,
     reason:
-      authorizations.length > 1
+      permissionDisabled
+        ? "permission_disabled"
+        : authorizations.length > 1
         ? "multiple_authorizations"
         : authorizations.length === 1
           ? "ready"
           : "no_authorization",
     ...(authorizations.length === 1 ? { authorization: authorizations[0] } : {}),
     eligible: authorizations,
-    grantCount: authorizations.length,
-    modelMismatchCount: mockAuthorizations.some(
+    grantCount: permissionDisabled ? 0 : authorizations.length,
+    modelMismatchCount: !permissionDisabled && mockAuthorizations.some(
       (item) =>
         item.status === "available" &&
         item.actionId === "window.observe" &&
@@ -1214,9 +1289,9 @@ const chatVision = () => {
   const targetNames = authorizations.map((item) =>
     item.scope === "screen"
       ? item.target === "screen:all"
-        ? "整屏（自动取首块可捕获屏幕）"
-        : "整屏（主显示器）"
-      : item.targetName || "已授权窗口",
+        ? "当前屏幕"
+        : "当前屏幕（主显示器）"
+      : item.targetName || "当前屏幕",
   );
   return inspectChatVision({
     role: role ? { actorReady: true } : undefined,
@@ -1545,11 +1620,13 @@ const bridge = new Proxy({
     const text = typeof input === "string" ? input : input.text;
     const includeScreen = typeof input === "object" && input.includeScreen === true;
     const screen = chatVision();
-    if (includeScreen && !screen.visionReady) {
-      return { ok: false, code: "vision_required", message: "请先完成看图测试", chat: await bridge.getChat() };
-    }
-    if (includeScreen && !screen.authorizationReady) {
-      return { ok: false, code: "no_authorization", message: "没有可用的页面授权", chat: await bridge.getChat() };
+    if (includeScreen && !screen.ready) {
+      return {
+        ok: false,
+        code: screen.blockedCode ?? "observation_unavailable",
+        message: screen.blockedMessage ?? "当前无法查看屏幕",
+        chat: await bridge.getChat(),
+      };
     }
     const at = Date.now();
     const firstItem = mockAuthorizations.find((item) => item.status === "available");
@@ -2018,6 +2095,60 @@ const bridge = new Proxy({
   async setAgentsEnabled(on) {
     record("setAgentsEnabled", [on]);
     return update({ agents: { enabled: on } });
+  },
+  async setProactive(on) {
+    record("setProactive", [on]);
+    status = {
+      ...status,
+      settings: { ...status.settings, proactive: on },
+      proactive: { ...status.proactive, enabled: on },
+    };
+    emit();
+    return snapshot();
+  },
+  async setScreenObservation(on) {
+    record("setScreenObservation", [on]);
+    syncMockScreenAuthorization(on);
+    status = {
+      ...status,
+      settings: {
+        ...status.settings,
+        permissions: { ...(status.settings.permissions ?? {}), screenObservation: on },
+      },
+      capabilities: {
+        ...status.capabilities,
+        window: {
+          ...status.capabilities.window,
+          available: on ? 1 : 0,
+          standing: on ? 1 : 0,
+        },
+      },
+    };
+    emit();
+    return snapshot();
+  },
+  async setProactiveInterval(minutes) {
+    record("setProactiveInterval", [minutes]);
+    status = {
+      ...status,
+      settings: { ...status.settings, proactiveIntervalMin: minutes },
+      proactive: { ...status.proactive, intervalMin: minutes },
+    };
+    emit();
+    return snapshot();
+  },
+  async setProactivePaused(paused) {
+    record("setProactivePaused", [paused]);
+    status = {
+      ...status,
+      proactive: { ...status.proactive, paused },
+    };
+    emit();
+    return snapshot();
+  },
+  async ignoreProactive() {
+    record("ignoreProactive");
+    return snapshot();
   },
   async setAgentLink(adapterId) {
     record("setAgentLink", [adapterId]);
@@ -2603,6 +2734,9 @@ const bridge = new Proxy({
   openExternal(url) {
     record("openExternal", [url]);
   },
+  openScreenSettings() {
+    record("openScreenSettings");
+  },
   async checkAppUpdate() {
     record("checkAppUpdate");
     status = {
@@ -3026,10 +3160,23 @@ try {
   };
 
   await waitFor(`document.querySelectorAll(".view").length > 0`);
+  const initialUi = await evalJs(`({
+    visible: document.querySelectorAll(".view:not([hidden])").length,
+    views: [...document.querySelectorAll(".view")].map((view) => ({
+      view: view.dataset.view,
+      hidden: view.hidden,
+      hasHidden: view.hasAttribute("hidden"),
+    })),
+    bodyView: document.body.dataset.view ?? null,
+    booted: window.__PANEL_BOOTED__ === true,
+    debugType: typeof window.debug,
+    mockType: typeof window.__mock,
+    calls: window.__mock?.calls?.() ?? [],
+  })`);
   assert.equal(
-    await evalJs(`document.querySelectorAll(".view:not([hidden])").length`),
+    initialUi.visible,
     0,
-    "首份状态到达前不应同时显示多个视图",
+    `首份状态到达前不应同时显示多个视图：${JSON.stringify(initialUi)}`,
   );
   passed.push("启动首帧：状态未到时视图不会叠在一起");
   console.log("[verify-mock-ui] ✓ 启动首帧：状态未到时视图不会叠在一起");
@@ -3053,6 +3200,10 @@ try {
       legacyNav: document.querySelectorAll(".nav-grid").length,
       nextTitle: document.getElementById("p-next-title")?.textContent,
       nextAction: document.getElementById("p-next-action")?.textContent,
+      bubbleSource: document.getElementById("stage-bubble-source")?.textContent,
+      bubbleSourceHidden: document.getElementById("stage-bubble-source")?.hidden,
+      bubbleIconHidden: document.getElementById("stage-bubble-icon")?.hidden,
+      bubbleIconAlt: document.getElementById("stage-bubble-icon")?.alt,
     })`);
     assert.equal(view.active, "panel");
     assert.equal(view.name, "大肥鱼");
@@ -3070,6 +3221,10 @@ try {
     assert.equal(view.legacyNav, 0, "首页不应继续保留重复的四宫格入口");
     assert.match(view.nextTitle, /角色正在响应/);
     assert.match(view.nextAction, /查看场景动作/);
+    assert.equal(view.bubbleSource, "DeepSeek Harness");
+    assert.equal(view.bubbleSourceHidden, false);
+    assert.equal(view.bubbleIconHidden, false);
+    assert.match(view.bubbleIconAlt, /DeepSeek Harness/);
 
     await evalJs(`document.querySelector(".lifecycle-details-summary").click()`);
     await waitFor(`document.querySelector(".lifecycle-details").open`);
@@ -3242,6 +3397,123 @@ try {
     await evalJs(`document.getElementById("settings-tab-model").dispatchEvent(
       new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })
     )`);
+    await waitFor(`document.getElementById("settings-tab-permissions").getAttribute("aria-selected") === "true"`);
+    assert.equal(await evalJs(`document.activeElement.id`), "settings-tab-permissions");
+    assert.equal(await evalJs(`document.getElementById("settings-panel-permissions").hidden`), false);
+
+    const permissionsDefault = await evalJs(`({
+      screenObservation: document.getElementById("s-permission-screen-observation")?.getAttribute("aria-checked"),
+      screenObservationState: document.getElementById("s-permission-screen-observation-state")?.textContent,
+      agents: document.getElementById("s-permission-agents")?.getAttribute("aria-checked"),
+      agentsState: document.getElementById("s-permission-agents-state")?.textContent,
+      proactive: document.getElementById("s-permission-proactive")?.getAttribute("aria-checked"),
+      proactiveState: document.getElementById("s-permission-proactive-state")?.textContent,
+      screenPermission: document.querySelector("#s-permission-screen-system-row .badge")?.textContent,
+      openScreenHidden: document.getElementById("s-permission-open-screen")?.hidden,
+      oldAuthorizationControls: document.querySelectorAll(
+        "#s-window-target, #s-window-grant, #s-authorization-list, #cap-window-target",
+      ).length,
+      text: document.getElementById("settings-panel-permissions")?.textContent ?? "",
+    })`);
+    assert.equal(permissionsDefault.screenObservation, "true");
+    assert.equal(permissionsDefault.screenObservationState, "已开启");
+    assert.equal(permissionsDefault.agents, "true");
+    assert.equal(permissionsDefault.agentsState, "已开启");
+    assert.equal(permissionsDefault.proactive, "true");
+    assert.equal(permissionsDefault.proactiveState, "已开启");
+    assert.equal(permissionsDefault.screenPermission, "已开启");
+    assert.equal(permissionsDefault.openScreenHidden, true);
+    assert.equal(permissionsDefault.oldAuthorizationControls, 0);
+    assert.match(permissionsDefault.text, /屏幕观察/);
+    assert.match(permissionsDefault.text, /系统屏幕录制权限/);
+    assert.match(permissionsDefault.text, /Agent 接入/);
+    assert.match(permissionsDefault.text, /主动陪伴/);
+    assert.doesNotMatch(permissionsDefault.text, /授予一次|授权记录|撤销授权/);
+
+    const screenBefore = (await callsOf("setScreenObservation")).length;
+    await evalJs(`document.getElementById("s-permission-screen-observation").click()`);
+    await waitCall("setScreenObservation", screenBefore + 1);
+    assert.deepEqual((await callsOf("setScreenObservation")).at(-1).args, [false]);
+    await waitFor(
+      `document.getElementById("s-permission-screen-observation").getAttribute("aria-checked") === "false" &&
+       document.getElementById("s-permission-screen-observation-state").textContent === "已关闭" &&
+       window.__mock.status().capabilities.window.available === 0`,
+    );
+    const disabledAuthorizations = await evalJs(`window.debug.listAuthorizations()`);
+    assert.equal(
+      disabledAuthorizations.some((item) => item.status === "available"),
+      false,
+      "关闭屏幕观察后 mock 自动授权也必须失效",
+    );
+    await evalJs(`document.getElementById("s-permission-screen-observation").click()`);
+    await waitCall("setScreenObservation", screenBefore + 2);
+    assert.deepEqual((await callsOf("setScreenObservation")).at(-1).args, [true]);
+    await waitFor(
+      `document.getElementById("s-permission-screen-observation").getAttribute("aria-checked") === "true" &&
+       document.getElementById("s-permission-screen-observation-state").textContent === "已开启" &&
+       window.__mock.status().capabilities.window.available === 1`,
+    );
+    const enabledAuthorizations = (await evalJs(`window.debug.listAuthorizations()`)).filter(
+      (item) => item.status === "available" && item.actionId === "window.observe",
+    );
+    assert.equal(enabledAuthorizations.length, 1);
+    assert.equal(enabledAuthorizations[0].target, "screen:primary");
+    assert.equal(enabledAuthorizations[0].scope, "screen");
+
+    const agentsBefore = (await callsOf("setAgentsEnabled")).length;
+    await evalJs(`document.getElementById("s-permission-agents").click()`);
+    await waitCall("setAgentsEnabled", agentsBefore + 1);
+    assert.deepEqual((await callsOf("setAgentsEnabled")).at(-1).args, [false]);
+    await waitFor(
+      `document.getElementById("s-permission-agents").getAttribute("aria-checked") === "false" &&
+       document.getElementById("s-permission-agents-state").textContent === "已关闭" &&
+       window.__mock.status().agents.enabled === false`,
+    );
+    await evalJs(`document.getElementById("s-permission-agents").click()`);
+    await waitCall("setAgentsEnabled", agentsBefore + 2);
+    await waitFor(
+      `document.getElementById("s-permission-agents").getAttribute("aria-checked") === "true" &&
+       document.getElementById("s-permission-agents-state").textContent === "已开启" &&
+       window.__mock.status().agents.enabled === true`,
+    );
+
+    const proactiveBefore = (await callsOf("setProactive")).length;
+    await evalJs(`document.getElementById("s-permission-proactive").click()`);
+    await waitCall("setProactive", proactiveBefore + 1);
+    assert.deepEqual((await callsOf("setProactive")).at(-1).args, [false]);
+    await waitFor(
+      `document.getElementById("s-permission-proactive").getAttribute("aria-checked") === "false" &&
+       document.getElementById("s-permission-proactive-state").textContent === "已关闭" &&
+       window.__mock.status().proactive.enabled === false`,
+    );
+    await evalJs(`document.getElementById("s-permission-proactive").click()`);
+    await waitCall("setProactive", proactiveBefore + 2);
+    await waitFor(
+      `document.getElementById("s-permission-proactive").getAttribute("aria-checked") === "true" &&
+       document.getElementById("s-permission-proactive-state").textContent === "已开启" &&
+       window.__mock.status().proactive.enabled === true`,
+    );
+
+    await evalJs(`window.__mock.pushStatus({
+      capabilities: { window: { screenPermission: "denied", captureReady: false } }
+    })`);
+    await waitFor(
+      `document.querySelector("#s-permission-screen-system-row .badge")?.textContent === "已拒绝" &&
+       document.getElementById("s-permission-open-screen").hidden === false`,
+    );
+    await evalJs(`document.getElementById("s-permission-open-screen").click()`);
+    await waitCall("openScreenSettings");
+    await evalJs(`window.__mock.pushStatus({
+      capabilities: { window: { screenPermission: "granted", captureReady: true } }
+    })`);
+    await waitFor(
+      `document.querySelector("#s-permission-screen-system-row .badge")?.textContent === "已开启" &&
+       document.getElementById("s-permission-open-screen").hidden === true`,
+    );
+
+    await evalJs(`document.getElementById("settings-tab-permissions").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })
+    )`);
     await waitFor(`document.getElementById("settings-tab-sync").getAttribute("aria-selected") === "true"`);
     assert.equal(await evalJs(`document.activeElement.id`), "settings-tab-sync");
     assert.equal(await evalJs(`document.getElementById("settings-panel-sync").hidden`), false);
@@ -3298,14 +3570,21 @@ try {
       return {
         sourceIds: [...card.querySelectorAll("[data-source-id]")].map((el) => el.dataset.sourceId),
         exclusionIds: [...card.querySelectorAll("[data-exclusion-id]")].map((el) => el.dataset.exclusionId),
+        tabLabels: [...tabs.querySelectorAll(".segmented-option")].map((el) => el.textContent.trim()),
         beforeTabs: Boolean(position & Node.DOCUMENT_POSITION_FOLLOWING) &&
           !Boolean(position & Node.DOCUMENT_POSITION_PRECEDING),
         badge: card.querySelector(".capability-context-status .badge")?.textContent,
         meta: document.getElementById("cap-context-meta").textContent,
         screenReason: document.querySelector('#cap-context-screen [data-context-reason="true"]')?.textContent,
-        proactiveReason: document.querySelector('#cap-context-proactive-screen [data-context-reason="true"]')?.textContent,
+        proactiveRowPresent: document.getElementById("cap-context-proactive-screen") !== null,
         actionLabel: document.querySelector("#cap-context-action span")?.textContent,
         actionHidden: document.getElementById("cap-context-next").hidden,
+        excludedOpen: document.querySelector(".capability-boundary-details")?.open,
+        proactiveVisible: document.querySelector(".capability-proactive-card")?.offsetParent !== null,
+        readinessLabels: [...document.querySelectorAll("#cap-readiness-steps .capability-readiness-label")]
+          .map((el) => el.textContent),
+        readinessNext: document.getElementById("cap-readiness-next").textContent,
+        readinessAction: document.querySelector("#cap-readiness-action span")?.textContent,
         visible: card.offsetParent !== null,
       };
     })()`);
@@ -3316,8 +3595,8 @@ try {
       "agent",
       "memory",
       "screen",
-      "proactive-screen",
     ]);
+    assert.equal(initialContext.proactiveRowPresent, false, "主动观察来源不应混入 Lumi 对话来源");
     assert.deepEqual(initialContext.exclusionIds, [
       "files",
       "unauthorized-screen",
@@ -3325,6 +3604,7 @@ try {
       "other-role",
       "extensions",
     ]);
+    assert.deepEqual(initialContext.tabLabels, ["能力清单", "MCP"]);
     assert.equal(initialContext.beforeTabs, true, "对话上下文卡片必须位于能力 Tab 上方");
     assert.equal(initialContext.visible, true);
     assert.equal(initialContext.badge, "部分不可用");
@@ -3332,11 +3612,22 @@ try {
     assert.match(initialContext.meta, /example-model/);
     assert.match(initialContext.meta, /DeepSeek Harness · 已连接 · 有活跃会话 · 1 个活跃会话/);
     assert.match(initialContext.screenReason, /对话看图能力尚未完成测试/);
-    assert.match(initialContext.proactiveReason, /主动看图能力尚未完成测试/);
+    assert.equal(initialContext.excludedOpen, false, "不会进入对话的排除项应默认折叠");
+    assert.equal(initialContext.proactiveVisible, true);
+    assert.deepEqual(initialContext.readinessLabels, [
+      "激活数字人",
+      "配置模型",
+      "完成看图测试",
+      "屏幕观察权限",
+      "系统录屏权限",
+      "主动陪伴权限",
+    ]);
+    assert.match(initialContext.readinessNext, /完成看图测试/);
+    assert.equal(initialContext.readinessAction, "打开模型设置");
     assert.equal(initialContext.actionLabel, "完成看图测试");
     assert.equal(initialContext.actionHidden, false);
 
-    for (const label of ["信息源", "能力清单", "授权", "MCP"]) {
+    for (const label of ["能力清单", "MCP"]) {
       await evalJs(`(() => {
         const tab = [...document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")]
           .find((el) => el.textContent.trim() === ${JSON.stringify(label)});
@@ -3345,9 +3636,12 @@ try {
       })()`);
       await waitFor(`document.querySelector(".view-capabilities .capability-tabs .segmented-option[aria-pressed='true']")?.textContent.trim() === ${JSON.stringify(label)}`);
       assert.equal(
-        await evalJs(`document.getElementById("cap-chat-context").offsetParent !== null`),
+        await evalJs(
+          `document.getElementById("cap-chat-context").offsetParent !== null &&
+           document.querySelector(".capability-proactive-card").offsetParent !== null`,
+        ),
         true,
-        `切到「${label}」后上下文卡片仍应可见`,
+        `切到「${label}」后上下文与主动性卡片仍应可见`,
       );
     }
 
@@ -3378,7 +3672,6 @@ try {
       ["agent", "included"],
       ["memory", "ready"],
       ["screen", "ready"],
-      ["proactive-screen", "ready"],
     ]);
     assert.equal(readyUi.actionHidden, true);
     assert.match(readyUi.agent, /Codex|DeepSeek Harness/);
@@ -3469,13 +3762,13 @@ try {
     const visionFailedUi = await evalJs(`({
       screenState: document.getElementById("cap-context-screen").dataset.state,
       screen: document.getElementById("cap-context-screen").textContent,
-      proactive: document.getElementById("cap-context-proactive-screen").textContent,
       actionLabel: document.querySelector("#cap-context-action span").textContent,
+      sources: document.querySelectorAll("#cap-context-sources [data-source-id]").length,
     })`);
     assert.equal(visionFailedUi.screenState, "blocked");
     assert.match(visionFailedUi.screen, /对话看图能力检查未通过/);
-    assert.match(visionFailedUi.proactive, /主动看图能力检查未通过/);
     assert.equal(visionFailedUi.actionLabel, "完成看图测试");
+    assert.equal(visionFailedUi.sources, 6);
     await evalJs(`document.getElementById("cap-context-action").click()`);
     await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
     await waitFor(`document.getElementById("settings-tab-model").getAttribute("aria-selected") === "true"`);
@@ -3483,62 +3776,112 @@ try {
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
 
     await pushContext(contextScenarios.multipleAuth);
-    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("2 个匹配当前模型的目标")`);
+    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("屏幕观察状态异常")`);
     assert.equal(
       await evalJs(`document.querySelector("#cap-context-action span").textContent`),
-      "处理屏幕授权",
+      "检查屏幕权限",
     );
     await evalJs(`document.getElementById("cap-context-action").click()`);
-    await waitFor(`document.querySelector('.capability-panel[data-capability-panel="authorization"]')?.hidden === false`);
-    assert.equal(
-      await evalJs(`[...document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")].find((el) => el.textContent.trim() === "授权").getAttribute("aria-pressed")`),
-      "true",
-    );
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+    await waitFor(`document.getElementById("settings-tab-permissions").getAttribute("aria-selected") === "true"`);
+    const retiredAuthorizationUi = await evalJs(`({
+      windowGrant: document.getElementById("s-window-grant") !== null,
+      authorizationList: document.getElementById("s-authorization-list") !== null,
+      oldCapabilityTabs: [...document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")]
+        .filter((el) => /授权|主动性/.test(el.textContent)).length,
+    })`);
+    assert.equal(retiredAuthorizationUi.windowGrant, false);
+    assert.equal(retiredAuthorizationUi.authorizationList, false);
+    assert.equal(retiredAuthorizationUi.oldCapabilityTabs, 0);
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
 
     await pushContext(contextScenarios.noAuth);
-    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("尚未为当前数字人授权观察目标")`);
+    await waitFor(
+      `document.getElementById("cap-context-screen")?.textContent.includes("当前角色与模型还没有有效的屏幕观察权限")`,
+    );
     const noAuthUi = await evalJs(`({
       screen: document.getElementById("cap-context-screen").textContent,
-      proactive: document.getElementById("cap-context-proactive-screen").textContent,
+      actionLabel: document.querySelector("#cap-context-action span").textContent,
+      actionHidden: document.getElementById("cap-context-next").hidden,
+      sources: document.querySelectorAll("#cap-context-sources [data-source-id]").length,
     })`);
-    assert.match(noAuthUi.screen, /尚未为当前数字人授权观察目标/);
-    assert.match(noAuthUi.proactive, /没有可用于主动观察的持续授权目标/);
+    assert.match(noAuthUi.screen, /设置 → 权限/);
+    assert.equal(noAuthUi.actionLabel, "检查屏幕权限");
+    assert.equal(noAuthUi.actionHidden, false);
+    assert.equal(noAuthUi.sources, 6);
 
     await pushContext(contextScenarios.modelMismatch);
-    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("旧模型或缺少模型绑定")`);
-    assert.match(
-      await evalJs(`document.getElementById("cap-context-proactive-screen").textContent`),
-      /旧模型或缺少模型绑定/,
-    );
+    await waitFor(`document.getElementById("cap-context-screen")?.textContent.includes("屏幕观察仍绑定旧模型")`);
     assert.equal(
       await evalJs(`document.querySelector("#cap-context-action span").textContent`),
-      "处理屏幕授权",
+      "检查屏幕权限",
     );
 
-    await pushContext(contextScenarios.proactiveDisabled);
-    await waitFor(`document.getElementById("cap-context-proactive-screen")?.textContent.includes("允许角色主动行动")`);
-    const proactiveDisabledUi = await evalJs(`({
-      state: document.getElementById("cap-context-proactive-screen").dataset.state,
-      text: document.getElementById("cap-context-proactive-screen").textContent,
-      actionHidden: document.getElementById("cap-context-next").hidden,
+    // 主动观察的不可用原因只在主动性卡里展示，不应污染 Lumi 本轮对话来源。
+    for (const scenario of [
+      contextScenarios.proactiveDisabled,
+      contextScenarios.proactivePaused,
+      contextScenarios.proactiveMismatch,
+    ]) {
+      await pushContext(scenario);
+      await waitFor(
+        `document.getElementById("cap-chat-context").dataset.state === "ready" &&
+         document.querySelectorAll("#cap-context-sources [data-source-id]").length === 6`,
+      );
+      assert.equal(
+        await evalJs(`document.getElementById("cap-context-next").hidden`),
+        true,
+        "主动观察阻断不应改写 Lumi 对话的下一步",
+      );
+    }
+
+    await evalJs(`window.__mock.pushStatus({
+      settings: { proactive: false },
+      proactive: { ...${JSON.stringify(initialStatus.proactive)}, enabled: false, paused: false },
+      model: { capabilities: { vision: { status: "verified", checkedAt: ${NOW} } } },
     })`);
-    assert.equal(proactiveDisabledUi.state, "blocked");
-    assert.match(proactiveDisabledUi.text, /在「能力 → 主动性」开启「允许角色主动行动」/);
-    assert.equal(proactiveDisabledUi.actionHidden, true);
+    await waitFor(`document.getElementById("cap-proactive-note")?.textContent.includes("权限设置中已关闭「主动陪伴」")`);
+    const proactiveDisabledUi = await evalJs(`({
+      badge: document.querySelector(".capability-proactive-control .badge").textContent,
+      note: document.getElementById("cap-proactive-note").textContent,
+      step: [...document.querySelectorAll("#cap-readiness-steps .capability-readiness-step")]
+        .find((el) => el.textContent.includes("主动陪伴权限"))?.textContent ?? "",
+      next: document.getElementById("cap-readiness-next").textContent,
+      action: document.querySelector("#cap-readiness-action span")?.textContent,
+    })`);
+    assert.equal(proactiveDisabledUi.badge, "已关闭");
+    assert.match(proactiveDisabledUi.note, /权限设置中已关闭「主动陪伴」/);
+    assert.match(proactiveDisabledUi.step, /请到「设置 → 权限」开启主动陪伴/);
+    assert.match(proactiveDisabledUi.next, /主动陪伴权限/);
+    assert.equal(proactiveDisabledUi.action, "权限设置");
+    await evalJs(`document.getElementById("cap-readiness-action").click()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+    await waitFor(`document.getElementById("settings-tab-permissions").getAttribute("aria-selected") === "true"`);
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
+    await evalJs(`window.__mock.pushStatus({
+      settings: { proactive: true },
+      proactive: ${JSON.stringify(initialStatus.proactive)},
+      model: ${JSON.stringify(initialStatus.model)},
+    })`);
+    await waitFor(`document.querySelector(".capability-proactive-control .badge")?.textContent === "已开启"`);
 
-    await pushContext(contextScenarios.proactivePaused);
-    await waitFor(`document.getElementById("cap-context-proactive-screen")?.textContent.includes("本次会话已暂停主动观察")`);
-    assert.equal(
-      await evalJs(`document.getElementById("cap-context-next").hidden`),
-      true,
+    await evalJs(`window.__mock.pushStatus({
+      proactive: { ...${JSON.stringify(initialStatus.proactive)}, paused: true },
+    })`);
+    await waitFor(
+      `document.querySelector(".capability-proactive-control .badge")?.textContent === "已暂停" &&
+       document.getElementById("cap-proactive-note")?.textContent.includes("本次会话已暂停")`,
     );
-
-    await pushContext(contextScenarios.proactiveMismatch);
-    await waitFor(`document.getElementById("cap-context-proactive-screen")?.textContent.includes("现有观察授权属于旧模型或缺少模型绑定")`);
-    assert.equal(
-      await evalJs(`document.querySelector("#cap-context-action span").textContent`),
-      "处理屏幕授权",
+    assert.match(
+      await evalJs(
+        `[...document.querySelectorAll("#cap-readiness-steps .capability-readiness-step")]
+          .find((el) => el.textContent.includes("主动陪伴权限")).textContent`,
+      ),
+      /本次会话已暂停/,
     );
+    await evalJs(`window.__mock.pushStatus({ proactive: ${JSON.stringify(initialStatus.proactive)} })`);
 
     await evalJs(`window.__mock.pushStatus({
       capabilities: { chatContext: undefined }
@@ -3564,21 +3907,31 @@ try {
     );
 
     await pushContext(initialStatus.capabilities.chatContext);
-    await waitFor(`document.querySelectorAll("#cap-context-sources [data-source-id]").length === 7`);
+    await waitFor(`document.querySelectorAll("#cap-context-sources [data-source-id]").length === 6`);
 
     const proactiveReasons = [
-      ["observe_empty", "没有取得可用的画面摘要"],
-      ["model_mismatch", "现有授权绑定的是旧模型"],
-      ["multiple_authorizations", "存在多个可用授权目标"],
-      ["proactive_not_allowed", "当前授权未允许主动观察"],
-      ["no_role", "没有当前数字人"],
-      ["no_authorization", "没有可用的观察授权"],
+      ["observe_empty", "没有取得可用的画面摘要", "没有取得可用的画面摘要"],
+      ["model_mismatch", "屏幕观察绑定已失效，请重新开关权限", "屏幕观察状态已变化，请重试"],
+      ["multiple_authorizations", "屏幕观察状态异常，请重新开关权限", "屏幕观察状态正在刷新"],
+      ["proactive_not_allowed", "当前屏幕观察权限未允许主动观察", "屏幕观察未允许主动读取"],
+      ["no_role", "没有当前数字人", "没有当前数字人"],
+      ["no_authorization", "屏幕观察尚未就绪", "屏幕观察尚未就绪"],
+      ["permission_disabled", "设置中的屏幕观察已关闭", "屏幕观察权限已在设置中关闭"],
+      ["screen_permission", "系统屏幕录制权限未开启", "系统屏幕录制权限未开启"],
+      ["vision_unavailable", "视觉能力未通过检查", "视觉能力未通过检查"],
+      ["target_invalid", "当前主显示器不可用", "当前观察画面已失效"],
     ];
     for (const [code, expected] of proactiveReasons) {
       await evalJs(`window.__mock.pushStatus({
         proactive: {
           ...${JSON.stringify(initialStatus.proactive)},
-          last: { at: ${NOW}, ok: false, actionId: "window.observe", reason: ${JSON.stringify(code)} },
+          last: {
+            at: ${NOW},
+            ok: false,
+            actionId: "window.observe",
+            reason: ${JSON.stringify(code)},
+            summary: undefined,
+          },
         },
       })`);
       await waitFor(`document.getElementById("cap-proactive-note").textContent.includes(${JSON.stringify(expected)})`);
@@ -3587,9 +3940,30 @@ try {
       assert.equal(text.includes(code), false, `主动提示不应回显英文 code：${code}`);
     }
 
+    await evalJs(`window.__mock.pushStatus({
+      proactive: {
+        ...${JSON.stringify(initialStatus.proactive)},
+        last: {
+          at: ${NOW},
+          ok: false,
+          actionId: "bubble.say",
+          reason: "below_threshold",
+          summary: "画面中央显示 4367",
+        },
+      },
+    })`);
+    await waitFor(
+      `document.getElementById("cap-proactive-note").textContent.includes("已分析画面但未开口") &&
+       document.getElementById("cap-proactive-note").textContent.includes("画面中央显示 4367")`,
+    );
+    assert.match(
+      await evalJs(`document.getElementById("cap-proactive-note").textContent`),
+      /性格阈值没有通过/,
+    );
+
     await evalJs(`document.querySelector('[data-primary-nav="panel"]').click()`);
     await waitFor(`document.querySelector(".view-panel:not([hidden])")`);
-    for (const [code, expected] of proactiveReasons) {
+    for (const [code, , expected] of proactiveReasons) {
       await evalJs(`window.__mock.pushStatus({
         proactive: {
           ...${JSON.stringify(initialStatus.proactive)},
@@ -3602,52 +3976,6 @@ try {
       assert.equal(text.includes(code), false, `准备度提示不应回显英文 code：${code}`);
     }
     await evalJs(`window.__mock.pushStatus({ proactive: ${JSON.stringify(initialStatus.proactive)} })`);
-  });
-
-  await step("能力授权：窗口列表、授予一次与撤销（从模型页迁入）", async () => {
-    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
-    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
-    await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .segmented-option")).find((el) => el.textContent.includes("授权")).click()`);
-    await waitFor(`document.getElementById("cap-window-refresh") !== null`);
-    assert.match(
-      await evalJs(`document.getElementById("cap-current-role").textContent`),
-      /当前数字人.*小助手.*大肥鱼.*好奇联结.*身份 小助手/,
-    );
-    assert.match(
-      await evalJs(`document.getElementById("cap-screen-permission").textContent`),
-      /系统屏幕录制权限.*已允许/,
-    );
-    assert.equal(
-      await evalJs(`document.getElementById("cap-open-screen-settings").hidden`),
-      true,
-    );
-
-    await evalJs(`document.getElementById("cap-window-refresh").click()`);
-    await waitCall("listWindows");
-    await waitFor(`document.querySelectorAll("#cap-window-target option").length === 2`);
-    assert.equal(await evalJs(`document.getElementById("cap-window-target").value`), "window:1");
-
-    await evalJs(`document.getElementById("cap-window-grant").click()`);
-    await waitCall("grantWindowAuthorization");
-    assert.deepEqual((await callsOf("grantWindowAuthorization")).slice(-1)[0].args[0], "window:1");
-    await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("已配置")`);
-    assert.match(await evalJs(`document.getElementById("cap-authorization-list").textContent`), /窗口 · 编辑器/);
-
-    await evalJs(`document.querySelector("#cap-authorization-list .authorization-row button").click()`);
-    await waitCall("revokeAuthorization");
-    await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("已撤销")`);
-    assert.match(await evalJs(`document.getElementById("cap-authorization-feedback").textContent`), /已撤销/);
-
-    // 整屏持续授权：切到整屏范围，授予后可反复观察。
-    await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .segmented-option")).find((el) => el.textContent.includes("整屏")).click()`);
-    await waitFor(`document.getElementById("cap-window-target").value === "screen:primary"`);
-    await evalJs(`document.getElementById("cap-window-grant").click()`);
-    await waitFor(`window.__mock.calls().filter((c) => c.method === "grantWindowAuthorization").at(-1).args[1]?.scope === "screen"`);
-    await waitFor(`document.getElementById("cap-authorization-list").textContent.includes("整屏")`);
-    assert.match(await evalJs(`document.getElementById("cap-window-grant").textContent`), /开启整屏授权/);
-    const authText = await evalJs(`document.getElementById("cap-authorization-list").textContent`);
-    assert.match(authText, /整屏（主显示器）/);
-    assert.equal(authText.includes("整屏（主显示器） · 整屏"), false);
   });
 
   await step("对话与能力：发一句、收到回复、查看信息源与能力清单", async () => {
@@ -3744,41 +4072,60 @@ try {
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
     const originalCapabilities = await evalJs(`window.__mock.status().capabilities`);
     const originalCapabilityModel = await evalJs(`window.__mock.status().model`);
+    const originalPermissionSettings = await evalJs(`window.__mock.status().settings.permissions`);
     await evalJs(`window.__mock.pushStatus({
       model: { capabilities: { vision: { status: "verified", checkedAt: Date.now() } } },
+      settings: { permissions: { ...${JSON.stringify(originalPermissionSettings)}, screenObservation: false } },
       capabilities: { window: { available: 0, standing: 0, once: 0, consumed: 0 } }
     })`);
     await waitFor(`document.getElementById("cap-readiness-action").hidden === false`);
-    assert.match(await evalJs(`document.getElementById("cap-readiness-next").textContent`), /授权观察目标/);
-    await evalJs(`document.getElementById("cap-readiness-action").click()`);
-    await waitFor(`document.querySelector('.capability-panel[data-capability-panel="authorization"]')?.hidden === false`);
+    assert.match(await evalJs(`document.getElementById("cap-readiness-next").textContent`), /屏幕观察权限/);
     assert.equal(
-      await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === "授权").getAttribute("aria-pressed")`),
-      "true",
-      "准备清单跳转到授权分区后，Tab 选中态应与内容面板一致",
+      await evalJs(`document.querySelector("#cap-readiness-action span")?.textContent`),
+      "权限设置",
     );
+    assert.match(
+      await evalJs(
+        `[...document.querySelectorAll("#cap-readiness-steps .capability-readiness-step")]
+          .find((el) => el.textContent.includes("屏幕观察权限")).textContent`,
+      ),
+      /设置 → 权限/,
+    );
+    await evalJs(`document.getElementById("cap-readiness-action").click()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+    await waitFor(`document.getElementById("settings-tab-permissions").getAttribute("aria-selected") === "true"`);
+    assert.equal(await evalJs(`document.getElementById("settings-panel-permissions").hidden`), false);
+    await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
+    await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
     await evalJs(`window.__mock.pushStatus({
-      model: { capabilities: { vision: { status: "unverified" } } },
+      model: ${JSON.stringify(originalCapabilityModel)},
+      settings: { permissions: ${JSON.stringify(originalPermissionSettings)} },
       capabilities: ${JSON.stringify(originalCapabilities)}
     })`);
-    await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === "信息源").click()`);
-    await waitFor(`document.getElementById("cap-facts").textContent.includes("现在是上午")`);
-    assert.match(await evalJs(`document.getElementById("cap-actions").textContent`), /window\.observe/);
     await evalJs(`Array.from(document.querySelectorAll(".view-capabilities .capability-tabs .segmented-option")).find((el) => el.textContent.trim() === "能力清单").click()`);
     await waitFor(`document.querySelector('.capability-panel[data-capability-panel="capability"]')?.hidden === false`);
     await waitFor(`document.getElementById("cap-actions").textContent.includes("需完成看图测试")`);
     assert.match(await evalJs(`document.getElementById("cap-actions").textContent`), /需完成看图测试/);
-    assert.match(await evalJs(`document.getElementById("cap-window-note").textContent`), /持续 1/);
-    assert.equal(await evalJs(`document.getElementById("cap-components-details").open`), false);
-    await evalJs(`document.querySelector("#cap-components-details summary").click()`);
-    await waitFor(`document.getElementById("cap-components-details").open === true`);
-    assert.match(await evalJs(`document.getElementById("cap-components").textContent`), /表现协调器/);
+    const capActions = await evalJs(`document.getElementById("cap-actions").textContent`);
+    assert.match(capActions, /当前屏幕/);
+    assert.match(capActions, /window\.observe/);
+    assert.match(await evalJs(`document.getElementById("cap-window-note").textContent`), /设置 → 权限/);
+    assert.match(await evalJs(`document.getElementById("cap-window-note").textContent`), /不落盘/);
+    const removedCards = await evalJs(`({
+      roleBar: document.getElementById("cap-current-role"),
+      sources: document.getElementById("cap-sources"),
+      components: document.getElementById("cap-components-details"),
+      observation: document.getElementById("cap-observation-capture"),
+      authorization: document.querySelector('[data-capability-panel="authorization"]'),
+    })`);
+    assert.deepEqual(removedCards, {
+      roleBar: null,
+      sources: null,
+      components: null,
+      observation: null,
+      authorization: null,
+    });
     assert.match(await evalJs(`document.body.textContent`), /本机窗口观察网关/);
-
-    await evalJs(`document.getElementById("cap-observation-capture").click()`);
-    await waitCall("captureWindowObservation");
-    await waitFor(`document.getElementById("cap-observation-image").hidden === false`);
-    assert.match(await evalJs(`document.getElementById("cap-observation-summary").textContent`), /编辑器/);
 
     await evalJs(`document.querySelector('[data-primary-nav="library"]').click()`);
     await waitFor(`document.querySelector(".view-library:not([hidden])")`);
@@ -4600,8 +4947,11 @@ try {
 
     await evalJs(`document.querySelector('[data-primary-nav="capabilities"]').click()`);
     await waitFor(`document.querySelector(".view-capabilities:not([hidden])")`);
-    await waitFor(`document.querySelectorAll("#cap-sources .source-card").length >= 2`);
-    assert.match(await evalJs(`document.getElementById("cap-sources").textContent`), /系统时间/);
+    await waitFor(`document.getElementById("cap-chat-context")?.dataset.state === "partial"`);
+    assert.match(
+      await evalJs(`document.getElementById("cap-context-sources").textContent`),
+      /系统事实/,
+    );
     await evalJs(`[...document.querySelectorAll(".capability-tabs .segmented-option")].find((item) => item.textContent.includes("MCP")).click()`);
     await waitFor(`document.querySelector('[data-capability-panel="mcp"]').hidden === false`);
     await evalJs(`(() => {
@@ -4724,552 +5074,6 @@ try {
     await waitFor(`document.querySelector(".view-scenes:not([hidden])")`);
     await evalJs(`document.querySelector(".view-scenes .page-back").click()`);
     await waitFor(`document.querySelector(".view-library:not([hidden])")`);
-  });
-
-  await step("Agent 帮我选：目录事实、约束缺项、手动复制与角色隔离", async () => {
-    const original = await evalJs(`window.__mock.status()`);
-    const originalAgents = original.agents;
-    assert.equal(originalAgents.enabled, true);
-    assert.equal(originalAgents.linkedAdapterId, "deepseek-harness");
-    const actionCountsBefore = {
-      setAgentLink: (await callsOf("setAgentLink")).length,
-      setAgentsEnabled: (await callsOf("setAgentsEnabled")).length,
-      runAgentPluginAction: (await callsOf("runAgentPluginAction")).length,
-      copyAgentTaskDraft: (await callsOf("copyAgentTaskDraft")).length,
-    };
-    const setValue = (id, value) =>
-      evalJs(`(() => {
-        const control = document.getElementById(${JSON.stringify(id)});
-        if (!control) throw new Error("找不到控件 " + ${JSON.stringify(id)});
-        control.value = ${JSON.stringify(value)};
-        control.dispatchEvent(new Event("input", { bubbles: true }));
-        control.dispatchEvent(new Event("change", { bubbles: true }));
-        return control.value;
-      })()`);
-    const submitAndWait = async (count) => {
-      await evalJs(`document.getElementById("agent-recommend-submit").click()`);
-      await waitCall("recommendAgents", count);
-      await waitFor(`(() => {
-        const feedback = document.getElementById("agent-recommend-feedback")?.textContent ?? "";
-        return !feedback.includes("正在按目录声明") && (
-          document.querySelectorAll(".agent-recommend-card").length > 0 ||
-          document.getElementById("agent-recommend-missing") !== null
-        );
-      })()`);
-    };
-
-    await evalJs(`document.querySelector('.primary-nav [data-go="plugins"]').click()`);
-    await waitFor(`document.querySelector(".view-plugins:not([hidden])")`);
-    assert.equal(
-      await evalJs(
-        `document.querySelector('.agent-page-tabs .segmented-option[aria-pressed="true"]')?.textContent.trim()`,
-      ),
-      "接入",
-      "Agent 页默认仍停留在接入分区",
-    );
-    await evalJs(`(() => {
-      const target = [...document.querySelectorAll(".agent-page-tabs .segmented-option")].find(
-        (item) => item.textContent.trim() === "帮我选",
-      );
-      if (!target) throw new Error("找不到帮我选标签");
-      target.click();
-    })()`);
-    await waitFor(
-      `document.querySelector('[data-agent-pane="recommend"]:not([hidden])')?.dataset.loaded === "true"`,
-    );
-    assert.equal(
-      await evalJs(
-        `document.querySelector('.agent-page-tabs .segmented-option[aria-pressed="true"]')?.textContent.trim()`,
-      ),
-      "帮我选",
-    );
-
-    const catalog = await evalJs(`({
-      cards: [...document.querySelectorAll(".agent-catalog-card")].map((card) => ({
-        id: card.dataset.catalogId,
-        text: card.textContent,
-      })),
-      status: document.getElementById("agent-catalog-status")?.textContent ?? "",
-      overflow: document.querySelector(".agent-recommend-body").scrollWidth >
-        document.querySelector(".agent-recommend-body").clientWidth + 1,
-    })`);
-    assert.equal(catalog.cards.length, 5);
-    assert.equal(catalog.overflow, false, "推荐和目录不应产生横向滚动");
-    assert.match(catalog.status, /安装、链接与连接分开显示/);
-    const catalogDsh = catalog.cards.find((card) => card.id === "deepseek-harness");
-    assert.ok(catalogDsh, "目录应包含 DeepSeek Harness");
-    assert.match(catalogDsh.text, /DeepSeek Harness 项目仓库/);
-    assert.match(catalogDsh.text, /https:\/\/github\.com\/deepseek-ai\/deepseek-harness/);
-    assert.match(catalogDsh.text, /核对于 \d{4}-\d{2}-\d{2}/);
-    assert.match(catalogDsh.text, /费用\s*未知 · 取决于所选模型服务、套餐与用量/);
-    assert.match(catalogDsh.text, /本机安装状态未知 · 已启用灵坞接入并连接/);
-    assert.equal(
-      catalog.cards.every((card) => /费用\s*未知/.test(card.text)),
-      true,
-      "未核实或无来源的费用必须明确显示未知",
-    );
-    assert.equal(
-      catalog.cards.some((card) => card.text.includes("已核实免费")),
-      false,
-    );
-
-    await evalJs(`window.__mock.setBehavior({ agentCatalogError: "模拟目录失败" })`);
-    await evalJs(`(() => {
-      const button = [...document.querySelectorAll(".view-plugins:not([hidden]) button")].find(
-        (item) => item.textContent.trim().includes("刷新目录"),
-      );
-      if (!button) throw new Error("找不到刷新目录按钮");
-      button.click();
-    })()`);
-    await waitFor(
-      `document.querySelector('[data-agent-pane="recommend"]')?.dataset.loaded === "error"`,
-    );
-    const failedCatalog = await evalJs(`({
-      cards: document.querySelectorAll(".agent-catalog-card").length,
-      feedback: document.getElementById("agent-recommend-feedback")?.textContent ?? "",
-      status: document.getElementById("agent-catalog-status")?.textContent ?? "",
-    })`);
-    assert.equal(failedCatalog.cards, 5, "目录刷新失败时应保留上次有效目录");
-    assert.match(failedCatalog.feedback, /模拟目录失败/);
-    assert.match(failedCatalog.status, /刷新失败/);
-    await evalJs(`window.__mock.setBehavior({ agentCatalogError: undefined })`);
-    await evalJs(`(() => {
-      const button = [...document.querySelectorAll(".view-plugins:not([hidden]) button")].find(
-        (item) => item.textContent.trim().includes("刷新目录"),
-      );
-      if (!button) throw new Error("找不到刷新目录按钮");
-      button.click();
-    })()`);
-    await waitFor(
-      `document.querySelector('[data-agent-pane="recommend"]')?.dataset.loaded === "true"`,
-    );
-
-    await setValue("agent-recommend-task", "只在本机分析日志，不外发");
-    await setValue("agent-recommend-handoff", "manual-handoff");
-    await setValue("agent-recommend-data-scope", "local-only");
-    let recommendCount = (await callsOf("recommendAgents")).length;
-    await submitAndWait(recommendCount + 1);
-    recommendCount += 1;
-    const localOnly = await evalJs(`({
-      cards: document.querySelectorAll(".agent-recommend-card").length,
-      copy: document.querySelectorAll("[data-agent-copy]").length,
-      missing: document.getElementById("agent-recommend-missing")?.textContent ?? "",
-      feedback: document.getElementById("agent-recommend-feedback")?.textContent ?? "",
-    })`);
-    assert.equal(localOnly.cards, 0);
-    assert.equal(localOnly.copy, 0);
-    assert.match(localOnly.missing, /仅本机/);
-    assert.match(localOnly.feedback, /没有符合全部条件/);
-
-    await setValue("agent-recommend-data-scope", "unspecified");
-    await setValue("agent-recommend-budget", "20");
-    await setValue("agent-recommend-budget-unit", "");
-    await evalJs(`document.getElementById("agent-recommend-submit").click()`);
-    await waitFor(
-      `document.getElementById("agent-recommend-feedback")?.textContent.includes("计价单位")`,
-    );
-    assert.equal(
-      (await callsOf("recommendAgents")).length,
-      recommendCount,
-      "缺少计价单位时不应发起推荐",
-    );
-    assert.equal(await evalJs(`document.activeElement?.id`), "agent-recommend-budget-unit");
-
-    await setValue("agent-recommend-budget-unit", "次任务");
-    await submitAndWait(recommendCount + 1);
-    recommendCount += 1;
-    const budgetCall = (await callsOf("recommendAgents")).at(-1);
-    assert.deepEqual(budgetCall.args[0].budget, {
-      max: 20,
-      currency: "CNY",
-      unit: "次任务",
-    });
-    const budgeted = await evalJs(`({
-      cards: document.querySelectorAll(".agent-recommend-card").length,
-      missing: document.getElementById("agent-recommend-missing")?.textContent ?? "",
-    })`);
-    assert.equal(budgeted.cards, 0);
-    assert.match(budgeted.missing, /费用未知/);
-    assert.match(budgeted.missing, /预算/);
-
-    await setValue("agent-recommend-task", "排查当前项目的构建错误，只修改必要文件");
-    await setValue("agent-recommend-budget", "");
-    await setValue("agent-recommend-budget-unit", "次任务");
-    await submitAndWait(recommendCount + 1);
-    recommendCount += 1;
-    const candidates = await evalJs(`({
-      cards: [...document.querySelectorAll(".agent-recommend-card")].map((card) => ({
-        id: card.dataset.candidateId,
-        text: card.textContent,
-        local: card.querySelector("[data-candidate-local]")?.textContent ?? "",
-      })),
-      copy: document.querySelectorAll("[data-agent-copy]").length,
-      overflow: document.querySelector(".agent-recommend-body").scrollWidth >
-        document.querySelector(".agent-recommend-body").clientWidth + 1,
-    })`);
-    assert.equal(candidates.cards.length, 5);
-    assert.equal(candidates.cards[0].id, "deepseek-harness", "已连接 Agent 应排在候选首位");
-    assert.equal(candidates.copy, 5);
-    assert.equal(candidates.overflow, false);
-    assert.match(candidates.cards[0].text, /可手动交接/);
-    assert.match(candidates.cards[0].text, /为什么可选/);
-    assert.match(candidates.cards[0].text, /当前已链接且已连接/);
-    assert.match(candidates.cards[0].text, /费用\s*未知/);
-    assert.match(candidates.cards[0].text, /DeepSeek Harness 项目仓库/);
-    assert.match(candidates.cards[0].local, /已启用灵坞接入并连接/);
-
-    const stamp = await evalJs(`window.__mock.status().roleStamp`);
-    const editedBrief = "手动改写的交接说明\n只复制这段原文，不要执行。";
-    await evalJs(`(() => {
-      const brief = document.querySelector('[data-agent-brief="deepseek-harness"]');
-      if (!brief) throw new Error("找不到可编辑任务说明");
-      brief.value = ${JSON.stringify(editedBrief)};
-      brief.dispatchEvent(new Event("input", { bubbles: true }));
-    })()`);
-    const copyButtonState = await evalJs(`(() => {
-      const button = document.querySelector('[data-agent-copy="deepseek-harness"]');
-      return { disabled: button?.disabled, cards: document.querySelectorAll(".agent-recommend-card").length };
-    })()`);
-    assert.equal(copyButtonState.disabled, false);
-    assert.equal(copyButtonState.cards, 5);
-    await evalJs(`document.querySelector('[data-agent-copy="deepseek-harness"]').click()`);
-    await waitCall("copyAgentTaskDraft", actionCountsBefore.copyAgentTaskDraft + 1);
-    const copyCall = (await callsOf("copyAgentTaskDraft")).at(-1);
-    assert.deepEqual(copyCall.args, [editedBrief, stamp]);
-    await waitFor(
-      `document.getElementById("agent-recommend-feedback")?.textContent.includes("未创建任务")`,
-    );
-    assert.match(
-      await evalJs(`document.getElementById("toast").textContent`),
-      /已复制任务说明；未创建任务，也未发送给 Agent/,
-    );
-    assert.deepEqual(
-      await evalJs(`window.__mock.status().agents`),
-      originalAgents,
-      "推荐与复制不应改变连接或启用状态",
-    );
-
-    await evalJs(`window.__mock.setBehavior({ legacyAgentCopyMissing: true })`);
-    await evalJs(`document.querySelector('[data-agent-copy="deepseek-harness"]').click()`);
-    await waitFor(
-      `document.getElementById("agent-recommend-feedback")?.textContent.includes("当前版本不支持复制")`,
-    );
-    assert.equal(
-      await evalJs(`(() => {
-        const button = document.querySelector('[data-agent-copy="deepseek-harness"]');
-        return {
-          disabled: button?.disabled,
-          busy: button?.getAttribute("aria-busy"),
-          readOnly: document.querySelector('[data-agent-brief="deepseek-harness"]')?.readOnly,
-        };
-      })()`).then((state) => state.disabled === false && state.busy === null && state.readOnly === false),
-      true,
-      "旧 preload 缺少复制接口时应降级提示，不锁死编辑区或按钮",
-    );
-    await evalJs(`window.__mock.setBehavior({ legacyAgentCopyMissing: false })`);
-
-    await evalJs(`(() => {
-      window.__mock.setBehavior({
-        holdAgentCopy: true,
-        agentCopyError: "模拟剪贴板失败",
-      });
-      document.querySelector('[data-agent-copy="deepseek-harness"]').click();
-      window.__mock.pushStatus({ agents: { enabled: false } });
-    })()`);
-    await waitFor(
-      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("接入插件已安装，当前未连接")`,
-    );
-    assert.equal(
-      await evalJs(`document.querySelector('[data-agent-copy="deepseek-harness"]')?.getAttribute("aria-busy")`),
-      "true",
-      "在途复制应先保持锁定，等待真实回执",
-    );
-    await evalJs(`window.__mock.releaseAgentCopy()`);
-    await waitFor(`document.getElementById("toast").textContent.includes("模拟剪贴板失败")`);
-    await waitFor(`document.querySelectorAll(".agent-recommend-card").length === 0`);
-    const failedCopyFeedback = await evalJs(
-      `document.getElementById("agent-recommend-feedback")?.textContent ?? ""`,
-    );
-    assert.match(failedCopyFeedback, /本机 Agent 接入状态已变化/);
-    assert.match(failedCopyFeedback, /重新推荐/);
-    assert.doesNotMatch(failedCopyFeedback, /已复制/, "复制失败不得被状态变化改写成已复制");
-    await evalJs(`window.__mock.setBehavior({ holdAgentCopy: false, agentCopyError: undefined })`);
-    assert.doesNotMatch(
-      await evalJs(`document.querySelector('[data-catalog-id="deepseek-harness"]').textContent`),
-      /已启用灵坞接入并连接/,
-    );
-    const disabledCatalog = await evalJs(`window.debug.getAgentCatalog()`);
-    const disabledDsh = disabledCatalog.items.find((item) => item.entry.id === "deepseek-harness");
-    assert.equal(disabledDsh.local.linked, false, "总闸关闭时残留 plugin.linked 不应生效");
-    assert.equal(disabledDsh.local.connected, false, "总闸关闭时残留 plugin.connected 不应生效");
-
-    await evalJs(`window.__mock.pushStatus({ agents: { enabled: true } })`);
-    await waitFor(
-      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("已启用灵坞接入并连接")`,
-    );
-    const linkedDisconnected = {
-      ...originalAgents,
-      plugins: originalAgents.plugins.map((plugin) =>
-        plugin.id === "deepseek-harness" ? { ...plugin, connected: false } : plugin,
-      ),
-    };
-    await evalJs(`window.__mock.pushStatus({ agents: ${JSON.stringify(linkedDisconnected)} })`);
-    await waitFor(
-      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("已启用灵坞接入，等待连接")`,
-    );
-    assert.doesNotMatch(
-      await evalJs(`document.querySelector('[data-catalog-id="deepseek-harness"]').textContent`),
-      /已启用灵坞接入并连接/,
-      "已链接但当前断连时，不应沿用旧目录的连接状态",
-    );
-    await evalJs(`window.__mock.pushStatus({ agents: ${JSON.stringify(originalAgents)} })`);
-    await waitFor(
-      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("已启用灵坞接入并连接")`,
-    );
-    const unlinkedAgents = { ...originalAgents, linkedAdapterId: null };
-    await evalJs(`window.__mock.pushStatus({ agents: ${JSON.stringify(unlinkedAgents)} })`);
-    await waitFor(
-      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("接入插件已安装，当前未连接")`,
-    );
-    const unlinkedCatalog = await evalJs(`window.debug.getAgentCatalog()`);
-    const unlinkedDsh = unlinkedCatalog.items.find((item) => item.entry.id === "deepseek-harness");
-    assert.equal(unlinkedDsh.local.linked, false, "未链接时残留 plugin.linked 不应生效");
-    assert.equal(unlinkedDsh.local.connected, false, "未链接时残留 plugin.connected 不应生效");
-    await submitAndWait(recommendCount + 1);
-    recommendCount += 1;
-    const unlinkedCandidate = await evalJs(`({
-      local: document.querySelector('[data-candidate-id="deepseek-harness"] [data-candidate-local]')?.textContent ?? "",
-      text: document.querySelector('[data-candidate-id="deepseek-harness"]')?.textContent ?? "",
-    })`);
-    assert.match(unlinkedCandidate.local, /接入插件已安装，当前未连接/);
-    assert.doesNotMatch(unlinkedCandidate.text, /当前已链接且已连接/);
-
-    await evalJs(`window.__mock.pushStatus({ agents: ${JSON.stringify(originalAgents)} })`);
-    await waitFor(
-      `document.querySelector('[data-catalog-id="deepseek-harness"]')?.textContent.includes("已启用灵坞接入并连接")`,
-    );
-
-    await submitAndWait(recommendCount + 1);
-    recommendCount += 1;
-    const oldRequest = (await callsOf("recommendAgents")).at(-1).args[0];
-    const oldStamp = await evalJs(`window.__mock.status().roleStamp`);
-    const oldBrief = "切换角色前的任务说明，不应被新角色复制。";
-    await evalJs(`(() => {
-      const brief = document.querySelector('[data-agent-brief="deepseek-harness"]');
-      brief.value = ${JSON.stringify(oldBrief)};
-      brief.dispatchEvent(new Event("input", { bubbles: true }));
-    })()`);
-
-    const activeInstance =
-      original.roleInstances.find((item) => item.active) ?? original.roleInstances[0];
-    const temporaryRole = {
-      ...activeInstance,
-      roleId: "role-recommend-switch",
-      packageName: "切换验证角色",
-      identityName: "切换验证数字人",
-      active: true,
-    };
-    const switchedRoles = {
-      roleInstances: [
-        ...original.roleInstances.map((item) => ({ ...item, active: false })),
-        temporaryRole,
-      ],
-      roleStamp: {
-        roleId: temporaryRole.roleId,
-        activationEpoch: oldStamp.activationEpoch + 1,
-        profileRevision: oldStamp.profileRevision,
-        runtimeNonce: oldStamp.runtimeNonce,
-      },
-      identity: {
-        ...original.identity,
-        roleId: temporaryRole.roleId,
-        packageId: temporaryRole.packageId,
-        characterName: temporaryRole.packageName,
-        name: temporaryRole.identityName,
-      },
-    };
-    await evalJs(`window.__mock.pushStatus(${JSON.stringify(switchedRoles)})`);
-    await waitFor(
-      `document.getElementById("agent-recommend-feedback")?.textContent.includes("数字人已切换")`,
-    );
-    const afterSwitch = await evalJs(`({
-      task: document.getElementById("agent-recommend-task").value,
-      resultsHidden: document.getElementById("agent-recommend-results").hidden,
-      cards: document.querySelectorAll(".agent-recommend-card").length,
-      catalog: document.querySelectorAll(".agent-catalog-card").length,
-    })`);
-    assert.equal(afterSwitch.task, "", "切人后应清空上一角色的任务说明");
-    assert.equal(afterSwitch.resultsHidden, true);
-    assert.equal(afterSwitch.cards, 0);
-    assert.equal(afterSwitch.catalog, 5, "切人不应清空公共目录");
-
-    const staleCopy = await evalJs(
-      `window.debug.copyAgentTaskDraft(${JSON.stringify(oldBrief)}, ${JSON.stringify(oldStamp)})`,
-    );
-    assert.equal(staleCopy.ok, false);
-    assert.match(staleCopy.message, /切换/);
-    const staleRecommend = await evalJs(`window.debug.recommendAgents(${JSON.stringify(oldRequest)})
-      .then(() => ({ ok: true }), (error) => ({ ok: false, message: String(error?.message ?? error) }))`);
-    assert.equal(staleRecommend.ok, false);
-    assert.match(staleRecommend.message, /切换/);
-
-    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
-      roleInstances: original.roleInstances,
-      roleStamp: original.roleStamp,
-      identity: original.identity,
-    })})`);
-    await waitFor(
-      `window.__mock.status().roleStamp?.roleId === ${JSON.stringify(original.roleStamp.roleId)}`,
-    );
-    assert.deepEqual(await evalJs(`window.__mock.status().agents`), originalAgents);
-
-    const profileCount = (await callsOf("recommendAgents")).length;
-    await setValue("agent-recommend-task", "修改角色设定前生成的交接说明");
-    await setValue("agent-recommend-handoff", "manual-handoff");
-    await submitAndWait(profileCount + 1);
-    const profileStamp = await evalJs(`window.__mock.status().roleStamp`);
-    const profileBrief = "设定变更前复制的任务说明，不应继续有效。";
-    await evalJs(`(() => {
-      const brief = document.querySelector('[data-agent-brief="deepseek-harness"]');
-      brief.value = ${JSON.stringify(profileBrief)};
-      brief.dispatchEvent(new Event("input", { bubbles: true }));
-    })()`);
-    const profileIdentityId = original.identity?.identityId ?? activeInstance.identityId;
-    assert.ok(profileIdentityId, "应有当前身份用于设定修订回归");
-    await evalJs(
-      `window.debug.updateIdentityProfile(${JSON.stringify(profileIdentityId)}, { description: "只读推荐设定修订验证" })`,
-    );
-    await waitFor(
-      `document.getElementById("agent-recommend-task").value === "" &&
-       document.querySelectorAll(".agent-recommend-card").length === 0 &&
-       window.__mock.status().roleStamp?.profileRevision === ${profileStamp.profileRevision + 1}`,
-    );
-    assert.match(
-      await evalJs(`document.getElementById("agent-recommend-feedback")?.textContent ?? ""`),
-      /设定已更新/,
-    );
-    const staleProfileCopy = await evalJs(
-      `window.debug.copyAgentTaskDraft(${JSON.stringify(profileBrief)}, ${JSON.stringify(profileStamp)})`,
-    );
-    assert.equal(staleProfileCopy.ok, false, "设定修订前的 roleStamp 不得继续复制草稿");
-    assert.match(staleProfileCopy.message, /切换/);
-    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
-      identity: original.identity,
-      identityProfiles: original.identityProfiles,
-      roleInstances: original.roleInstances,
-      roleStamp: original.roleStamp,
-    })})`);
-    await waitFor(
-      `window.__mock.status().roleStamp?.profileRevision === ${original.roleStamp.profileRevision}`,
-    );
-
-    const runtimeStamp = await evalJs(`window.__mock.status().roleStamp`);
-    const staleRuntimeBrief = "进程重启前生成的交接说明，不应继续有效。";
-    await setValue("agent-recommend-task", "模拟进程重启前的任务条件");
-    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
-      roleStamp: { ...runtimeStamp, runtimeNonce: "mock-runtime-2" },
-    })})`);
-    await waitFor(
-      `document.getElementById("agent-recommend-task").value === "" &&
-       window.__mock.status().roleStamp?.runtimeNonce === "mock-runtime-2"`,
-    );
-    assert.match(
-      await evalJs(`document.getElementById("agent-recommend-feedback")?.textContent ?? ""`),
-      /数字人已切换/,
-    );
-    const staleRuntimeCopy = await evalJs(
-      `window.debug.copyAgentTaskDraft(${JSON.stringify(staleRuntimeBrief)}, ${JSON.stringify(runtimeStamp)})`,
-    );
-    assert.equal(staleRuntimeCopy.ok, false, "进程级 nonce 变化前的 roleStamp 不得继续复制草稿");
-    assert.match(staleRuntimeCopy.message, /切换/);
-    await evalJs(`window.__mock.pushStatus(${JSON.stringify({ roleStamp: runtimeStamp })})`);
-    await waitFor(
-      `window.__mock.status().roleStamp?.runtimeNonce === ${JSON.stringify(runtimeStamp.runtimeNonce)}`,
-    );
-
-    assert.equal(
-      (await callsOf("setAgentLink")).length,
-      actionCountsBefore.setAgentLink,
-      "推荐与复制不应调用 Agent 连接",
-    );
-    assert.equal(
-      (await callsOf("setAgentsEnabled")).length,
-      actionCountsBefore.setAgentsEnabled,
-      "推荐与复制不应切换 Agent 总闸",
-    );
-    assert.equal(
-      (await callsOf("runAgentPluginAction")).length,
-      actionCountsBefore.runAgentPluginAction,
-      "推荐与复制不应调用插件动作",
-    );
-
-    await evalJs(`(() => {
-      const target = [...document.querySelectorAll(".agent-page-tabs .segmented-option")].find(
-        (item) => item.textContent.trim() === "接入",
-      );
-      if (!target) throw new Error("找不到接入标签");
-      target.click();
-    })()`);
-    await waitFor(`document.querySelector('[data-agent-pane="connect"]:not([hidden])')`);
-    await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
-  });
-
-  await step("Agent 委托记录在切换角色时舍弃旧响应并兼容旧 preload", async () => {
-    const original = await evalJs("window.__mock.status()");
-    const stamp = original.roleStamp;
-    const title = "原角色的委托标题";
-    const row = { title, status: "unknown", updatedAt: Date.now(), reconcileRequired: true };
-    const historyPane = '[data-agent-pane="work"]:not([hidden])';
-    const stateIs = (state) => `document.querySelector('${historyPane}')?.dataset.state === ${JSON.stringify(state)}`;
-    const refreshHistory = () => evalJs(`document.querySelector('[aria-label="刷新委托记录"]').click()`);
-    await evalJs(`window.__mock.setBehavior(${JSON.stringify({
-      workHistoryByRole: { [stamp.roleId]: [row] },
-      globalActiveWorkRuns: 1,
-    })})`);
-    await clickText(".agent-page-tabs", "委托记录");
-    await waitFor(stateIs("ready"));
-    assert.deepEqual((await callsOf("getWorkHistory")).at(-1).args, [stamp]);
-    assert.ok((await evalJs(`document.querySelector('[data-work-run="unknown"]')?.textContent`)).includes(title));
-
-    await evalJs("window.__mock.setBehavior({ holdWorkHistory: true })");
-    const readCount = (await callsOf("getWorkHistory")).length;
-    await refreshHistory();
-    await waitCall("getWorkHistory", readCount + 1);
-    await waitFor(stateIs("loading"));
-    assert.equal(await evalJs("document.querySelectorAll('[data-work-run]').length"), 0);
-
-    const temporaryRoleId = "role-work-switch";
-    const switchedStamp = { ...stamp, roleId: temporaryRoleId, activationEpoch: stamp.activationEpoch + 1 };
-    const temporaryRole = { ...original.roleInstances.find((role) => role.active), roleId: temporaryRoleId };
-    await evalJs(`window.__mock.setBehavior({ holdWorkHistory: false })`);
-    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
-      roleStamp: switchedStamp,
-      roleInstances: [...original.roleInstances.map((role) => ({ ...role, active: false })), temporaryRole],
-      identity: { ...original.identity, roleId: temporaryRoleId },
-    })})`);
-    await waitFor(stateIs("empty"));
-    assert.deepEqual((await callsOf("getWorkHistory")).at(-1).args, [switchedStamp]);
-    const afterLate = await evalJs(`(async () => {
-      window.__mock.releaseWorkHistory();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      const pane = document.querySelector('${historyPane}');
-      return { state: pane.dataset.state, text: pane.textContent, rows: pane.querySelectorAll('[data-work-run]').length };
-    })()`);
-    assert.equal(afterLate.state, "empty");
-    assert.equal(afterLate.rows, 0);
-    assert.ok(!afterLate.text.includes(title));
-
-    await evalJs("window.__mock.setBehavior({ legacyWorkHistoryMissing: true })");
-    await refreshHistory();
-    await waitFor(stateIs("unavailable"));
-    assert.match(await evalJs('document.getElementById("work-history-status")?.textContent ?? ""'), /当前版本/);
-    await clickText(".agent-page-tabs", "接入");
-    await evalJs("window.__mock.setBehavior({ legacyWorkHistoryMissing: false, workHistoryByRole: {}, globalActiveWorkRuns: 0 })");
-    await evalJs(`window.__mock.pushStatus(${JSON.stringify({
-      roleStamp: stamp,
-      roleInstances: original.roleInstances,
-      identity: original.identity,
-    })})`);
   });
 
   await step("Agent 接入：专属图标、会话隔离、审批与插件动作", async () => {
@@ -5509,10 +5313,32 @@ try {
     await clickText(".plugin-body", "返回插件列表");
     await waitFor(`document.querySelectorAll(".agent-link-card").length === 3`);
 
-    await evalJs(`document.querySelector(".agent-hero .switch").click()`);
-    await waitCall("setAgentsEnabled");
-    await waitFor(`window.__mock.status().agents.enabled === false`);
-    await waitFor(`document.querySelector(".plugin-body").textContent.includes("总闸已关闭")`);
+    const retiredAgentUi = await evalJs(`({
+      tabs: document.querySelectorAll(".agent-page-tabs .segmented-option").length,
+      recommendPane: document.querySelector('[data-agent-pane="recommend"]'),
+      workPane: document.querySelector('[data-agent-pane="work"]'),
+      text: document.querySelector(".view-plugins").textContent,
+    })`);
+    assert.equal(retiredAgentUi.tabs, 0);
+    assert.equal(retiredAgentUi.recommendPane, null);
+    assert.equal(retiredAgentUi.workPane, null);
+    assert.doesNotMatch(retiredAgentUi.text, /帮我选|委托记录/);
+    assert.equal((await callsOf("getWorkHistory")).length, 0);
+
+    const agentsToggleCallsBefore = (await callsOf("setAgentsEnabled")).length;
+    await evalJs(`(() => {
+      const button = [...document.querySelectorAll(".agent-hero button")]
+        .find((item) => item.textContent.includes("权限设置"));
+      if (!button) throw new Error("找不到 Agent 权限设置入口");
+      button.click();
+    })()`);
+    await waitFor(`document.querySelector(".view-settings:not([hidden])")`);
+    await waitFor(`document.getElementById("settings-tab-permissions").getAttribute("aria-selected") === "true"`);
+    assert.equal(
+      (await callsOf("setAgentsEnabled")).length,
+      agentsToggleCallsBefore,
+      "Agent 页只展示状态与权限入口，不应直接切换总闸",
+    );
   });
 
   await step("设置更新状态：needs-install 引导打开目录、needs-restart 走应用更新", async () => {

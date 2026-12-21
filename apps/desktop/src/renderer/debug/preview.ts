@@ -16,6 +16,7 @@ import type {
   AgentRecommendationResult,
   AgentSessionSummary,
   CharacterScaffoldInput,
+  ChatVisionBlockCode,
   AppUpdateStatus,
   CharacterView,
   CharacterSummary,
@@ -399,6 +400,9 @@ function initialStatus(
       updateCheck: true,
       updateBehavior: "download",
       deviceId: "preview",
+      proactive: true,
+      permissions: { screenObservation: true },
+      agents: { enabled: true, linkedAdapterId: null, adapters: {} },
     },
     autostartEffective: false,
     update: {
@@ -536,15 +540,15 @@ function initialStatus(
         },
         {
           id: "window.authorized",
-          name: "已授权窗口",
+          name: "当前屏幕",
           kind: "window",
           category: "extension",
           layer: "mcp",
           provider: "lingwu-window · 官方 MCP 网关",
-          description: "查看当前数字人授权的窗口或整屏画面；可在对话中按轮附带，也可由主动观察节点调用。",
+          description: "在设置 → 权限开启后，可按轮查看当前主显示器，或由主动陪伴机会读取屏幕；画面只在内存中。",
           status: "ready",
-          detail: "已接入，只截指定窗口，不退回整屏",
-          requiresAuthorization: true,
+          detail: "已接入，由统一权限控制，按轮或按次读取",
+          requiresAuthorization: false,
           interfaceName: "lumi.source.window@1",
         },
         {
@@ -718,8 +722,8 @@ function initialStatus(
             label: "对话查看屏幕",
             mode: "on-demand",
             state: "blocked",
-            source: "当前数字人的观察授权 · 当前模型绑定",
-            detail: "本轮无法附带任何窗口或整屏画面。",
+            source: "设置 → 权限中的屏幕观察 · 当前主显示器 · 按轮读取",
+            detail: "本轮无法附带屏幕画面。",
             reason: "对话看图能力尚未完成测试；请先在设置 → 模型完成对应检查。",
           },
           {
@@ -740,8 +744,8 @@ function initialStatus(
           },
           {
             id: "unauthorized-screen",
-            label: "未授权或未选中的屏幕与窗口",
-            reason: "没有当前角色、当前模型唯一匹配的授权时不会截图；窗口授权不会放宽成整屏，失败后也不换目标。",
+            label: "未开启或未成功读取的屏幕",
+            reason: "屏幕观察关闭、系统未授权、模型未通过看图测试或捕获失败时不会截图，也不会改读其他来源或重试。",
           },
           {
             id: "agent-raw",
@@ -756,7 +760,7 @@ function initialStatus(
           {
             id: "extensions",
             label: "应用标题、网页正文与其他扩展来源",
-            reason: "应用与网页只读适配器尚未接入对话；不会静默抓取窗口文字或网页，只能查看你为本轮授权的那一张画面。",
+            reason: "应用与网页只读适配器尚未接入对话；不会静默抓取窗口文字或网页，只能读取本轮明确开启的当前屏幕。",
           },
         ],
         nextAction: {
@@ -788,12 +792,12 @@ function initialStatus(
         },
         {
           id: "window.observe",
-          label: "观察已授权窗口",
+          label: "观察当前屏幕",
           kind: "observe",
-          description: "可在对话中按轮查看，也可由主动观察节点调用；只截取当前数字人已授权的唯一目标。",
+          description: "可在设置 → 权限开启后按轮查看，或由主动陪伴机会调用；画面只在内存中，不进入历史。",
           origin: "mcp",
-          component: "观察授权守卫",
-          requiresAuthorization: true,
+          component: "屏幕观察守卫",
+          requiresAuthorization: false,
           available: true,
         },
       ],
@@ -830,7 +834,7 @@ function initialStatus(
         at: now - 45_000,
         ok: true,
         actionId: "window.observe",
-        reason: "刚回到桌面，且对授权窗口有好奇心",
+        reason: "刚回到桌面，且想看看当前屏幕",
         summary: "它刚刚想看看你在做什么",
       },
     },
@@ -870,7 +874,7 @@ function initialStatus(
           at: now - 10_000,
           stage: "observe",
           status: "success",
-          title: "观察已授权窗口",
+          title: "观察当前屏幕",
           detail: "代码编辑器 · 正在编辑 README",
           targetName: "README.md — VS Code",
         },
@@ -881,7 +885,7 @@ function initialStatus(
           label: "观察",
           enabled: true,
           detail: "full",
-          source: "系统事实 + 已授权窗口",
+          source: "系统事实 + 当前屏幕",
           input: "当前事实、有效期与授权",
           output: "短期观察摘要",
           description: "看见机会与可用的上下文，不保存成长期记忆。",
@@ -1177,7 +1181,7 @@ export function createPreviewBridge(): PreviewBridge {
       personaType: role?.personaType || "—",
       identityName: role?.identityName,
       identityTitle: status.identity?.title,
-      info: ["当前时间", "窗口授权 1 次可用", "模型连通正常"],
+      info: ["当前时间", "屏幕观察已开启", "模型连通正常"],
     };
   };
   const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1244,23 +1248,39 @@ export function createPreviewBridge(): PreviewBridge {
     roleId?: string;
   }[] = [];
   const previewChatVision = () => {
-    const role = activeRole();
-    const authorizations = previewAuthorizations.filter(
-      (item) =>
-        item.status === "available" &&
-        item.actionId === "window.observe" &&
-        (!item.roleId || item.roleId === role?.roleId),
-    );
+    const screenObservation = status.settings.permissions?.screenObservation !== false;
+    const visionReady = status.model?.capabilities.vision.status === "verified";
+    const screenPermission = status.capabilities?.window.screenPermission ?? "unknown";
+    const systemAllowed =
+      status.capabilities?.window.captureReady === true &&
+      (screenPermission === "granted" || screenPermission === "not-required");
+    const ready = screenObservation && systemAllowed && visionReady;
+    const blockedCode: ChatVisionBlockCode | undefined = !screenObservation
+      ? "permission_disabled"
+      : !visionReady
+        ? "vision_unverified"
+        : !systemAllowed
+          ? "screen_permission"
+          : undefined;
+    const blockedMessage = !screenObservation
+      ? "屏幕观察权限已在设置 → 权限中关闭；开启后才能查看屏幕。"
+      : !visionReady
+        ? "对话看图能力尚未完成测试；请先在设置 → 模型完成对应检查。"
+        : !systemAllowed
+          ? "系统屏幕录制权限未开启；请到设置 → 权限打开系统设置。"
+          : undefined;
     return {
-      visionReady: status.model?.capabilities.vision.status === "verified",
-      authorizationReady: authorizations.length > 0,
-      targetNames: authorizations.map((item) =>
-        item.scope === "screen"
-          ? item.target === "screen:all"
-            ? "整屏（自动取首块可捕获屏幕）"
-            : "整屏（主显示器）"
-          : item.targetName ?? "预览窗口",
-      ),
+      authorizationId: screenObservation && systemAllowed ? "preview-screen-primary" : undefined,
+      visionReady,
+      authorizationReady: screenObservation && systemAllowed,
+      targetNames: screenObservation && systemAllowed ? ["整屏（主显示器）"] : [],
+      ready,
+      captureReady: systemAllowed,
+      screenPermission,
+      authorizationCount: ready ? 1 : 0,
+      targetScope: "screen" as const,
+      blockedCode,
+      blockedMessage,
     };
   };
 
@@ -1348,11 +1368,12 @@ export function createPreviewBridge(): PreviewBridge {
       const text = typeof input === "string" ? input : input.text;
       const includeScreen = typeof input === "object" && input.includeScreen === true;
       const screen = previewChatVision();
-      if (includeScreen && !screen.visionReady) {
-        return { ok: false, code: "vision_required", message: "预览模式需要先完成看图测试" };
-      }
-      if (includeScreen && !screen.authorizationReady) {
-        return { ok: false, code: "no_authorization", message: "预览模式没有可用的页面授权" };
+      if (includeScreen && !screen.ready) {
+        return {
+          ok: false,
+          code: screen.blockedCode ?? "vision_required",
+          message: screen.blockedMessage ?? "预览模式暂时无法查看屏幕",
+        };
       }
       const at = Date.now();
       const context = activeRoleContext();
@@ -1708,6 +1729,20 @@ export function createPreviewBridge(): PreviewBridge {
         ...status,
         settings: { ...status.settings, proactive: on },
         proactive: { enabled: on, paused: false, intervalMin: status.proactive?.intervalMin ?? 0 },
+      };
+      emit();
+      return snapshot();
+    },
+    async setScreenObservation(on: boolean) {
+      status = {
+        ...status,
+        settings: {
+          ...status.settings,
+          permissions: {
+            ...status.settings.permissions,
+            screenObservation: on,
+          },
+        },
       };
       emit();
       return snapshot();

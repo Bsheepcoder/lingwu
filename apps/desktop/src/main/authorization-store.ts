@@ -32,6 +32,7 @@ import {
 } from "@desktop-pet/core";
 
 import { writeFileAtomic } from "./atomic-file";
+import { SCREEN_TARGET_PRIMARY } from "./window-sources";
 
 const FORMAT = "lingwu-authorizations";
 const VERSION = 1;
@@ -68,6 +69,13 @@ export interface ConsumeAuthorizationInput {
   actionId: string;
   /** 方案里记录的 revision；不匹配说明授权已经被换过。 */
   revision?: number;
+}
+
+export interface SyncManagedScreenObservationInput {
+  characterId?: string;
+  modelTarget?: string;
+  enabled: boolean;
+  allowProactive?: boolean;
 }
 
 export type ConsumeAuthorizationResult =
@@ -228,6 +236,89 @@ export class AuthorizationStore {
         changed = true;
       }
       return { result: undefined, changed };
+    });
+  }
+
+  /**
+   * 产品级屏幕权限的授权投影。
+   *
+   * 设置页不再让用户逐窗口授权：权限开启时，仅为当前角色与模型维护一份
+   * `screen:primary` 持续授权；关闭、换角色或换模型时立即让旧授权失效。
+   * 这里仍保留完整的落盘、revision 与模型绑定校验，避免绕过观察网关。
+   */
+  async syncManagedScreenObservation(
+    input: SyncManagedScreenObservationInput,
+  ): Promise<OneTimeAuthorization | undefined> {
+    return this.mutate((items) => {
+      const now = this.now();
+      const enabled = Boolean(
+        input.enabled &&
+        input.characterId?.trim() &&
+        input.modelTarget?.trim(),
+      );
+      const matches = (item: OneTimeAuthorization): boolean =>
+        enabled &&
+        item.characterId === input.characterId?.trim() &&
+        item.actionId === "window.observe" &&
+        item.target === SCREEN_TARGET_PRIMARY &&
+        item.scope === "screen" &&
+        item.usage === "standing" &&
+        item.modelTarget === input.modelTarget?.trim() &&
+        (input.allowProactive !== true || item.allowProactive === true);
+
+      let chosenId: string | undefined;
+      let changed = false;
+      const available = [...items.values()]
+        .filter((item) => item.actionId === "window.observe" && this.refresh(item).status === "available")
+        .sort((left, right) => right.issuedAt - left.issuedAt || left.id.localeCompare(right.id));
+      for (const item of available) {
+        const fresh = this.refresh(item);
+        if (!chosenId && matches(fresh)) {
+          chosenId = fresh.id;
+          continue;
+        }
+        items.set(fresh.id, {
+          ...fresh,
+          status: "expired",
+          revision: fresh.revision + 1,
+        });
+        changed = true;
+      }
+
+      if (chosenId) {
+        const current = this.refresh(items.get(chosenId)!);
+        if (current.expiresAt - now > 6 * 60 * 60_000) {
+          return { result: { ...current }, changed };
+        }
+        const renewed: OneTimeAuthorization = {
+          ...current,
+          expiresAt: now + DEFAULT_STANDING_TTL_MS,
+          revision: current.revision + 1,
+        };
+        items.set(current.id, renewed);
+        return { result: { ...renewed }, changed: true };
+      }
+
+      if (!enabled) return { result: undefined, changed };
+
+      const characterId = input.characterId!.trim();
+      const modelTarget = input.modelTarget!.trim();
+      const authorization: OneTimeAuthorization = {
+        id: `auth-${randomUUID()}`,
+        revision: 1,
+        characterId,
+        actionId: "window.observe",
+        target: SCREEN_TARGET_PRIMARY,
+        issuedAt: now,
+        expiresAt: now + DEFAULT_STANDING_TTL_MS,
+        status: "available",
+        usage: "standing",
+        scope: "screen",
+        modelTarget,
+        ...(input.allowProactive === true ? { allowProactive: true } : {}),
+      };
+      items.set(authorization.id, authorization);
+      return { result: { ...authorization }, changed: true };
     });
   }
 

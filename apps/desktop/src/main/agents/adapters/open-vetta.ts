@@ -203,6 +203,7 @@ export class OpenVettaAdapter implements AgentAdapter {
       displayName: this.displayName,
       available: true,
       running: this.running,
+      connected: connected,
       ...(this.lastError ? { lastError: this.lastError } : {}),
       detail,
       sessions: [...this.sessions.values()],

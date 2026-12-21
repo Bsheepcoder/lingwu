@@ -96,6 +96,8 @@ const bridge: DebugBridge = {
   bindRolePackage: (roleId: string, packageId: string) =>
     ipcRenderer.invoke("roles:bind-package", roleId, packageId) as Promise<DebugStatus>,
   setProactive: (on: boolean) => ipcRenderer.invoke("settings:proactive", on) as Promise<DebugStatus>,
+  setScreenObservation: (on: boolean) =>
+    ipcRenderer.invoke("settings:screen-observation", on) as Promise<DebugStatus>,
   setProactiveInterval: (minutes: number) =>
     ipcRenderer.invoke("settings:proactive-interval", minutes) as Promise<DebugStatus>,
   setProactivePaused: (paused, expected) =>

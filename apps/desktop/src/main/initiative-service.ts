@@ -429,7 +429,7 @@ export class InitiativeService {
           : situation,
         this.deps.proposalSource, controller.signal, valid);
       if (!valid()) return { ok: false, reason: "stale" };
-      if (!proposed.ok) return { ok: false, reason: proposed.code };
+      if (!proposed.ok) return { ok: false, reason: proposed.code, summary };
       const { decision, context } = proposed;
       this.recordDecision(decision, round);
       if (!valid()) return { ok: false, reason: "stale" };

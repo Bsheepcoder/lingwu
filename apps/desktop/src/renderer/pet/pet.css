@@ -337,6 +337,7 @@ body.composer-open .pet-bubble {
   align-items: center;
   gap: 6px;
   overflow: hidden;
+  min-width: 0;
   font-weight: 600;
   letter-spacing: 0.01em;
   text-overflow: ellipsis;
@@ -351,6 +352,43 @@ body.composer-open .pet-bubble {
   border-radius: 50%;
   background: currentColor;
   opacity: 0.7;
+}
+
+.pet-bubble[data-agent="true"] .pet-bubble-title::before {
+  display: none;
+}
+
+.pet-bubble-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg, #fff) 14%, transparent);
+}
+
+.pet-bubble-icon[hidden],
+.pet-bubble-source[hidden] {
+  display: none;
+}
+
+.pet-bubble-source {
+  flex: none;
+  color: var(--fg, rgba(244, 240, 231, 0.92));
+  font-weight: 650;
+}
+
+.pet-bubble-source::after {
+  content: "·";
+  margin-left: 6px;
+  color: var(--muted, rgba(244, 240, 231, 0.52));
+  font-weight: 400;
+}
+
+.pet-bubble-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pet-bubble[data-tone="accent"] .pet-bubble-title::before {

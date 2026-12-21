@@ -567,6 +567,63 @@ test("Agent 已配置但插件未安装时使用插件名称，并能识别组�
   assert.match(source(missingOverview, "agent").reason, /未启用或未注册/);
 });
 
+test("open-vetta 接收器运行但 Agent 侧未握手时，不展示为已连接或活跃", () => {
+  const base = agentStatus({
+    linkedAdapterId: "open-vetta",
+    focusKey: "open-vetta:s1",
+    adapters: [{
+      id: "open-vetta",
+      displayName: "open-vetta",
+      enabled: true,
+      available: true,
+      running: true,
+    }],
+    sessions: [{
+      key: "open-vetta:s1",
+      adapterId: "open-vetta",
+      label: "vetta-demo",
+      state: "working",
+      confidence: "observed",
+      updatedAt: NOW - 1_000,
+      evidence: "工具 x1",
+      active: true,
+    }],
+    plugins: [{
+      id: "open-vetta",
+      name: "open-vetta",
+      kind: "reporter",
+      summary: "主动上报",
+      install: { type: "prompt" },
+      installed: false,
+      connected: false,
+      linked: true,
+      available: true,
+      running: true,
+      status: "等待 Agent 侧插件握手",
+      sessions: [],
+      actions: [],
+    }],
+  });
+  const disconnected = buildChatContextOverview(healthyInput({ agents: base }));
+  assert.equal(disconnected.agentState, "stopped");
+  assert.equal(disconnected.agentName, "open-vetta");
+  assert.equal(disconnected.activeSessionCount, undefined);
+  assert.equal(source(disconnected, "agent").state, "blocked");
+  assert.match(source(disconnected, "agent").reason, /尚未完成握手/);
+  assert.equal(disconnected.nextAction.view, "plugins");
+
+  const handshaken = buildChatContextOverview(healthyInput({
+    agents: {
+      ...base,
+      plugins: base.plugins.map((plugin) => ({ ...plugin, installed: true, connected: true })),
+    },
+  }));
+  assert.equal(handshaken.agentState, "active");
+  assert.equal(handshaken.activeSessionCount, 1);
+  assert.equal(source(handshaken, "agent").state, "included");
+  assert.match(source(handshaken, "agent").detail, /open-vetta：正在执行 · vetta-demo/);
+});
+
 test("文字已验证但看图未验证时必须阻断对话看图，不能报告 ready", () => {
   const input = healthyInput({
     model: model({
@@ -625,7 +682,7 @@ test("对话看图逐个报告系统权限、捕获层与观察授权问题", ()
     },
   });
   assert.equal(inspectChatVision(noResult).blockedCode, "observation_unavailable");
-  assert.match(inspectChatVision(noResult).blockedMessage, /尚未返回观察授权检查结果/);
+  assert.match(inspectChatVision(noResult).blockedMessage, /尚未返回屏幕权限检查结果/);
 
   const none = healthyInput({
     vision: {
@@ -639,7 +696,31 @@ test("对话看图逐个报告系统权限、捕获层与观察授权问题", ()
   assert.equal(noneInspection.blockedCode, "no_authorization");
   assert.equal(noneInspection.authorizationReady, false);
   assert.deepEqual(noneInspection.targetNames, []);
-  assert.match(source(buildChatContextOverview(none), "screen").reason, /尚未为当前数字人授权观察目标/);
+  assert.match(source(buildChatContextOverview(none), "screen").reason, /设置 → 权限.*重新开启/);
+
+  const permissionDisabled = healthyInput({
+    vision: {
+      inspection: inspection("chat", {
+        ready: false,
+        reason: "permission_disabled",
+        eligible: [],
+        authorization: null,
+      }),
+      targetNames: [],
+      captureReady: true,
+      screenPermission: "granted",
+    },
+  });
+  const disabledInspection = inspectChatVision(permissionDisabled);
+  assert.equal(disabledInspection.blockedCode, "permission_disabled");
+  assert.match(disabledInspection.blockedMessage, /设置 → 权限/);
+  const disabledOverview = buildChatContextOverview(permissionDisabled);
+  assert.match(source(disabledOverview, "screen").reason, /设置 → 权限/);
+  assert.deepEqual(disabledOverview.nextAction, {
+    label: "打开权限设置",
+    view: "settings",
+    section: "permissions",
+  });
 
   const mismatch = healthyInput({
     vision: {
@@ -656,7 +737,7 @@ test("对话看图逐个报告系统权限、捕获层与观察授权问题", ()
     },
   });
   assert.equal(inspectChatVision(mismatch).blockedCode, "model_mismatch");
-  assert.match(source(buildChatContextOverview(mismatch), "screen").reason, /旧模型或缺少模型绑定/);
+  assert.match(source(buildChatContextOverview(mismatch), "screen").reason, /仍绑定旧模型.*设置 → 权限/);
 
   const multipleGrant = authorization({ id: "auth-2", target: "window:2", targetName: "邮件" });
   const multiple = healthyInput({
@@ -674,7 +755,7 @@ test("对话看图逐个报告系统权限、捕获层与观察授权问题", ()
   assert.equal(multipleInspection.blockedCode, "multiple_authorizations");
   assert.equal(multipleInspection.authorizationReady, false);
   assert.equal(multipleInspection.authorizationCount, 2);
-  assert.match(source(buildChatContextOverview(multiple), "screen").reason, /有 2 个匹配当前模型的目标/);
+  assert.match(source(buildChatContextOverview(multiple), "screen").reason, /屏幕观察状态异常.*设置 → 权限/);
 
   const gatewayNoRole = healthyInput({
     vision: {
@@ -703,8 +784,8 @@ test("主动观察分别报告关闭、暂停、结构化/视觉未验证、隐�
   });
   const disabledSource = source(buildChatContextOverview(disabled), "proactive-screen");
   assert.equal(disabledSource.state, "blocked");
-  assert.match(disabledSource.reason, /在「能力 → 主动性」开启/);
-  assert.match(disabledSource.reason, /允许角色主动行动/);
+  assert.match(disabledSource.reason, /在「设置 → 权限」开启/);
+  assert.match(disabledSource.reason, /主动陪伴/);
 
   const disabledWithModelGap = healthyInput({
     model: model({
@@ -812,7 +893,7 @@ test("主动观察遇到权限、授权不匹配或非持续授权时给出对�
       inspection: undefined,
     },
   });
-  assert.match(source(buildChatContextOverview(noInspection), "proactive-screen").reason, /未返回观察授权检查结果/);
+  assert.match(source(buildChatContextOverview(noInspection), "proactive-screen").reason, /未返回屏幕权限检查结果/);
 
   const noAuthorization = healthyInput({
     proactive: {
@@ -826,9 +907,25 @@ test("主动观察遇到权限、授权不匹配或非持续授权时给出对�
     },
   });
   const noAuthOverview = buildChatContextOverview(noAuthorization);
-  assert.match(source(noAuthOverview, "proactive-screen").reason, /没有可用于主动观察的持续授权目标/);
-  assert.equal(noAuthOverview.nextAction.label, "处理屏幕授权");
-  assert.equal(noAuthOverview.nextAction.section, "authorization");
+  assert.match(source(noAuthOverview, "proactive-screen").reason, /没有可用于主动观察的屏幕权限/);
+  assert.equal(noAuthOverview.nextAction.label, "检查屏幕权限");
+  assert.equal(noAuthOverview.nextAction.section, "permissions");
+
+  const permissionDisabled = healthyInput({
+    proactive: {
+      ...healthyInput().proactive,
+      inspection: inspection("proactive", {
+        ready: false,
+        reason: "permission_disabled",
+        eligible: [],
+        authorization: null,
+      }),
+    },
+  });
+  const permissionDisabledOverview = buildChatContextOverview(permissionDisabled);
+  assert.match(source(permissionDisabledOverview, "proactive-screen").reason, /设置 → 权限/);
+  assert.equal(permissionDisabledOverview.nextAction.label, "打开权限设置");
+  assert.equal(permissionDisabledOverview.nextAction.section, "permissions");
 
   const proactiveMismatch = healthyInput({
     proactive: {
@@ -842,7 +939,7 @@ test("主动观察遇到权限、授权不匹配或非持续授权时给出对�
       }),
     },
   });
-  assert.match(source(buildChatContextOverview(proactiveMismatch), "proactive-screen").reason, /不是持续授权/);
+  assert.match(source(buildChatContextOverview(proactiveMismatch), "proactive-screen").reason, /未允许主动观察.*设置 → 权限/);
 
   const multiple = healthyInput({
     proactive: {
@@ -853,7 +950,7 @@ test("主动观察遇到权限、授权不匹配或非持续授权时给出对�
       }),
     },
   });
-  assert.match(source(buildChatContextOverview(multiple), "proactive-screen").reason, /主动观察要求只保留一个明确目标/);
+  assert.match(source(buildChatContextOverview(multiple), "proactive-screen").reason, /屏幕观察状态异常.*设置 → 权限/);
 });
 
 test("主动观察就绪时区分仅回桌面触发与定时触发，截图范围保持清晰", () => {

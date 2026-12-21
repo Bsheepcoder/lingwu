@@ -35,6 +35,7 @@ import type {
   LifecycleObserverPreference,
   LifecycleObserverPreferences,
   LifecycleObserverStage,
+  PermissionSettings,
 } from "../shared/ipc";
 
 /** 100% 的基准：技术底线的测量口径（7.2 待机 CPU <2% 就是这个尺寸下量的）。 */
@@ -46,6 +47,9 @@ export const SCALE_DEFAULT = 50;
 const THEMES: readonly ThemePref[] = ["auto", "light", "dark"];
 const SKINS: readonly SkinPref[] = ["jade", "dusk", "blossom", "tide", "violet", "silver"];
 const PATTERNS: readonly PatternPref[] = ["none", "dots", "grid", "waves", "diagonal", "aurora"];
+export const DEFAULT_PERMISSIONS: PermissionSettings = {
+  screenObservation: true,
+};
 
 export function isThemePref(v: unknown): v is ThemePref {
   return typeof v === "string" && (THEMES as readonly string[]).includes(v);
@@ -158,6 +162,16 @@ export function normalizeAgents(v: unknown): AgentSettings {
   return { enabled, linkedAdapterId: linked, adapters: mirrorAgentAdapters(linked, oldAdapters) };
 }
 
+/** 权限项缺省一律开启；只有用户明确关闭才保持关闭。 */
+export function normalizePermissions(v: unknown): PermissionSettings {
+  const raw = v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Partial<PermissionSettings>)
+    : undefined;
+  return {
+    screenObservation: raw?.screenObservation !== false,
+  };
+}
+
 function normalizeCharacterUpdateSources(v: unknown): Record<string, string> | undefined {
   if (!v || typeof v !== "object") return undefined;
   const out: Record<string, string> = {};
@@ -212,8 +226,9 @@ const DEFAULTS: PanelSettings = {
   updateCheck: true,
   updateBehavior: "download",
   autoPlay: true,
-  proactive: false,
+  proactive: true,
   proactiveIntervalMin: 0,
+  permissions: DEFAULT_PERMISSIONS,
   agents: { enabled: true, linkedAdapterId: null, adapters: {} },
   appAutoUpdate: true,
 };
@@ -319,6 +334,7 @@ export class SettingsStore {
       characterUpdateSources: normalizeCharacterUpdateSources(raw.characterUpdateSources),
       autoPlay: typeof raw.autoPlay === "boolean" ? raw.autoPlay : DEFAULTS.autoPlay,
       proactive: typeof raw.proactive === "boolean" ? raw.proactive : DEFAULTS.proactive,
+      permissions: normalizePermissions(raw.permissions),
       proactiveIntervalMin:
         typeof raw.proactiveIntervalMin === "number" &&
         Number.isFinite(raw.proactiveIntervalMin)
@@ -470,6 +486,16 @@ export class SettingsStore {
   /** 启动后自动检查应用本体更新。 */
   setProactive(on: boolean): PanelSettings {
     this.data.proactive = on;
+    this.schedule();
+    return this.all();
+  }
+
+  /** 屏幕观察权限：关闭后对话与主动链路都不会再取得画面。 */
+  setScreenObservation(on: boolean): PanelSettings {
+    this.data.permissions = {
+      ...normalizePermissions(this.data.permissions),
+      screenObservation: on,
+    };
     this.schedule();
     return this.all();
   }

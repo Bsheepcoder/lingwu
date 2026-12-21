@@ -12,15 +12,11 @@ import type {
   AgentPluginView,
   AgentSessionSummary,
   AppearancePatch,
-  AuthorizationView,
   CapabilityOverview,
   CharacterView,
   ChatView,
   IdentityView,
-  ObservationView,
-  ProactiveStatus,
   CharacterSummary,
-  CharacterUpdateBehavior,
   CharacterUpdateEntry,
   DebugBridge,
   DebugStatus,
@@ -33,7 +29,6 @@ import type {
   PatternPref,
   SceneView,
   UnifiedState,
-  WindowSourceView,
 } from "../../shared/ipc";
 import {
   DEFAULT_APPEARANCE,
@@ -76,14 +71,12 @@ import {
 } from "./components";
 import { parseRepoAddress, repoAddressOf } from "../../shared/repo-address";
 import { desktopBounds, type PetPresence } from "../../shared/perception";
-import { createAgentRecommendView } from "./agent-recommend-view";
 import { createLibraryView as createLibraryViewImpl } from "./library-view";
 import {
   modelRequiresCredential,
   type ModelListEntry,
 } from "../../shared/model";
 import { createTypewriter } from "./typewriter";
-import { createWorkHistoryView } from "./work-history-view";
 
 export interface ViewContext {
   bridge: DebugBridge;
@@ -854,17 +847,17 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   const observeSummary = h("p", {
     id: "p-observe-summary",
     class: "lifecycle-now-title",
-    text: "还没有观察授权",
+    text: "尚未读取屏幕观察状态",
   });
   const observeSource = h("p", {
     id: "p-observe-source",
     class: "lifecycle-now-note",
-    text: "系统事实默认可用；窗口需要你授予一次机会。",
+    text: "系统事实默认可用；屏幕观察由「设置 → 权限」统一控制。",
   });
   const observeTools = h("p", {
     id: "p-observe-tools",
     class: "lifecycle-tool-line",
-    text: "系统事实 0 · 窗口授权 0 · 视觉模型未就绪",
+    text: "系统事实 0 · 屏幕观察未就绪 · 视觉模型未就绪",
   });
   observeNow.append(observeNowHead, observeSummary, observeSource, observeTools);
 
@@ -889,9 +882,9 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       onClick: () => ctx.go("settings", "model"),
     }),
     button({
-      label: "能力授权",
+      label: "权限设置",
       variant: "link",
-      onClick: () => ctx.go("capabilities", "authorization"),
+      onClick: () => ctx.go("settings", "permissions"),
     }),
   );
   modelNow.append(modelNowHead, modelNowTitle, modelNowPersona, modelNowFoot);
@@ -925,6 +918,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     note: HTMLElement;
     action: HTMLButtonElement;
     actionLabel: HTMLSpanElement;
+    setTarget: (target: ReadinessAction, section?: string) => void;
   }
   const readinessCard = h("section", {
     class: "readiness-card",
@@ -952,7 +946,10 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     title: string,
     actionText: string,
     target: ReadinessAction,
+    section?: string,
   ): ReadinessItem => {
+    let nextTarget = target;
+    let nextSection = section;
     const el = h("article", {
       class: "readiness-item",
       dataset: { readiness: id, state: "checking" },
@@ -965,26 +962,46 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       id: `p-ready-${id}-action`,
       label: actionText,
       variant: "link",
-      onClick: () =>
-        ctx.go(
-          target,
-          target === "settings"
-            ? "model"
-            : target === "library"
-              ? "digital-humans"
-              : "authorization",
-        ),
+      onClick: () => ctx.go(nextTarget, nextSection),
     });
     const actionLabel = action.querySelector<HTMLSpanElement>("span");
     if (!actionLabel) throw new Error("缺准备度按钮文案");
     el.append(top, note, action);
     readinessGrid.append(el);
-    return { el, badge: stateBadge, note, action, actionLabel };
+    return {
+      el,
+      badge: stateBadge,
+      note,
+      action,
+      actionLabel,
+      setTarget: (next, nextSectionValue) => {
+        nextTarget = next;
+        nextSection = nextSectionValue;
+      },
+    };
   };
-  const readyRole = createReadinessItem("role", "数字人组合", "选择数字人", "library");
-  const readyModel = createReadinessItem("model", "模型", "模型设置", "settings");
-  const readyProactive = createReadinessItem("proactive", "主动性", "主动性设置", "capabilities");
-  const readyObserve = createReadinessItem("observe", "窗口观察", "授权与能力", "capabilities");
+  const readyRole = createReadinessItem(
+    "role",
+    "数字人组合",
+    "选择数字人",
+    "library",
+    "digital-humans",
+  );
+  const readyModel = createReadinessItem("model", "模型", "模型设置", "settings", "model");
+  const readyProactive = createReadinessItem(
+    "proactive",
+    "主动性",
+    "权限设置",
+    "settings",
+    "permissions",
+  );
+  const readyObserve = createReadinessItem(
+    "observe",
+    "屏幕观察",
+    "权限设置",
+    "settings",
+    "permissions",
+  );
   readinessCard.append(readinessHead, readinessGrid);
 
   const setReadinessItem = (
@@ -1008,22 +1025,35 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     interacting: "你正在交互",
     ignored: "刚被忽略",
     cooldown: "还在冷却",
-    unauthorized: "没有可用的窗口授权",
+    unauthorized: "屏幕观察尚未就绪",
     unavailable: "能力暂时不可用",
     stale: "这次机会已经过期",
     vision_unavailable: "视觉能力未通过检查",
     observe_not_connected: "观察链路未接通",
-    target_invalid: "授权窗口已关闭",
+    target_invalid: "当前观察画面已失效",
+    target_unknown: "暂时无法确认当前屏幕",
+    provider_failed: "屏幕画面获取失败",
     observe_empty: "没有取得可用的画面摘要",
-    model_mismatch: "现有授权绑定的是旧模型",
-    multiple_authorizations: "存在多个可用授权目标",
-    proactive_not_allowed: "当前授权未允许主动观察",
+    model_mismatch: "屏幕观察状态已变化，请重试",
+    multiple_authorizations: "屏幕观察状态正在刷新",
+    proactive_not_allowed: "屏幕观察未允许主动读取",
     no_role: "没有当前数字人",
-    no_authorization: "没有可用的观察授权",
+    no_authorization: "屏幕观察尚未就绪",
+    permission_disabled: "屏幕观察权限已在设置中关闭",
     screen_permission: "系统屏幕录制权限未开启",
     observation_unavailable: "观察网关暂时不可用",
     timeout: "模型响应超时",
     unavailable_model: "模型不可用",
+    too_large: "画面或模型响应超过大小限制",
+    busy: "模型调用正忙",
+    blocked_by_agent: "已接入 Agent 正在处理",
+    redirect: "模型服务返回了重定向，已拒绝",
+    http_error: "模型服务返回错误",
+    invalid_response: "模型响应格式无效",
+    invalid_proposal: "模型方案未通过结构校验",
+    budget: "已达本轮调用上限，稍后再试",
+    no_opportunity: "暂时没有适合主动交流的情境",
+    cancelled: "这次主动行动已取消",
   };
 
   const where = placeCard();
@@ -1035,7 +1065,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
   const nextNote = h("p", {
     id: "p-next-note",
     class: "next-step-note",
-    text: "接入后，角色会跟着会话状态自动切换动作。",
+    text: "接入后，Lumi 会在气泡里只读同步观察到的进度提示。",
   });
   nextCopy.append(
     h("p", { class: "next-step-label", text: "下一步" }),
@@ -1252,22 +1282,32 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       : "从观察、理解、裁决到行动，一眼看清它此刻如何活着。";
 
     const observing = life?.observing;
-    const availableAuth = status.capabilities?.window.available ?? 0;
+    const screenObservationEnabled = status.settings.permissions?.screenObservation !== false;
+    const screenPermission = status.capabilities?.window.screenPermission ?? "unknown";
+    const systemScreenReady =
+      status.capabilities?.window.captureReady === true &&
+      (screenPermission === "granted" || screenPermission === "not-required");
     const facts = status.capabilities?.facts.length ?? 0;
     const visionReady = status.model?.capabilities.vision.status === "verified";
     if (observing) {
       observeSummary.textContent = `正在看「${observing.targetName ?? observing.target}」`;
       observeSource.textContent = `画面摘要：${observing.summary}`;
-    } else if (availableAuth > 0) {
-      observeSummary.textContent = `已有 ${availableAuth} 次窗口观察机会`;
-      observeSource.textContent = "角色选择观察时才会消耗；不观察不会用掉授权。";
+    } else if (!screenObservationEnabled) {
+      observeSummary.textContent = "屏幕观察已关闭";
+      observeSource.textContent = "可在「设置 → 权限」中开启；系统事实仍默认提供。";
+    } else if (!systemScreenReady) {
+      observeSummary.textContent = "屏幕捕获层尚未就绪";
+      observeSource.textContent = "请到「设置 → 权限」检查系统屏幕录制权限；授权后仍不可用时重启 Lumi。";
+    } else if (!visionReady) {
+      observeSummary.textContent = "需要完成看图测试";
+      observeSource.textContent = "先到「设置 → 模型」确认看图能力；通过后才会按轮或按主动机会读取屏幕。";
     } else {
-      observeSummary.textContent = "还没有可用的窗口观察机会";
-      observeSource.textContent = "系统时间与空闲事实默认提供；窗口需要你授予一次机会。";
+      observeSummary.textContent = "屏幕观察已就绪";
+      observeSource.textContent = "画面只在内存中按轮或按主动机会读取，不落盘、不进入后续历史。";
     }
-    observeTools.textContent = `系统事实 ${facts} · 窗口授权 ${availableAuth} · 视觉模型${
-      visionReady ? "已就绪" : "未就绪"
-    }`;
+    observeTools.textContent = `系统事实 ${facts} · 屏幕观察${
+      screenObservationEnabled ? "已开启" : "已关闭"
+    } · 视觉模型${visionReady ? "已就绪" : "未就绪"}`;
 
     const config = status.model?.config;
     const textReady = status.model?.capabilities.text.status === "verified";
@@ -1373,8 +1413,8 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
         character
           ? status.state === "offline"
             ? activeRole
-              ? "现在就陪在桌面上；接入 Agent 后，还能跟随工作状态切换动作。"
-              : "先按待机动画陪着你；接入 Agent 后可随工作状态切换动作。"
+              ? "现在就陪在桌面上；接入 Agent 后，会在气泡里只读同步进度提示。"
+              : "先按待机动画陪着你；接入 Agent 后可只读同步观察到的进度提示。"
             : "住在桌面右下角，拖到哪儿就记在哪儿。"
           : "导入一个角色包，它就会出现在桌面上。",
       );
@@ -1390,7 +1430,11 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       const structuredReady = status.model?.capabilities.structured.status === "verified";
       const visionReady = status.model?.capabilities.vision.status === "verified";
       const modelReady = Boolean(config && textReady && structuredReady);
-      const availableAuth = status.capabilities?.window.available ?? 0;
+      const screenObservationEnabled = status.settings.permissions?.screenObservation !== false;
+      const screenPermission = status.capabilities?.window.screenPermission ?? "unknown";
+      const systemScreenReady =
+        status.capabilities?.window.captureReady === true &&
+        (screenPermission === "granted" || screenPermission === "not-required");
       const factCount = status.capabilities?.facts.length ?? 0;
       const observing = status.lifecycle?.observing;
 
@@ -1418,7 +1462,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
           : "连接你自己的模型后才能理解情境与主动规划。",
       );
 
-      const proactiveEnabled = proactive?.enabled ?? false;
+      const proactiveEnabled = proactive?.enabled ?? status.settings.proactive !== false;
       const proactiveReady = proactiveEnabled && !proactive?.paused && modelReady;
       let proactiveState = "已关闭";
       let proactiveDetail = "开启后，数字人才会在合适的时机靠近、观察或开口。";
@@ -1433,7 +1477,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
       } else if (proactive?.last && !proactive.last.ok) {
         proactiveState = "已开启";
         proactiveDetail = `上次 ${timeOf(proactive.last.at)} 未行动：${
-          readinessReason[proactive.last.reason] ?? proactive.last.reason
+          readinessReason[proactive.last.reason] ?? "这次主动行动未完成"
         }。`;
       } else {
         proactiveState = "已开启";
@@ -1447,21 +1491,44 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
         proactiveState,
         proactiveDetail,
       );
+      if (!proactiveEnabled) {
+        readyProactive.actionLabel.textContent = "权限设置";
+        readyProactive.setTarget("settings", "permissions");
+      } else if (proactive?.paused) {
+        readyProactive.actionLabel.textContent = "恢复主动";
+        readyProactive.setTarget("capabilities");
+      } else if (!modelReady) {
+        readyProactive.actionLabel.textContent = "模型设置";
+        readyProactive.setTarget("settings", "model");
+      }
 
-      const observeReady = visionReady && (availableAuth > 0 || Boolean(observing));
-      let observeState = "缺授权";
-      let observeDetail = `系统事实 ${factCount} 条 · 窗口授权 ${availableAuth} 次 · 视觉模型${
+      const observeReady = screenObservationEnabled && systemScreenReady && visionReady;
+      let observeState = "可观察";
+      let observeDetail = `系统事实 ${factCount} 条 · 屏幕观察已开启 · 视觉模型${
         visionReady ? "已就绪" : "待测试"
       }。`;
-      if (!visionReady) {
+      if (!screenObservationEnabled) {
+        observeState = "已关闭";
+        observeDetail = "屏幕观察已在「设置 → 权限」中关闭；系统事实仍默认提供。";
+        readyObserve.actionLabel.textContent = "权限设置";
+        readyObserve.setTarget("settings", "permissions");
+      } else if (!systemScreenReady) {
+        observeState = "捕获未就绪";
+        observeDetail = "请到「设置 → 权限」检查系统屏幕录制权限；授权后仍不可用时重启 Lumi。";
+        readyObserve.actionLabel.textContent = "权限设置";
+        readyObserve.setTarget("settings", "permissions");
+      } else if (!visionReady) {
         observeState = "缺视觉模型";
+        observeDetail = "先完成模型看图测试，之后才会按轮或按主动机会读取屏幕。";
+        readyObserve.actionLabel.textContent = "模型设置";
+        readyObserve.setTarget("settings", "model");
       } else if (observing) {
         observeState = "正在观察";
         observeDetail = `正在看「${observing.targetName ?? observing.target}」，画面只保留在本次运行内存里。`;
-      } else if (availableAuth <= 0) {
-        observeState = "缺授权";
       } else {
-        observeState = "可观察";
+        observeDetail = `系统事实 ${factCount} 条 · 屏幕观察已开启 · 视觉模型已就绪。`;
+        readyObserve.actionLabel.textContent = "权限设置";
+        readyObserve.setTarget("settings", "permissions");
       }
       setReadinessItem(readyObserve, observeReady, observeState, observeDetail);
 
@@ -1490,27 +1557,45 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
         nextBtnLabel.textContent = config ? "继续测试" : "配置模型";
         nextTarget = "settings";
         nextSection = "model";
-      } else if (!proactiveEnabled || proactive?.paused) {
-        nextTitle.textContent = proactive?.paused ? "恢复本次主动" : "开启数字人的主动性";
+      } else if (!proactiveEnabled) {
+        nextTitle.textContent = "开启数字人的主动性";
         nextNote.textContent = "主动性开启后，它才会在合适的时机观察、靠近或开口。";
-        nextBtnLabel.textContent = proactive?.paused ? "去恢复主动" : "主动性设置";
+        nextBtnLabel.textContent = "权限设置";
+        nextTarget = "settings";
+        nextSection = "permissions";
+      } else if (proactive?.paused) {
+        nextTitle.textContent = "恢复本次主动";
+        nextNote.textContent = "主动性开启后，它才会在合适的时机观察、靠近或开口。";
+        nextBtnLabel.textContent = "去恢复主动";
         nextTarget = "capabilities";
-        nextSection = "info";
+        nextSection = undefined;
       } else if (!linkedAgent) {
         nextTitle.textContent = "连接一个 Agent（可选）";
-        nextNote.textContent = "数字人已经能对话与主动陪伴；接入后还会跟随工作状态切换动作。";
+        nextNote.textContent = "数字人已经能对话与主动陪伴；接入后，Lumi 会只读同步观察到的进度提示。";
         nextBtnLabel.textContent = "接入 Agent";
         nextTarget = "plugins";
         nextSection = undefined;
       } else if (status.state === "offline") {
         if (!observeReady) {
-          nextTitle.textContent = visionReady ? "授予一次窗口观察机会" : "完成视觉能力测试";
-          nextNote.textContent = visionReady
-            ? "授权只等待生命周期观察节点调用，选择不观察不会消耗。"
-            : "窗口观察需要模型确认能够理解图片，否则不会退回整屏或自动重试。";
-          nextBtnLabel.textContent = visionReady ? "授权与能力" : "模型设置";
-          nextTarget = visionReady ? "capabilities" : "settings";
-          nextSection = visionReady ? "authorization" : "model";
+          if (!screenObservationEnabled) {
+            nextTitle.textContent = "开启屏幕观察权限";
+            nextNote.textContent = "屏幕观察默认受统一权限控制；开启后才会按轮或按主动机会读取当前屏幕。";
+            nextBtnLabel.textContent = "权限设置";
+            nextTarget = "settings";
+            nextSection = "permissions";
+          } else if (!systemScreenReady) {
+            nextTitle.textContent = "检查屏幕捕获权限";
+            nextNote.textContent = "在「设置 → 权限」检查系统录屏授权；授权后仍不可用时重启 Lumi。";
+            nextBtnLabel.textContent = "权限设置";
+            nextTarget = "settings";
+            nextSection = "permissions";
+          } else {
+            nextTitle.textContent = "完成视觉能力测试";
+            nextNote.textContent = "屏幕观察需要模型确认能够理解图片，否则不会读取当前屏幕。";
+            nextBtnLabel.textContent = "模型设置";
+            nextTarget = "settings";
+            nextSection = "model";
+          }
         } else {
           nextTitle.textContent = "数字人正在待机";
           nextNote.textContent = "Agent 暂时没有活动会话；它仍会按主动性设置陪伴你。";
@@ -2070,26 +2155,15 @@ export function createScenesView(ctx: ViewContext): ViewInstance {
  */
 export function createPluginsView(ctx: ViewContext): ViewInstance {
   const el = makeView("plugins");
-  type AgentPageTab = "connect" | "recommend" | "work";
-  let activeTab: AgentPageTab = "connect";
-  const recommendView = createAgentRecommendView(ctx);
-  const workHistoryView = createWorkHistoryView(ctx.bridge, () => {
-    switchTab("recommend");
-    tabs.el.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus();
-  });
   const refresh = button({
     label: "刷新状态",
     variant: "field",
     icon: "repeat",
-    onClick: () => {
-      if (activeTab === "recommend") void recommendView.refresh();
-      else if (activeTab === "work") void workHistoryView.refresh();
-      else void refreshStatus();
-    },
+    onClick: () => void refreshStatus(),
   });
   const header = pageHeader({
     title: "Agent",
-    note: "接入 · 只读选型",
+    note: "接入 · 只读观察进度",
     actions: refresh,
   });
   const body = h("div", { class: "view-scroll plugin-body" });
@@ -2104,58 +2178,13 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     dataset: { agentPane: "connect" },
   });
   connectPane.append(feedback, body);
-  const tabs = segmented<AgentPageTab>({
-    value: "connect",
-    ariaLabel: "Agent 页面",
-    options: [
-      { value: "connect", label: "接入" },
-      { value: "recommend", label: "帮我选" },
-      { value: "work", label: "委托记录" },
-    ],
-    onChange: (next) => switchTab(next),
-  });
-  tabs.el.classList.add("segmented-fit");
-  const tabBar = h("div", { class: "agent-page-tabs" }, tabs.el);
-  recommendView.el.hidden = true;
-  el.append(header.el, tabBar, connectPane, recommendView.el, workHistoryView.el);
+  el.append(header.el, connectPane);
 
   let selected: string | undefined;
   let sig = "";
   let current: DebugStatus | undefined;
   let pendingAction: { pluginId: string; action: string } | undefined;
   let listScroll = 0;
-
-  function switchTab(next: AgentPageTab): void {
-    if (activeTab === next) return;
-    activeTab = next;
-    tabs.set(next);
-    const recommend = next === "recommend";
-    const work = next === "work";
-    connectPane.hidden = next !== "connect";
-    recommendView.el.hidden = !recommend;
-    recommendView.setActive(recommend);
-    workHistoryView.el.hidden = !work;
-    workHistoryView.setActive(work && !el.hidden);
-    feedback.hidden = next !== "connect" || !feedback.textContent;
-    const label = refresh.querySelector<HTMLSpanElement>("span");
-    if (label) label.textContent = recommend ? "刷新目录" : work ? "刷新记录" : "刷新状态";
-    refresh.setAttribute(
-      "aria-label",
-      recommend ? "刷新 Agent 目录" : work ? "刷新委托记录" : "刷新 Agent 接入状态",
-    );
-    if (recommend) {
-      header.setNote("只读选型 · 只复制说明，不连接、不派单");
-      if (current) recommendView.update(current);
-      void recommendView.refresh();
-    } else if (work) {
-      header.setNote("当前数字人的委托记录");
-    } else if (current) {
-      sig = "";
-      render(current);
-    } else {
-      header.setNote("尚未初始化");
-    }
-  }
 
   const setFeedback = (text: string, error = false): void => {
     feedback.textContent = text;
@@ -2362,8 +2391,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
 
   const render = (status: DebugStatus): void => {
     current = status;
-    recommendView.update(status);
-    if (activeTab !== "connect") return;
     const agents = status.agents;
     const linkedId = agents?.linkedAdapterId ?? null;
     const chosen = selected ? agents?.plugins.find((plugin) => plugin.id === selected) : undefined;
@@ -2412,7 +2439,7 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     if (key && agents) {
       const replacement = [...body.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")]
         .find((control) => focusKey(control) === key);
-      const fallback = body.querySelector<HTMLButtonElement>(".agent-detail-back button, .agent-hero .switch");
+      const fallback = body.querySelector<HTMLButtonElement>(".agent-detail-back button, .agent-hero button");
       (replacement ?? fallback)?.focus({ preventScroll: true });
     }
   };
@@ -2421,28 +2448,6 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     const agents = status.agents!;
     const linkedId = agents.linkedAdapterId ?? null;
 
-    const master = toggle({
-      label: "启用 Agent 接入",
-      onChange: (on) => {
-        if (pendingAction) {
-          master.set(!on);
-          return;
-        }
-        setPending("page", "master");
-        setFeedback(on ? "正在开启接入…" : "正在暂停接入…");
-        void ctx.bridge.setAgentsEnabled(on)
-          .then((next) => {
-            current = next;
-            setFeedback(on ? "Agent 接入已开启" : "Agent 接入已暂停");
-          })
-          .catch((error) => {
-            master.set(!on);
-            setFeedback(pluginErrorText(error, "无法切换 Agent 接入，请重试。"), true);
-          })
-          .finally(finishPending);
-      },
-    });
-    master.set(agents.enabled);
     const installedCount = agents.plugins.filter(
       (p) => p.install.type === "local" && p.installed,
     ).length;
@@ -2453,8 +2458,20 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
         : installedCount > 0
           ? `已安装 ${installedCount} 个插件，当前未连接 Agent`
           : "尚未启用接入插件；连接时按各插件自己的方式准备";
+    const permissionButton = button({
+      label: "权限设置",
+      variant: "field",
+      onClick: () => ctx.go("settings", "permissions"),
+    });
     body.append(
-      card("agent-hero", settingRow({ title: "启用 Agent 接入", sub: linkedSummary, control: identifyAction(master.el, "page", "master") })),
+      card(
+        "agent-hero",
+        settingRow({
+          title: agents.enabled ? "Agent 接入已开启" : "Agent 接入已关闭",
+          sub: linkedSummary,
+          control: permissionButton,
+        }),
+      ),
     );
     if (!agents.plugins.length) {
       body.append(emptyState({ icon: "puzzle", title: "暂无可用插件", note: "点击「刷新状态」重新读取可用插件。" }));
@@ -2708,15 +2725,7 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
   return {
     el,
     update: (status) => {
-      workHistoryView.update(status.roleStamp);
-      workHistoryView.setActive(activeTab === "work");
       render(status);
-    },
-    deactivate: () => workHistoryView.setActive(false),
-    openSection: (section) => {
-      if (section === "recommend" || section === "choose") switchTab("recommend");
-      else if (section === "connect") switchTab("connect");
-      else if (section === "work") switchTab("work");
     },
   };
 }
@@ -3116,7 +3125,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const el = makeView("settings");
   const header = pageHeader({
     title: "设置",
-    note: "外观、模型、桌面行为、同步、更新与关于",
+    note: "外观、模型、权限、同步、更新与关于",
   });
 
   const saveErrorDetail = h("p", {
@@ -4404,7 +4413,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     divider(),
     h("p", {
       class: "model-help model-help-bottom",
-      text: "对话可读取角色设定、当前文字会话、有效系统事实、当前链接 Agent 的安全进度摘要，以及本轮明确开启的收藏或授权画面；能力页会逐项列出当前可用来源与阻断原因。模型不能访问文件、工具、MCP 或 Agent 原始日志。服务地址、模型或凭据变化后，旧检查结果会失效。",
+      text: "对话可读取角色设定、当前文字会话、有效系统事实、当前链接 Agent 的安全进度摘要，以及本轮明确开启的收藏或屏幕观察；能力页会逐项列出当前可用来源与阻断原因。模型不能访问文件、工具、MCP 或 Agent 原始日志。服务地址、模型或凭据变化后，旧检查结果会失效。",
     }),
   );
   const modelCard = card(
@@ -4413,223 +4422,204 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     modelBody,
   );
 
-  // ── 窗口观察授权 ───────────────────────────────────────
-  let windowItems: WindowSourceView[] = [];
-  let authorizationItems: AuthorizationView[] = [];
-  let selectedWindow: string | undefined;
-  let authorizationBusy = false;
-
-  const windowSelect = h("select", {
-    id: "s-window-target",
-    class: "binding-select",
-    ariaLabel: "可观察窗口",
+  // ── 权限 ───────────────────────────────────────────────
+  let screenObservationPending = false;
+  let agentsPermissionPending = false;
+  let proactivePermissionPending = false;
+  const screenPermissionLabel: Record<CapabilityOverview["window"]["screenPermission"], string> = {
+    granted: "已开启",
+    denied: "已拒绝",
+    "not-determined": "尚未询问",
+    restricted: "受系统限制",
+    "not-required": "系统无需授权",
+    unknown: "状态未知",
+  };
+  const screenObservationState = h("span", {
+    id: "s-permission-screen-observation-state",
+    class: "switch-field-state",
+    text: "已开启",
   });
-  const windowRefresh = button({
-    id: "s-window-refresh",
-    label: "刷新窗口",
+  const agentsPermissionState = h("span", {
+    id: "s-permission-agents-state",
+    class: "switch-field-state",
+    text: "已开启",
+  });
+  const proactivePermissionState = h("span", {
+    id: "s-permission-proactive-state",
+    class: "switch-field-state",
+    text: "已开启",
+  });
+  const screenPermissionBadge = badge("检测中", "muted");
+  const openScreenPermission = button({
+    id: "s-permission-open-screen",
+    label: "打开系统设置",
     variant: "field",
-    onClick: () => void refreshWindows(),
+    onClick: () => ctx.bridge.openScreenSettings(),
   });
-  const windowGrant = button({
-    id: "s-window-grant",
-    label: "授予一次",
-    variant: "primary",
-    disabled: true,
-    onClick: () => void grantSelectedWindow(),
+  openScreenPermission.hidden = true;
+
+  const screenObservationToggle = toggle({
+    id: "s-permission-screen-observation",
+    label: "允许 Lumi 查看屏幕",
+    onChange: (on) => {
+      if (screenObservationPending) {
+        screenObservationToggle.set(!on);
+        return;
+      }
+      screenObservationPending = true;
+      applyPermissionControls(last);
+      void ctx.bridge
+        .setScreenObservation(on)
+        .then((next) => {
+          last = next;
+          applyPermissionControls(next);
+          ctx.toast(on ? "屏幕观察已开启" : "屏幕观察已关闭");
+        })
+        .catch((error) => {
+          screenObservationToggle.set(!on);
+          ctx.toast(
+            `切换屏幕观察权限失败：${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          );
+        })
+        .finally(() => {
+          screenObservationPending = false;
+          applyPermissionControls(last);
+        });
+    },
   });
-  const windowPicker = h("div", { class: "window-picker" }, windowSelect, windowRefresh, windowGrant);
-  const authorizationFeedback = h("p", {
-    id: "s-authorization-feedback",
-    class: "diagnostics-feedback",
-    role: "status",
-    hidden: true,
+  const agentsPermissionToggle = toggle({
+    id: "s-permission-agents",
+    label: "允许 Lumi 读取 Agent 进度",
+    onChange: (on) => {
+      if (agentsPermissionPending) {
+        agentsPermissionToggle.set(!on);
+        return;
+      }
+      agentsPermissionPending = true;
+      applyPermissionControls(last);
+      void ctx.bridge
+        .setAgentsEnabled(on)
+        .then((next) => {
+          last = next;
+          applyPermissionControls(next);
+          ctx.toast(on ? "Agent 接入已开启" : "Agent 接入已关闭");
+        })
+        .catch((error) => {
+          agentsPermissionToggle.set(!on);
+          ctx.toast(
+            `切换 Agent 接入权限失败：${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          );
+        })
+        .finally(() => {
+          agentsPermissionPending = false;
+          applyPermissionControls(last);
+        });
+    },
   });
-  const authorizationList = h("div", { class: "authorization-list", id: "s-authorization-list" });
-  const authorizationRefresh = button({
-    id: "s-authorization-refresh",
-    label: "刷新授权记录",
-    variant: "link",
-    onClick: () => void refreshAuthorizations(),
+  const proactivePermissionToggle = toggle({
+    id: "s-permission-proactive",
+    label: "允许角色主动陪伴",
+    onChange: (on) => {
+      if (proactivePermissionPending) {
+        proactivePermissionToggle.set(!on);
+        return;
+      }
+      proactivePermissionPending = true;
+      applyPermissionControls(last);
+      void ctx.bridge
+        .setProactive(on)
+        .then((next) => {
+          last = next;
+          applyPermissionControls(next);
+          ctx.toast(on ? "主动陪伴已开启" : "主动陪伴已关闭");
+        })
+        .catch((error) => {
+          proactivePermissionToggle.set(!on);
+          ctx.toast(
+            `切换主动陪伴权限失败：${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          );
+        })
+        .finally(() => {
+          proactivePermissionPending = false;
+          applyPermissionControls(last);
+        });
+    },
   });
-  const authorizationCard = card(
-    "settings-group",
-    h("div", { class: "authorization-head" }, sectionLabel("窗口观察")),
+
+  const permissionsCard = card(
+    "settings-group permissions-card",
+    sectionLabel("数据与行动权限"),
     h("p", {
       class: "model-help",
-      text: "授权只对所选窗口生效一次：灵坞不会截取整屏，授权用掉、撤销或窗口关闭后都不能再用。",
+      text: "以下权限默认开启，变更后立即生效。关闭只会阻止 Lumi 读取对应来源或主动行动；系统级权限仍由操作系统控制。",
     }),
-    windowPicker,
-    authorizationFeedback,
     divider(),
-    h(
-      "div",
-      { class: "authorization-head" },
-      sectionLabel("授权记录"),
-      authorizationRefresh,
-    ),
-    authorizationList,
+    settingRow({
+      id: "s-permission-screen-observation-row",
+      title: "屏幕观察",
+      sub: "允许 Lumi 在本轮对话中查看屏幕，或在主动陪伴触发时读取当前屏幕。画面只留在内存，按轮或按次读取，不落盘、不进入后续历史。",
+      control: h("div", { class: "switch-field" }, screenObservationState, screenObservationToggle.el),
+    }),
+    divider(),
+    settingRow({
+      id: "s-permission-screen-system-row",
+      title: "系统屏幕录制权限",
+      sub: "macOS 需要允许 Lumi 录制屏幕；Windows 与 Linux 通常无需这项系统授权。",
+      control: h("div", { class: "switch-field" }, screenPermissionBadge, openScreenPermission),
+    }),
+    divider(),
+    settingRow({
+      id: "s-permission-agents-row",
+      title: "Agent 接入",
+      sub: "允许 Lumi 只读观察已接入 Agent 的进度并在桌宠气泡同步显示；不能控制、审批或代派任务。",
+      control: h("div", { class: "switch-field" }, agentsPermissionState, agentsPermissionToggle.el),
+    }),
+    divider(),
+    settingRow({
+      id: "s-permission-proactive-row",
+      title: "主动陪伴",
+      sub: "允许角色在回到桌面或定时机会中主动观察与开口；仍受屏幕观察权限、当前模型与角色状态约束。",
+      control: h("div", { class: "switch-field" }, proactivePermissionState, proactivePermissionToggle.el),
+    }),
   );
 
-  const setAuthorizationBusy = (busy: boolean): void => {
-    authorizationBusy = busy;
-    windowRefresh.disabled = busy;
-    windowGrant.disabled = busy || !selectedWindow;
-    authorizationRefresh.disabled = busy;
+  const applyPermissionControls = (status: DebugStatus | undefined): void => {
+    const screenObservationEnabled =
+      status?.settings.permissions?.screenObservation !== false;
+    const agentsEnabled =
+      status?.agents?.enabled ?? status?.settings.agents?.enabled ?? true;
+    const proactiveEnabled =
+      status?.proactive?.enabled ?? status?.settings.proactive !== false;
+    screenObservationToggle.set(screenObservationEnabled);
+    agentsPermissionToggle.set(agentsEnabled);
+    proactivePermissionToggle.set(proactiveEnabled);
+    screenObservationToggle.el.disabled = screenObservationPending;
+    agentsPermissionToggle.el.disabled = agentsPermissionPending;
+    proactivePermissionToggle.el.disabled = proactivePermissionPending;
+    screenObservationState.textContent = screenObservationEnabled ? "已开启" : "已关闭";
+    screenObservationState.classList.toggle("on", screenObservationEnabled);
+    agentsPermissionState.textContent = agentsEnabled ? "已开启" : "已关闭";
+    agentsPermissionState.classList.toggle("on", agentsEnabled);
+    proactivePermissionState.textContent = proactiveEnabled ? "已开启" : "已关闭";
+    proactivePermissionState.classList.toggle("on", proactiveEnabled);
+
+    const screenPermission = status?.capabilities?.window.screenPermission;
+    const granted = screenPermission === "granted" || screenPermission === "not-required";
+    screenPermissionBadge.textContent = screenPermission
+      ? screenPermissionLabel[screenPermission]
+      : "检测中";
+    screenPermissionBadge.className =
+      granted
+        ? "badge accent"
+        : screenPermission
+          ? "badge warning"
+          : "badge muted";
+    openScreenPermission.hidden = !screenPermission || granted;
   };
-  const showAuthorizationFeedback = (text: string, tone?: "ok" | "error"): void => {
-    authorizationFeedback.textContent = text;
-    authorizationFeedback.classList.toggle("ok", tone === "ok");
-    authorizationFeedback.classList.toggle("error", tone === "error");
-    authorizationFeedback.hidden = !text;
-  };
-  const authError = (error: unknown): string =>
-    error instanceof Error ? error.message : String(error);
-
-  const renderWindowOptions = (): void => {
-    windowSelect.replaceChildren();
-    if (windowItems.length === 0) {
-      const empty = h("option", { text: "还没有可观察窗口" });
-      empty.value = "";
-      empty.disabled = true;
-      windowSelect.append(empty);
-      windowSelect.disabled = true;
-      selectedWindow = undefined;
-      windowGrant.disabled = true;
-      return;
-    }
-    windowSelect.disabled = false;
-    if (!selectedWindow || !windowItems.some((item) => item.id === selectedWindow)) {
-      selectedWindow = windowItems[0]!.id;
-    }
-    for (const item of windowItems) {
-      const option = h("option", { text: item.name });
-      option.value = item.id;
-      if (item.id === selectedWindow) option.selected = true;
-      windowSelect.append(option);
-    }
-    windowGrant.disabled = authorizationBusy;
-  };
-
-  const statusText: Record<AuthorizationView["status"], string> = {
-    available: "已配置",
-    consumed: "已使用",
-    revoked: "已撤销",
-    expired: "已失效",
-  };
-  const statusTone: Record<AuthorizationView["status"], "accent" | "muted" | "warning"> = {
-    available: "accent",
-    consumed: "muted",
-    revoked: "warning",
-    expired: "muted",
-  };
-
-  const renderAuthorizations = (): void => {
-    authorizationList.replaceChildren();
-    if (authorizationItems.length === 0) {
-      authorizationList.append(
-        h("p", { class: "model-help", text: "还没有授权记录。选中窗口后点「授予一次」。" }),
-      );
-      return;
-    }
-    for (const item of authorizationItems) {
-      const copy = h("div", { class: "authorization-copy" });
-      copy.append(
-        h("p", {
-          class: "setting-title",
-          text: item.targetName ?? "目标窗口（当前不可见）",
-        }),
-      );
-      copy.append(
-        h("p", {
-          class: "setting-sub",
-          text:
-            item.status === "available"
-              ? "只可观察一次；窗口关闭后自动失效"
-              : item.status === "consumed"
-                ? "这次机会已经用掉"
-                : item.status === "revoked"
-                  ? "已由你撤销"
-                  : "窗口关闭或授权已过期",
-        }),
-      );
-      const row = h("div", { class: "authorization-row", dataset: { status: item.status } });
-      row.append(
-        copy,
-        h("div", { class: "authorization-actions" }, badge(statusText[item.status], statusTone[item.status])),
-      );
-      if (item.status === "available") {
-        const revoke = button({
-          label: "撤销",
-          variant: "link",
-          onClick: () => void revokeAuthorization(item),
-        });
-        row.lastElementChild!.append(revoke);
-      }
-      authorizationList.append(row);
-    }
-  };
-
-  async function refreshWindows(): Promise<void> {
-    setAuthorizationBusy(true);
-    showAuthorizationFeedback("");
-    try {
-      windowItems = await ctx.bridge.listWindows();
-      renderWindowOptions();
-      await refreshAuthorizations();
-      if (windowItems.length === 0) {
-        showAuthorizationFeedback("没有读到可观察窗口；请确认系统屏幕录制权限。", "error");
-      }
-    } catch (error) {
-      showAuthorizationFeedback(`无法读取窗口列表：${authError(error)}`, "error");
-    } finally {
-      setAuthorizationBusy(false);
-    }
-  }
-
-  async function refreshAuthorizations(): Promise<void> {
-    try {
-      authorizationItems = await ctx.bridge.listAuthorizations();
-      renderAuthorizations();
-    } catch (error) {
-      showAuthorizationFeedback(`无法读取授权记录：${authError(error)}`, "error");
-    }
-  }
-
-  async function grantSelectedWindow(): Promise<void> {
-    if (!selectedWindow) return;
-    setAuthorizationBusy(true);
-    showAuthorizationFeedback("");
-    try {
-      const granted = await ctx.bridge.grantWindowAuthorization(selectedWindow);
-      showAuthorizationFeedback(`已为「${granted.targetName ?? granted.target}」授予一次观察机会。`, "ok");
-      await refreshAuthorizations();
-    } catch (error) {
-      showAuthorizationFeedback(`授予失败：${authError(error)}`, "error");
-    } finally {
-      setAuthorizationBusy(false);
-      renderWindowOptions();
-    }
-  }
-
-  async function revokeAuthorization(item: AuthorizationView): Promise<void> {
-    setAuthorizationBusy(true);
-    try {
-      await ctx.bridge.revokeAuthorization(item.id);
-      showAuthorizationFeedback("已撤销这次观察授权。", "ok");
-      await refreshAuthorizations();
-    } catch (error) {
-      showAuthorizationFeedback(`撤销失败：${authError(error)}`, "error");
-    } finally {
-      setAuthorizationBusy(false);
-    }
-  }
-
-  windowSelect.addEventListener("change", () => {
-    selectedWindow = windowSelect.value || undefined;
-    windowGrant.disabled = authorizationBusy || !selectedWindow;
-  });
-  renderWindowOptions();
-  renderAuthorizations();
+  applyPermissionControls(last);
 
   // ── 多端同步（GitHub）──────────────────────────────────
   let syncConfig: GitHubSyncConfig = {
@@ -5069,6 +5059,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const tabSpecs = [
     { key: "appearance", label: "外观", icon: "monitor" },
     { key: "model", label: "模型", icon: "sliders" },
+    { key: "permissions", label: "权限", icon: "paw" },
     { key: "sync", label: "同步", icon: "repeat" },
     { key: "update", label: "更新", icon: "download" },
     { key: "about", label: "关于", icon: "paw" },
@@ -5087,6 +5078,12 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       class: "settings-panel",
       role: "tabpanel",
       dataset: { settingsPanel: "model" },
+    }),
+    permissions: h("section", {
+      id: "settings-panel-permissions",
+      class: "settings-panel",
+      role: "tabpanel",
+      dataset: { settingsPanel: "permissions" },
     }),
     sync: h("section", {
       id: "settings-panel-sync",
@@ -5109,6 +5106,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   };
   panels.appearance.append(appearance);
   panels.model.append(modelCard);
+  panels.permissions.append(permissionsCard);
   panels.sync.append(syncCard);
   panels.update.append(appAutoCard, updateCard);
   panels.about.append(aboutCard, footer);
@@ -5119,7 +5117,6 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
 
   const activate = (tab: SettingsTab, focus = false): void => {
     activeTab = tab;
-    if (tab === "model") void refreshAuthorizations();
     for (const spec of tabSpecs) {
       const buttonEl = tabButtons.get(spec.key);
       const on = spec.key === tab;
@@ -5176,7 +5173,14 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const settingsMain = h("div", { class: "settings-main" });
   settingsMain.append(saveError, settingsBody);
   layout.append(rail, settingsMain);
-  settingsBody.append(panels.appearance, panels.model, panels.sync, panels.update, panels.about);
+  settingsBody.append(
+    panels.appearance,
+    panels.model,
+    panels.permissions,
+    panels.sync,
+    panels.update,
+    panels.about,
+  );
   el.append(header.el, layout);
 
   return {
@@ -5189,6 +5193,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       last = status;
       renderSaveError(status.settingsSaveError);
       renderModel(status.model);
+      applyPermissionControls(status);
       if (status.chatHttp) {
         chatHttpStatus.textContent = `127.0.0.1:${status.chatHttp.port}`;
         chatHttpStatus.className = "badge accent";
@@ -5526,604 +5531,6 @@ export function createIdentityView(ctx: ViewContext): ViewInstance {
   };
 }
 
-// ── 能力（信息源 / 能力清单 / MCP）────────────────────
-
-export function createCapabilitiesView(ctx: ViewContext): ViewInstance {
-  const el = makeView("capabilities");
-  const header = pageHeader({
-    title: "能力",
-    note: "信息源 · 能力清单 · MCP",
-  });
-  const body = h("div", { class: "view-scroll capability-body" });
-
-  const proactiveToggle = toggle({
-    id: "cap-proactive",
-    label: "允许角色主动行动",
-    onChange: (on) => {
-      proactiveToggle.el.disabled = true;
-      void ctx.bridge
-        .setProactive(on)
-        .then((status) => {
-          if (status.proactive) applyProactive(status.proactive);
-        })
-        .catch((error) => {
-          proactiveToggle.set(!on);
-          ctx.toast(`切换主动性失败：${error instanceof Error ? error.message : String(error)}`, "error");
-        })
-        .finally(() => {
-          proactiveToggle.el.disabled = false;
-        });
-    },
-  });
-  const proactiveNote = h("p", {
-    id: "cap-proactive-note",
-    class: "model-help",
-    text: "默认关闭。开启后，角色在“刚回来”等确定性机会里才会尝试行动；没有模型或授权时会明确停在不可用状态。",
-  });
-  const proactiveFeedback = h("p", {
-    id: "cap-proactive-feedback",
-    class: "diagnostics-feedback",
-    role: "status",
-    hidden: true,
-  });
-  const proactivePause = button({
-    id: "cap-proactive-pause",
-    label: "暂停本次主动",
-    variant: "field",
-    onClick: () => {
-      if (proactiveToggle.el.disabled) return;
-      proactivePause.disabled = true;
-      void ctx.bridge
-        .setProactivePaused(!proactivePaused)
-        .then((status) => {
-          if (status.proactive) applyProactive(status.proactive);
-        })
-        .catch((error) => {
-          proactiveFeedback.textContent = `切换暂停失败：${error instanceof Error ? error.message : String(error)}`;
-          proactiveFeedback.className = "diagnostics-feedback error";
-          proactiveFeedback.hidden = false;
-        })
-        .finally(() => {
-          proactivePause.disabled = false;
-        });
-    },
-  });
-  const proactiveIgnore = button({
-    id: "cap-proactive-ignore",
-    label: "忽略这次",
-    variant: "field",
-    onClick: () => {
-      proactiveIgnore.disabled = true;
-      void ctx.bridge
-        .ignoreProactive()
-        .then((status) => {
-          if (status.proactive) applyProactive(status.proactive);
-          proactiveFeedback.textContent = "已忽略这次机会，稍后再试。";
-          proactiveFeedback.className = "diagnostics-feedback ok";
-          proactiveFeedback.hidden = false;
-        })
-        .catch((error) => {
-          proactiveFeedback.textContent = `忽略失败：${error instanceof Error ? error.message : String(error)}`;
-          proactiveFeedback.className = "diagnostics-feedback error";
-          proactiveFeedback.hidden = false;
-        })
-        .finally(() => {
-          proactiveIgnore.disabled = false;
-        });
-    },
-  });
-  const proactiveActions = h("div", { class: "proactive-actions" }, proactivePause, proactiveIgnore);
-  const proactiveCard = card(
-    "settings-group",
-    h("div", { class: "authorization-head" },
-      sectionLabel("主动性"),
-      proactiveToggle.el,
-    ),
-    proactiveNote,
-    proactiveActions,
-    proactiveFeedback,
-  );
-
-  let proactivePaused = false;
-  const proactiveReasonText: Record<string, string> = {
-    accepted: "已通过",
-    below_threshold: "性格阈值没有通过",
-    proposal_declined: "模型这次选择不行动",
-    no_action: "模型这次选择不行动",
-    paused: "本次会话已暂停",
-    silent: "正在安静",
-    interacting: "你正在交互",
-    ignored: "刚被忽略",
-    cooldown: "还在冷却",
-    unauthorized: "没有可用的窗口授权",
-    unavailable: "能力暂时不可用",
-    stale: "这次机会已经过期",
-    vision_unavailable: "视觉能力未通过检查",
-    observe_not_connected: "观察链路未接通",
-    target_invalid: "授权窗口已关闭",
-    target_unknown: "暂时无法确认窗口",
-    provider_failed: "窗口画面获取失败",
-    observe_empty: "没有取得可用的画面摘要",
-    model_mismatch: "现有授权绑定的是旧模型",
-    multiple_authorizations: "存在多个可用授权目标",
-    proactive_not_allowed: "当前授权未允许主动观察",
-    no_role: "没有当前数字人",
-    no_authorization: "没有可用的观察授权",
-    screen_permission: "系统屏幕录制权限未开启",
-    observation_unavailable: "观察网关暂时不可用",
-    ignored_by_user: "你刚刚忽略了这次",
-    timeout: "模型响应超时",
-    unavailable_model: "模型不可用",
-  };
-  const applyProactive = (proactive: ProactiveStatus): void => {
-    proactivePaused = proactive.paused;
-    proactiveToggle.set(proactive.enabled);
-    proactivePause.disabled = !proactive.enabled;
-    proactivePause.querySelector("span")!.textContent = proactive.paused ? "恢复主动" : "暂停本次主动";
-    proactiveIgnore.disabled = !proactive.enabled;
-    if (!proactive.enabled) {
-      proactiveNote.textContent = "已关闭：角色不会主动观察或开口。";
-      return;
-    }
-    if (proactive.paused) {
-      proactiveNote.textContent = "本次会话已暂停：不会再主动；重启或恢复后重新开始。";
-      return;
-    }
-    if (!proactive.last) {
-      proactiveNote.textContent = "已开启：等待下一次“刚回来”的机会。";
-      return;
-    }
-    const at = timeOf(proactive.last.at);
-    const reason = proactiveReasonText[proactive.last.reason] ?? proactive.last.reason;
-    proactiveNote.textContent = proactive.last.ok
-      ? `已开启 · 上次 ${at} 主动执行了 ${proactive.last.actionId ?? "一个动作"}${proactive.last.summary ? `：${proactive.last.summary}` : "。"}`
-      : `已开启 · 上次 ${at} 没有行动：${reason}。`;
-  };
-
-  // ── 窗口授权（从设置 → 模型迁入）────────────────────
-  let windowItems: WindowSourceView[] = [];
-  let authorizationItems: AuthorizationView[] = [];
-  let selectedWindow: string | undefined;
-  let authBusy = false;
-  const capWindowSelect = h("select", {
-    id: "cap-window-target",
-    class: "binding-select",
-    ariaLabel: "可观察窗口",
-  });
-  const capWindowRefresh = button({
-    id: "cap-window-refresh",
-    label: "刷新窗口",
-    variant: "field",
-    onClick: () => void refreshWindows(),
-  });
-  const capWindowGrant = button({
-    id: "cap-window-grant",
-    label: "授予一次",
-    variant: "primary",
-    disabled: true,
-    onClick: () => void grantSelectedWindow(),
-  });
-  const capWindowPicker = h("div", { class: "window-picker" }, capWindowSelect, capWindowRefresh, capWindowGrant);
-  const capAuthFeedback = h("p", {
-    id: "cap-authorization-feedback",
-    class: "diagnostics-feedback",
-    role: "status",
-    hidden: true,
-  });
-  const capAuthList = h("div", { class: "authorization-list", id: "cap-authorization-list" });
-  const capAuthCard = card(
-    "settings-group",
-    h("div", { class: "authorization-head" }, sectionLabel("窗口授权")),
-    h("p", {
-      class: "model-help",
-      text: "授权只对所选窗口生效一次：灵坞不会截取整屏，授权用掉、撤销或窗口关闭后都不能再用。",
-    }),
-    capWindowPicker,
-    capAuthFeedback,
-    divider(),
-    capAuthList,
-  );
-
-  const capStatusText: Record<AuthorizationView["status"], string> = {
-    available: "已配置",
-    consumed: "已使用",
-    revoked: "已撤销",
-    expired: "已失效",
-  };
-  const capStatusTone: Record<AuthorizationView["status"], "accent" | "muted" | "warning"> = {
-    available: "accent",
-    consumed: "muted",
-    revoked: "warning",
-    expired: "muted",
-  };
-  const setAuthFeedback = (text: string, tone?: "ok" | "error"): void => {
-    capAuthFeedback.textContent = text;
-    capAuthFeedback.classList.toggle("ok", tone === "ok");
-    capAuthFeedback.classList.toggle("error", tone === "error");
-    capAuthFeedback.hidden = !text;
-  };
-  const renderCapWindows = (): void => {
-    capWindowSelect.replaceChildren();
-    if (windowItems.length === 0) {
-      const empty = h("option", { text: "还没有可观察窗口" });
-      empty.value = "";
-      empty.disabled = true;
-      capWindowSelect.append(empty);
-      capWindowSelect.disabled = true;
-      selectedWindow = undefined;
-      capWindowGrant.disabled = true;
-      return;
-    }
-    capWindowSelect.disabled = false;
-    if (!selectedWindow || !windowItems.some((item) => item.id === selectedWindow)) {
-      selectedWindow = windowItems[0]!.id;
-    }
-    for (const item of windowItems) {
-      const option = h("option", { text: item.name });
-      option.value = item.id;
-      if (item.id === selectedWindow) option.selected = true;
-      capWindowSelect.append(option);
-    }
-    capWindowGrant.disabled = authBusy;
-  };
-  const renderCapAuthorizations = (): void => {
-    capAuthList.replaceChildren();
-    if (authorizationItems.length === 0) {
-      capAuthList.append(
-        h("p", { class: "model-help", text: "还没有授权记录。选中窗口后点「授予一次」。" }),
-      );
-      return;
-    }
-    for (const item of authorizationItems) {
-      const copy = h("div", { class: "authorization-copy" });
-      copy.append(
-        h("p", { class: "setting-title", text: item.targetName ?? "目标窗口（当前不可见）" }),
-        h("p", {
-          class: "setting-sub",
-          text:
-            item.status === "available"
-              ? "只可观察一次；窗口关闭后自动失效"
-              : item.status === "consumed"
-                ? "这次机会已经用掉"
-                : item.status === "revoked"
-                  ? "已由你撤销"
-                  : "窗口关闭或授权已过期",
-        }),
-      );
-      const actions = h("div", { class: "authorization-actions" });
-      actions.append(badge(capStatusText[item.status], capStatusTone[item.status]));
-      if (item.status === "available") {
-        actions.append(
-          button({ label: "撤销", variant: "link", onClick: () => void revokeCapAuthorization(item) }),
-        );
-      }
-      const row = h("div", { class: "authorization-row", dataset: { status: item.status } });
-      row.append(copy, actions);
-      capAuthList.append(row);
-    }
-  };
-  const refreshCapAuthorizations = async (): Promise<void> => {
-    try {
-      authorizationItems = await ctx.bridge.listAuthorizations();
-      renderCapAuthorizations();
-    } catch (error) {
-      setAuthFeedback(`无法读取授权记录：${error instanceof Error ? error.message : String(error)}`, "error");
-    }
-  };
-  const refreshWindows = async (): Promise<void> => {
-    authBusy = true;
-    capWindowRefresh.disabled = true;
-    setAuthFeedback("");
-    try {
-      windowItems = await ctx.bridge.listWindows();
-      renderCapWindows();
-      await refreshCapAuthorizations();
-      if (windowItems.length === 0) {
-        setAuthFeedback("没有读到可观察窗口；请确认系统屏幕录制权限。", "error");
-      }
-    } catch (error) {
-      setAuthFeedback(`无法读取窗口列表：${error instanceof Error ? error.message : String(error)}`, "error");
-    } finally {
-      authBusy = false;
-      capWindowRefresh.disabled = false;
-      renderCapWindows();
-    }
-  };
-  const grantSelectedWindow = async (): Promise<void> => {
-    if (!selectedWindow) return;
-    authBusy = true;
-    capWindowGrant.disabled = true;
-    setAuthFeedback("");
-    try {
-      const granted = await ctx.bridge.grantWindowAuthorization(selectedWindow);
-      setAuthFeedback(`已为「${granted.targetName ?? granted.target}」授予一次观察机会。`, "ok");
-      await refreshCapAuthorizations();
-    } catch (error) {
-      setAuthFeedback(`授予失败：${error instanceof Error ? error.message : String(error)}`, "error");
-    } finally {
-      authBusy = false;
-      renderCapWindows();
-    }
-  };
-  const revokeCapAuthorization = async (item: AuthorizationView): Promise<void> => {
-    authBusy = true;
-    try {
-      await ctx.bridge.revokeAuthorization(item.id);
-      setAuthFeedback("已撤销这次观察授权。", "ok");
-      await refreshCapAuthorizations();
-    } catch (error) {
-      setAuthFeedback(`撤销失败：${error instanceof Error ? error.message : String(error)}`, "error");
-    } finally {
-      authBusy = false;
-    }
-  };
-  capWindowSelect.addEventListener("change", () => {
-    selectedWindow = capWindowSelect.value || undefined;
-    capWindowGrant.disabled = authBusy || !selectedWindow;
-  });
-  renderCapWindows();
-  renderCapAuthorizations();
-  void refreshCapAuthorizations();
-
-  let latestObservation: ObservationView | undefined;
-  let capabilityState: CapabilityOverview | undefined;
-  let observationBusy = false;
-  const observationImage = h("img", {
-    class: "observation-image",
-    id: "cap-observation-image",
-  });
-  observationImage.alt = "已授权窗口画面";
-  observationImage.hidden = true;
-  const observationSummary = h("p", { class: "setting-title", id: "cap-observation-summary" });
-  const observationMeta = h("p", { class: "setting-sub", id: "cap-observation-meta" });
-  const observationEmpty = h("p", {
-    class: "model-help",
-    id: "cap-observation-empty",
-    text: "还没有观察记录。需要先在设置 → 模型里授予一次窗口观察机会。",
-  });
-  const observationFeedback = h("p", {
-    class: "diagnostics-feedback",
-    id: "cap-observation-feedback",
-    role: "status",
-    hidden: true,
-  });
-  const observationCapture = button({
-    id: "cap-observation-capture",
-    label: "观察一次",
-    variant: "field",
-    onClick: () => void captureObservation(),
-  });
-  const observationCard = card(
-    "settings-group",
-    h("div", { class: "authorization-head" },
-      sectionLabel("最近观察"),
-      observationCapture,
-    ),
-    h("p", {
-      class: "model-help",
-      text: "只观察你在设置 → 模型中授予过的那个窗口；画面只留在本次运行内存里，不落盘、不进入日志。",
-    }),
-    observationImage,
-    observationSummary,
-    observationMeta,
-    observationEmpty,
-    observationFeedback,
-  );
-
-  const factsList = h("div", { class: "capability-list", id: "cap-facts" });
-  const factsCard = card(
-    "settings-group",
-    h("div", { class: "authorization-head" }, sectionLabel("信息源")),
-    h("p", {
-      class: "model-help",
-      text: "只读、带有效期；不包含窗口内容、截图或键盘输入。过期事实不会进入下一次判断。",
-    }),
-    divider(),
-    factsList,
-  );
-
-  const actionsList = h("div", { class: "capability-list", id: "cap-actions" });
-  const windowNote = h("p", { class: "model-help", id: "cap-window-note" });
-  const actionsCard = card(
-    "settings-group",
-    h("div", { class: "authorization-head" }, sectionLabel("能力清单")),
-    h("p", {
-      class: "model-help",
-      text: "模型只能从已登记动作里选择，不能发明动作或指定窗口。需要授权的动作必须先在设置 → 模型中授予。",
-    }),
-    divider(),
-    actionsList,
-    windowNote,
-  );
-
-  const mcpCard = card(
-    "settings-group",
-    h("div", { class: "authorization-head" }, sectionLabel("MCP")),
-    h("div", { class: "capability-row" },
-      h("div", { class: "capability-copy" },
-        h("p", { class: "setting-title", text: "本机窗口观察网关" }),
-        h("p", { class: "setting-sub", text: "官方只读能力：只观察已授权窗口，不提供整屏或原始工具" }),
-      ),
-      badge("已接入", "accent"),
-    ),
-    h("div", { class: "capability-row" },
-      h("div", { class: "capability-copy" },
-        h("p", { class: "setting-title", text: "第三方 MCP 服务器" }),
-        h("p", { class: "setting-sub", text: "当前不开放；外部写操作同样不开放" }),
-      ),
-      badge("未开放", "muted"),
-    ),
-  );
-
-  const infoPanel = h("div", { class: "capability-info" }, observationCard, factsCard);
-  const panels = {
-    info: infoPanel,
-    capability: actionsCard,
-    authorization: capAuthCard,
-    mcp: mcpCard,
-  };
-  const showPanel = (key: keyof typeof panels): void => {
-    for (const [name, panel] of Object.entries(panels)) panel.hidden = name !== key;
-  };
-  const tabs = segmented({
-    value: "info" as "info" | "capability" | "authorization" | "mcp",
-    ariaLabel: "能力分层",
-    options: [
-      { value: "info", label: "信息源" },
-      { value: "capability", label: "能力" },
-      { value: "authorization", label: "授权" },
-      { value: "mcp", label: "MCP" },
-    ],
-    onChange: showPanel,
-  });
-  showPanel("info");
-
-  body.append(
-    proactiveCard,
-    h("div", { class: "capability-tabs" }, tabs.el),
-    infoPanel,
-    actionsCard,
-    capAuthCard,
-    mcpCard,
-  );
-  el.append(header.el, body);
-
-  const kindLabel: Record<string, string> = {
-    time: "时间",
-    idle: "空闲",
-    returned: "刚回来",
-  };
-  const actionKindLabel: Record<string, string> = {
-    observe: "观察",
-    connect: "连接",
-    play: "玩耍",
-  };
-  const timeOf = (ts: number): string => {
-    const d = new Date(ts);
-    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  };
-
-  const renderFacts = (cap: CapabilityOverview): void => {
-    factsList.replaceChildren();
-    if (cap.facts.length === 0) {
-      factsList.append(h("p", { class: "model-help", text: "此刻没有有效事实。" }));
-      return;
-    }
-    for (const fact of cap.facts) {
-      const row = h("div", { class: "capability-row" });
-      const copy = h("div", { class: "capability-copy" });
-      copy.append(h("p", { class: "setting-title", text: fact.summary }));
-      copy.append(
-        h("p", {
-          class: "setting-sub",
-          text: `${kindLabel[fact.kind] ?? fact.kind} · ${timeOf(fact.observedAt)} 取得 · ${timeOf(fact.expiresAt)} 失效`,
-        }),
-      );
-      row.append(copy, badge("有效", "accent"));
-      factsList.append(row);
-    }
-  };
-
-  const renderActions = (cap: CapabilityOverview): void => {
-    actionsList.replaceChildren();
-    for (const action of cap.actions) {
-      const row = h("div", { class: "capability-row" });
-      const copy = h("div", { class: "capability-copy" });
-      copy.append(h("p", { class: "setting-title", text: action.label }));
-      copy.append(
-        h("p", {
-          class: "setting-sub",
-          text: `${action.id} · ${actionKindLabel[action.kind] ?? action.kind}`,
-        }),
-      );
-      const tags = h("div", { class: "capability-tags" });
-      tags.append(badge(action.available ? "可用" : "不可用", action.available ? "accent" : "muted"));
-      if (action.requiresAuthorization) tags.append(badge("需授权", "warning"));
-      row.append(copy, tags);
-      actionsList.append(row);
-    }
-    windowNote.textContent = `窗口授权：可用 ${cap.window.available} 次，已使用 ${cap.window.consumed} 次。真实捕获仍由主进程执行，渲染层不直接调用 desktopCapturer。`;
-  };
-
-  const renderObservation = (observation: ObservationView | undefined): void => {
-    latestObservation = observation;
-    if (!observation) {
-      observationImage.hidden = true;
-      observationSummary.textContent = "";
-      observationMeta.textContent = "";
-      observationEmpty.hidden = false;
-      return;
-    }
-    observationEmpty.hidden = true;
-    observationSummary.textContent = observation.targetName ?? "已授权窗口";
-    observationMeta.textContent = `${observation.summary} · ${timeOf(observation.observedAt)} 取得 · ${
-      observation.expiresAt <= Date.now() ? "已过期" : `${timeOf(observation.expiresAt)} 失效`
-    }`;
-    if (observation.imageDataUrl) {
-      observationImage.src = observation.imageDataUrl;
-      observationImage.hidden = false;
-    } else {
-      observationImage.hidden = true;
-    }
-  };
-
-  async function loadObservation(): Promise<void> {
-    try {
-      renderObservation(await ctx.bridge.getLatestObservation());
-    } catch {
-      renderObservation(undefined);
-    }
-  }
-
-  async function captureObservation(): Promise<void> {
-    if (observationBusy) return;
-    observationBusy = true;
-    observationCapture.disabled = true;
-    observationFeedback.hidden = true;
-    try {
-      const result = await ctx.bridge.captureWindowObservation();
-      if (result.ok && result.observation) {
-        renderObservation(result.observation);
-        observationFeedback.textContent = "已观察一次；画面只在本次运行内存里。";
-        observationFeedback.className = "diagnostics-feedback ok";
-        observationFeedback.hidden = false;
-        const fresh = await ctx.bridge.getStatus();
-        if (fresh.capabilities) {
-          capabilityState = fresh.capabilities;
-          renderFacts(fresh.capabilities);
-          renderActions(fresh.capabilities);
-        }
-      } else {
-        observationFeedback.textContent = result.message ?? "这次没有观察到窗口";
-        observationFeedback.className = "diagnostics-feedback error";
-        observationFeedback.hidden = false;
-      }
-    } catch (error) {
-      observationFeedback.textContent = `观察失败：${error instanceof Error ? error.message : String(error)}`;
-      observationFeedback.className = "diagnostics-feedback error";
-      observationFeedback.hidden = false;
-    } finally {
-      observationBusy = false;
-      observationCapture.disabled = (capabilityState?.window.available ?? 0) <= 0;
-    }
-  }
-
-  void loadObservation();
-
-  return {
-    el,
-    update(status: DebugStatus) {
-      if (status.proactive) applyProactive(status.proactive);
-      const cap = status.capabilities;
-      if (!cap) return;
-      capabilityState = cap;
-      renderFacts(cap);
-      renderActions(cap);
-      observationCapture.disabled = cap.window.available <= 0 || observationBusy;
-    },
-  };
-}
-
 // ── 对话 ──────────────────────────────────────────────
 
 export function createChatView(ctx: ViewContext): ViewInstance {
@@ -6254,11 +5661,15 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   });
   const visionAction = button({
     id: "chat-vision-action",
-    label: "去授权",
+    label: "权限设置",
     variant: "link",
     onClick: () => {
       const code = current.vision?.blockedCode;
       if (!hasRole) ctx.go("library", "digital-humans");
+      else if (code === "screen_permission") {
+        ctx.go("settings", "permissions");
+        ctx.bridge.openScreenSettings();
+      }
       else if (
         !current.modelReady ||
         code === "model_missing" ||
@@ -6269,7 +5680,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       ) {
         ctx.go("settings", "model");
       }
-      else ctx.go("capabilities", "authorization");
+      else ctx.go("settings", "permissions");
     },
   });
   const visionBar = h(
@@ -6479,7 +5890,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     memoryToggle.hidden = !canRecall;
     memoryToggle.disabled = locked || !ready;
     memoryToggle.setAttribute("aria-pressed", String(includeMemory));
-    memoryToggle.title = includeMemory ? "本轮会发送匹配的已授权摘要" : "点击允许本轮发送相关收藏摘要";
+    memoryToggle.title = includeMemory ? "本轮会发送匹配的已允许收藏摘要" : "点击允许本轮发送相关收藏摘要";
     input.disabled = !ready || loading || switchingRole;
     input.readOnly = locked;
     send.disabled = locked || !ready || composing || !draftLength || draftLength > maxChars;
@@ -6509,16 +5920,21 @@ export function createChatView(ctx: ViewContext): ViewInstance {
           !visionReady
         ? "模型设置"
         : blockedCode === "screen_permission"
-          ? "检查权限"
-          : "去授权";
+          ? "系统权限"
+          : "权限设置";
     visionBar.dataset.on = String(includeScreen);
     visionBar.dataset.ready = String(visionAvailable);
-    visionState.textContent = current.vision?.blockedMessage ??
+    visionState.textContent =
+      current.vision?.blockedMessage ??
       (!visionReady
         ? "需要先完成看图测试"
-        : !authorizationReady
-          ? "需要先在「能力 → 授权」选择页面"
-          : `${current.vision?.targetNames[0] ?? "已授权页面"} · 每次发送时查看`);
+        : blockedCode === "permission_disabled"
+          ? "屏幕观察权限已在「设置 → 权限」中关闭"
+          : blockedCode === "screen_permission"
+            ? "系统屏幕录制权限未开启"
+            : !authorizationReady
+              ? "屏幕观察尚未就绪，请检查「设置 → 权限」"
+              : `${current.vision?.targetNames[0] ?? "当前屏幕"} · 每次发送时查看`);
     prompts.hidden = !ready || locked || Boolean(input.value);
     log.setAttribute("aria-busy", String(loading));
   }
@@ -6558,7 +5974,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       syncSession();
       return;
     }
-    const target = current.vision?.targetNames[0] ?? "已授权页面";
+    const target = current.vision?.targetNames[0] ?? "当前屏幕";
     statusHint.textContent = `本轮会查看「${target}」`;
     statusHint.title = statusHint.textContent;
   }
@@ -6572,6 +5988,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
       status.roleStamp ?? null,
       status.modelTarget ?? "",
       status.model ?? null,
+      status.settings.permissions ?? null,
       status.capabilities?.window ?? null,
       screenSource,
     ]);
@@ -6614,7 +6031,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         applyContext(view.context);
       })
       .catch(() => {
-        /* 授权刷新失败不覆盖当前会话；发送时仍会由主进程重新校验。 */
+        /* 屏幕观察状态刷新失败不覆盖当前会话；发送时仍会由主进程重新校验。 */
       })
       .finally(() => {
         visionRefreshInFlight = false;
@@ -6800,10 +6217,12 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         return el;
       };
       const overview = context.overview;
-      const activeSources = overview?.sources
+      const conversationSources =
+        overview?.sources.filter((source) => source.id !== "proactive-screen") ?? [];
+      const activeSources = conversationSources
         .filter(source => source.state === "included" || source.state === "ready")
         .map(source => `${source.label}${source.state === "ready" ? "（按需）" : ""}`) ?? [];
-      const blockedSources = overview?.sources
+      const blockedSources = conversationSources
         .filter(source => source.state === "blocked")
         .map(source => `${source.label}：${source.reason ?? "暂不可用"}`) ?? [];
       contextBar.append(
@@ -6925,6 +6344,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         ...(withScreen && current.vision?.authorizationId ? { authorizationId: current.vision.authorizationId } : {}),
       });
       if (request !== revision) return;
+      if (withScreen) includeScreen = false;
       setTyping(false);
       if (result.ok && result.chat && result.reply) {
         input.value = "";
@@ -6932,7 +6352,7 @@ export function createChatView(ctx: ViewContext): ViewInstance {
         render(result.chat, result.reply.id);
         if (withScreen && result.includedScreen) {
           showFeedback(
-            `本轮已查看「${result.screenTargetName ?? "已授权页面"}」，画面只用于这一问。`,
+            `本轮已查看「${result.screenTargetName ?? "当前屏幕"}」，画面只用于这一问。`,
             "ok",
           );
           void refreshVisionContext();

@@ -4,6 +4,7 @@
  */
 
 import type { AgentFocusView, PetBubble, UnifiedState } from "./ipc";
+import { isAgentIconDataUrl } from "./agent-icons";
 
 export interface AgentFocusFact extends AgentFocusView {
   connectionEpoch: number;
@@ -87,6 +88,8 @@ export function buildAgentBubble(
     state,
     title,
     ...(detail ? { detail } : {}),
+    ...(adapter ? { source: adapter } : {}),
+    ...(isAgentIconDataUrl(focus.icon) ? { icon: focus.icon } : {}),
     tone,
     ...(persistent ? { persistent: true } : { autoHideMs }),
   };

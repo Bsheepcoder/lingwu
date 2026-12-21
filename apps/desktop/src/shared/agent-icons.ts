@@ -7,6 +7,17 @@
 
 export type AgentIconDataUrl = `data:image/svg+xml;charset=utf-8,${string}`;
 
+const AGENT_ICON_PREFIX = "data:image/svg+xml;charset=utf-8,";
+const MAX_AGENT_ICON_CHARS = 16_384;
+
+export function isAgentIconDataUrl(value: unknown): value is AgentIconDataUrl {
+  return (
+    typeof value === "string" &&
+    value.startsWith(AGENT_ICON_PREFIX) &&
+    value.length <= MAX_AGENT_ICON_CHARS
+  );
+}
+
 function svgDataUrl(markup: string): AgentIconDataUrl {
   const compact = markup.replace(/\s+/g, " ").trim();
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(compact)}`;

@@ -21,6 +21,7 @@ import {
   resolveAppearance,
 } from "../../shared/appearance";
 import { getDebugBridge } from "./preview";
+import { isAgentIconDataUrl } from "../../shared/agent-icons";
 import { createCapabilitiesViewV2 } from "./capabilities-view";
 import { createFeedView } from "./feed-view";
 import type { IconName } from "./components";
@@ -48,6 +49,8 @@ const stageName = must("stage-name");
 const stageMeta = must("stage-meta");
 const previewChip = must("preview-chip");
 const stageBubble = must("stage-bubble");
+const stageBubbleIcon = must<HTMLImageElement>("stage-bubble-icon");
+const stageBubbleSource = must("stage-bubble-source");
 const stageBubbleTitle = must("stage-bubble-title");
 const stageBubbleDetail = must("stage-bubble-detail");
 const previewToggle = must<HTMLButtonElement>("preview-toggle");
@@ -375,13 +378,27 @@ function renderStageBubble(bubble: DebugStatus["bubble"]): void {
     if (stageBubbleTimer !== undefined) window.clearTimeout(stageBubbleTimer);
     stageBubbleTimer = undefined;
     stageBubble.dataset.show = "0";
+    stageBubbleIcon.removeAttribute("src");
     return;
   }
   if (bubble.id === stageBubbleId) return;
   stageBubbleId = bubble.id;
   if (stageBubbleTimer !== undefined) window.clearTimeout(stageBubbleTimer);
   stageBubbleTimer = undefined;
+  const source = bubble.source?.trim() || "";
   stageBubbleTitle.textContent = bubble.title;
+  stageBubbleSource.textContent = source;
+  stageBubbleSource.hidden = !source;
+  if (isAgentIconDataUrl(bubble.icon)) {
+    stageBubbleIcon.src = bubble.icon;
+    stageBubbleIcon.alt = source ? `${source} 标识` : "Agent 标识";
+    stageBubbleIcon.hidden = false;
+  } else {
+    stageBubbleIcon.removeAttribute("src");
+    stageBubbleIcon.alt = "";
+    stageBubbleIcon.hidden = true;
+  }
+  stageBubble.dataset.agent = String(Boolean(source || bubble.icon));
   stageBubbleDetail.textContent = bubble.detail ?? "";
   stageBubbleDetail.hidden = !bubble.detail;
   stageBubble.dataset.tone = bubble.tone;

@@ -68,6 +68,7 @@ test("OpenAI-compatible 适配器只发送固定协议，文本检查不依赖�
   assert.equal(call.init.headers.Authorization, `Bearer ${SECRET}`);
   assert.equal(call.body.model, "vision-model");
   assert.equal(call.body.stream, false);
+  assert.equal(call.body.max_tokens, 128);
   assert.equal("tools" in call.body, false);
   assert.equal("tool_choice" in call.body, false);
 });
@@ -89,6 +90,8 @@ test("结构化和视觉能力分别检查，视觉只使用传入的测试图",
 
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0].body.response_format, { type: "json_object" });
+  assert.equal(calls[0].body.max_tokens, 512);
+  assert.equal(calls[1].body.max_tokens, 512);
   assert.equal(typeof calls[0].body.messages[1].content, "string");
   const parts = calls[1].body.messages[1].content;
   assert.ok(Array.isArray(parts));
@@ -218,6 +221,7 @@ test("方案请求使用性格上下文与严格 JSON 校验，不把凭据送�
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.messages[0].content, context.system);
   assert.equal(calls[0].body.messages[1].content, context.user);
+  assert.equal(calls[0].body.max_tokens, 1024);
   assert.equal(calls[0].init.body.includes(SECRET), false);
   assert.equal("tools" in calls[0].body, false);
   assert.ok(calls[0].body.messages[0].content.includes("性格"));
@@ -448,5 +452,6 @@ test("主动摘要按窗口或整屏使用固定范围，不传目标标识且�
   assert.match(calls[0].body.messages[1].content[0].text, /窗口画面/);
   assert.match(calls[1].body.messages[1].content[0].text, /整屏画面/);
   assert.equal(JSON.stringify(calls).includes("win-42"), false);
+  assert.equal(calls.every((call) => call.body.max_tokens === 768), true);
   assert.equal(calls.every((call) => call.body.messages[1].content[1].type === "image_url"), true);
 });

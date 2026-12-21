@@ -386,6 +386,15 @@ export interface AppearancePatch {
 }
 
 /**
+ * 本机数据访问权限。每项默认开启，只控制 Lumi 能否读取对应来源；
+ * 系统级权限（例如屏幕录制）仍由操作系统控制，不能在这里绕过。
+ */
+export interface PermissionSettings {
+  /** 是否允许 Lumi 在对话中按轮查看屏幕，以及在主动陪伴时观察当前屏幕。 */
+  screenObservation: boolean;
+}
+
+/**
  * 存在 userData/settings.json 里的东西。
  *
  * `scale` 是滑条位置 0–100，**不是**给用户看的数字：50 = 它本来的大小。
@@ -435,8 +444,10 @@ export interface PanelSettings {
   agents?: AgentSettings;
   /** 无 Agent 时自动轮换基础场景动作。默认开。 */
   autoPlay?: boolean;
-  /** 是否允许角色在“刚回来”等确定性机会里主动行动。默认关。 */
+  /** 是否允许角色在“刚回来”等确定性机会里主动行动。默认开。 */
   proactive?: boolean;
+  /** 数据访问权限；缺省按默认开启处理。 */
+  permissions?: PermissionSettings;
   /**
    * 定时主动观察的间隔（分钟）。0 = 关闭；默认关，用户开启主动性后按它轮询。
    * 角色有持续观察授权时才会真的去看，否则只停留在气泡说话。
@@ -500,6 +511,8 @@ export interface AgentAdapterSummary {
   /** 探测是否可用（路径/进程存在）。 */
   available: boolean;
   running: boolean;
+  /** 适配器是否已完成自己的只读通道连接；prompt 插件需握手后才为 true。 */
+  connected?: boolean;
   lastError?: string;
   /** 给人看的一行状态（如 "插件 v0.1.0 · 已连接 · 18731"）。 */
   detail?: string;
@@ -619,6 +632,8 @@ export interface AgentPluginView {
 export interface AgentFocusView {
   adapterId: string;
   adapterName?: string;
+  /** Agent 自己声明的安全图标；只随气泡展示，不进入模型上下文。 */
+  icon?: AgentIconDataUrl;
   session: string;
   label?: string;
   cwd?: string;
@@ -633,6 +648,10 @@ export interface PetBubble {
   state: UnifiedState;
   title: string;
   detail?: string;
+  /** Agent 专属图标；普通气泡为空。 */
+  icon?: AgentIconDataUrl;
+  /** Agent 名称；和 icon 一起明确这是哪条接入来源的进度。 */
+  source?: string;
   tone: "default" | "accent" | "warning" | "danger";
   persistent?: boolean;
   autoHideMs?: number;
@@ -1228,6 +1247,7 @@ export type ChatVisionBlockCode =
   | "credential_missing"
   | "text_unverified"
   | "vision_unverified"
+  | "permission_disabled"
   | "screen_permission"
   | "no_authorization"
   | "model_mismatch"
@@ -1521,6 +1541,8 @@ export interface DebugBridge {
   bindRolePackage(roleId: string, packageId: string): Promise<DebugStatus>;
   /** 开关“允许角色主动行动”。 */
   setProactive(on: boolean): Promise<DebugStatus>;
+  /** 开关 Lumi 的屏幕观察权限。 */
+  setScreenObservation(on: boolean): Promise<DebugStatus>;
   /** 定时主动观察间隔（分钟）；0 = 只靠生命周期事件触发。 */
   setProactiveInterval(minutes: number): Promise<DebugStatus>;
   /** 暂停/恢复本次会话的主动性。 */

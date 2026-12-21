@@ -55,6 +55,7 @@ export type WindowObservationResult =
         | "not_observation"
         | "missing_authorization"
         | "no_role"
+        | "permission_disabled"
         | "no_authorization"
         | "model_mismatch"
         | "multiple_authorizations"
@@ -198,6 +199,7 @@ export type ObservationPurpose = "preview" | "chat" | "proactive";
 export type ObservationAvailabilityReason =
   | "ready"
   | "no_role"
+  | "permission_disabled"
   | "no_authorization"
   | "model_mismatch"
   | "multiple_authorizations"
@@ -220,6 +222,8 @@ export interface ObservationAvailability {
 interface ObservationGatewayOptions {
   current: () => RoleStamp | undefined;
   targetFingerprint: () => string | undefined;
+  /** 用户是否在设置中开启屏幕观察；关闭时即使旧授权还在也不能使用。 */
+  permissionEnabled?: () => boolean;
   authorizations: AuthorizationStore;
   observer: AuthorizedWindowObserver;
   now?: () => number;
@@ -296,6 +300,18 @@ export class ObservationGateway {
         ...(modelTarget ? { modelTarget } : {}),
       };
     }
+    if (this.options.permissionEnabled?.() === false) {
+      return {
+        purpose,
+        ready: false,
+        reason: "permission_disabled",
+        eligible: [],
+        grantCount: 0,
+        modelMismatchCount: 0,
+        purposeMismatchCount: 0,
+        ...(modelTarget ? { modelTarget } : {}),
+      };
+    }
     const grants = this.options.authorizations.list(stamp.roleId)
       .filter(item => item.status === "available" && item.actionId === "window.observe");
     const modelMatches = (grant: OneTimeAuthorization): boolean =>
@@ -344,17 +360,22 @@ export class ObservationGateway {
     const reason = availability.reason === "ready" ? "no_authorization" : availability.reason;
     const messages: Record<Exclude<ObservationAvailabilityReason, "ready">, string> = {
       no_role: "没有当前数字人或正在切换，无法使用观察授权",
-      no_authorization: "尚未为当前数字人授权观察目标",
-      model_mismatch: "现有观察授权不属于当前模型，请为当前模型重新授权目标",
-      multiple_authorizations: "存在多个可用观察目标，请只保留一个匹配目标",
-      proactive_not_allowed: "当前观察授权未允许主动观察，请开启持续授权并允许主动观察",
+      permission_disabled: "屏幕观察权限已在设置中关闭",
+      no_authorization: "屏幕观察尚未就绪，请在设置 → 权限确认当前角色与模型",
+      model_mismatch: "屏幕观察仍绑定旧模型，请在设置 → 权限重新开启屏幕观察",
+      multiple_authorizations: "屏幕观察状态异常，请在设置 → 权限重新开启屏幕观察",
+      proactive_not_allowed: "当前屏幕观察状态未允许主动观察，请在设置 → 权限重新开启屏幕观察",
     };
     return { ok: false, reason, message: messages[reason] };
   }
 
   private guard(purpose: ObservationPurpose, grant: OneTimeAuthorization): () => boolean {
     const current = this.requestIsCurrent();
-    return () => current() && this.options.current()?.roleId === grant.characterId && this.permits(grant, purpose);
+    return () =>
+      current() &&
+      this.options.permissionEnabled?.() !== false &&
+      this.options.current()?.roleId === grant.characterId &&
+      this.permits(grant, purpose);
   }
 
   async observe(decision: Decision, signal?: AbortSignal, isCurrent?: () => boolean): Promise<WindowObservationResult> {

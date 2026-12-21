@@ -196,11 +196,18 @@ test("已接入 Agent 的只读进度只进入本轮系统上下文，断连后�
   assert.match(system, /不代表你能控制、批准、取消、修改或给 Agent 派任务/);
   assert.equal(requests[0].some((message) => "tools" in message), false);
   assert.equal(requests[0].some((message) => message.role === "tool"), false);
+  assert.equal(service.nextHistoryCount(connected), 0, "Agent 进度问答整轮不应进入下一轮历史");
 
   await service.send("那刚才呢？", actor());
   assert.doesNotMatch(requests[1][0].content, /Codex|工具 exec_command|proj-lumi-demo/);
   assert.match(requests[1][0].content, /本轮没有提供「已接入 Agent 的只读进度」/);
   assert.match(requests[1][0].content, /不要据此声称它仍在运行、已完成或出错/);
+  assert.deepEqual(
+    requests[1].slice(1),
+    [{ role: "user", content: "那刚才呢？" }],
+    "上一轮 Agent 提问、进度摘要派生回复和进度正文都不能借历史回流",
+  );
+  assert.equal(service.nextHistoryCount(actor()), 2, "普通问答仍可作为后续历史");
   assert.doesNotMatch(JSON.stringify(service.snapshot(actor(), true).messages), /exec_command/);
 });
 

@@ -365,13 +365,15 @@ export class AgentHost {
   }
 
   private focusView(rec: SessionRecord): AgentFocusFact {
-    const adapterName = this.runtimes.get(rec.adapterId)?.adapter.displayName;
+    const adapter = this.runtimes.get(rec.adapterId)?.adapter;
+    const adapterName = adapter?.displayName;
     return {
       adapterId: rec.adapterId,
       connectionEpoch: this.connectionEpoch,
       revision: rec.revision,
       ...(rec.eventId ? { eventId: rec.eventId } : {}),
       ...(adapterName ? { adapterName } : {}),
+      ...(adapter ? { icon: adapter.icon } : {}),
       session: rec.key,
       ...(rec.label ? { label: rec.label } : {}),
       ...(rec.cwd ? { cwd: rec.cwd } : {}),
@@ -388,15 +390,19 @@ export class AgentHost {
       enabled: this.opts.settings().enabled,
       linkedAdapterId: linked ?? null,
       ...(this.focusKey ? { focusKey: this.focusKey } : {}),
-      adapters: [...this.runtimes.values()].map((rt) => ({
-        id: rt.adapter.id,
-        displayName: rt.adapter.displayName,
-        enabled: this.isEnabled(rt.adapter.id),
-        available: rt.available,
-        running: rt.running,
-        ...(rt.lastError ? { lastError: rt.lastError } : {}),
-        ...(rt.adapter.status().detail ? { detail: rt.adapter.status().detail } : {}),
-      })),
+      adapters: [...this.runtimes.values()].map((rt) => {
+        const runtime = rt.adapter.status();
+        return {
+          id: rt.adapter.id,
+          displayName: rt.adapter.displayName,
+          enabled: this.isEnabled(rt.adapter.id),
+          available: rt.available,
+          running: rt.running,
+          ...(runtime.connected !== undefined ? { connected: runtime.connected } : {}),
+          ...(rt.lastError ? { lastError: rt.lastError } : {}),
+          ...(runtime.detail ? { detail: runtime.detail } : {}),
+        };
+      }),
       sessions: this.store.all().map((rec) => ({
         key: rec.key,
         adapterId: rec.adapterId,

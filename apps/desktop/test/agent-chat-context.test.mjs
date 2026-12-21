@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { AgentHost } from "../dist/main/agents/agent-host.js";
+import { OpenVettaAdapter } from "../dist/main/agents/adapters/open-vetta.js";
 import {
   agentChatContextSummary,
+  agentChannelConnected,
   buildAgentChatContext,
 } from "../dist/main/agents/chat-context.js";
 
@@ -108,6 +110,94 @@ test("已链接但观察器未运行或暂无线索时仍明确说明无法确�
 
   const empty = buildAgentChatContext(status({ sessions: [] }), 10_000);
   assert.match(agentChatContextSummary(empty) ?? "", /已接入，暂无活跃会话/);
+});
+
+test("主动上报接收器运行不等于 Agent 侧插件已握手，存在插件投影时以 connected 为准", () => {
+  const base = status({
+    linkedAdapterId: "open-vetta",
+    focusKey: "open-vetta:focus",
+    adapters: [{
+      id: "open-vetta",
+      displayName: "open-vetta",
+      enabled: true,
+      available: true,
+      running: true,
+    }],
+    sessions: [session("open-vetta:focus", { adapterId: "open-vetta" })],
+    plugins: [{
+      id: "open-vetta",
+      name: "open-vetta",
+      connected: false,
+    }],
+  });
+  assert.equal(agentChannelConnected(base, "open-vetta"), false);
+  const disconnected = buildAgentChatContext(base, 10_000);
+  assert.equal(disconnected?.agents[0].running, false);
+  assert.deepEqual(disconnected?.agents[0].sessions, []);
+  assert.match(agentChatContextSummary(disconnected) ?? "", /组件未运行/);
+
+  const connected = status({
+    ...base,
+    plugins: [{ ...base.plugins[0], connected: true }],
+  });
+  assert.equal(agentChannelConnected(connected, "open-vetta"), true);
+  const handshaken = buildAgentChatContext(connected, 10_000);
+  assert.equal(handshaken?.agents[0].running, true);
+  assert.equal(handshaken?.agents[0].sessions.length, 1);
+
+  const legacy = status({ ...base, plugins: [] });
+  assert.equal(agentChannelConnected(legacy, "open-vetta"), true);
+});
+
+test("真实 open-vetta 未握手时不向对话上下文暴露会话，握手后才恢复", async () => {
+  const base = 29000 + Math.floor(Math.random() * 1000) * 10;
+  const ports = Array.from({ length: 10 }, (_, index) => base + index);
+  const host = new AgentHost({
+    sink: { apply() {}, setAgentActive() {} },
+    settings: () => ({ enabled: true, linkedAdapterId: "open-vetta", adapters: {} }),
+    now: () => 10_000,
+    sweepMs: 1e9,
+  });
+  const adapter = new OpenVettaAdapter({ ports, appVersion: "0.3.0", now: () => 10_000 });
+  host.register(adapter);
+  await host.applySettings();
+  try {
+    const waiting = host.status();
+    assert.equal(waiting.adapters[0].running, true);
+    assert.equal(waiting.adapters[0].connected, false);
+
+    host.ingest({
+      schema: "lingwu-agent/1",
+      adapterId: "open-vetta",
+      agent: { key: "open-vetta:s1", session: "s1", cwd: "/w/demo", label: "demo" },
+      state: "working",
+      confidence: "observed",
+      ts: 10_000,
+    });
+    const notReady = buildAgentChatContext(host.status(), 10_000);
+    assert.equal(notReady?.agents[0].running, false);
+    assert.equal(notReady?.agents[0].activeSessionCount, 0);
+    assert.deepEqual(notReady?.agents[0].sessions, []);
+
+    const port = adapter.plugin().port;
+    assert.equal(typeof port, "number");
+    const response = await fetch(`http://127.0.0.1:${port}/v1/hello`, {
+      method: "POST",
+      headers: { "x-lingwu-bridge": "1", "content-type": "application/json" },
+      body: JSON.stringify({ plugin: { id: "lingwu-plugin-vetta", version: "0.6.53" } }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+
+    const connectedStatus = host.status();
+    assert.equal(connectedStatus.adapters[0].connected, true);
+    const connected = buildAgentChatContext(connectedStatus, 10_000);
+    assert.equal(connected?.agents[0].running, true);
+    assert.equal(connected?.agents[0].activeSessionCount, 1);
+    assert.equal(connected?.agents[0].sessions[0].project, "demo");
+  } finally {
+    await host.stop();
+  }
 });
 
 test("仅保留固定进度词和安全工具名，其他证据一律隐藏", () => {

@@ -278,7 +278,7 @@ export class ChatService {
     };
     if (memoryRecalled) this.memoryTurns.set(reply.id, { questionId: user.id, sources: selected });
     this.history.push(user, reply);
-    if (image || memoryRecalled) {
+    if (image || memoryRecalled || actor.agentContext) {
       this.singleTurn.add(user.id);
       this.singleTurn.add(reply.id);
     }

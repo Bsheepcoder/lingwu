@@ -13,6 +13,7 @@ import type {
 import { modelRequiresCredential } from "../shared/model";
 import {
   agentChatContextSummary,
+  agentChannelConnected,
   buildAgentChatContext,
   type AgentChatContext,
 } from "./agents/chat-context";
@@ -181,7 +182,7 @@ export function buildChatContextOverview(
     factsSource(textGate, facts),
     agentSource(agent, textGate),
     memorySource(textGate, memoryCount),
-    chipSource("screen", "对话查看屏幕", "on-demand", vision, "当前数字人的观察授权 · 当前模型绑定"),
+    chipSource("screen", "对话查看屏幕", "on-demand", vision, "设置 → 权限 · 当前角色与模型"),
     chipSource(
       "proactive-screen",
       "主动观察屏幕",
@@ -272,6 +273,14 @@ export function inspectChatVision(
       blockedMessage: capabilityReason(input.model!, "vision", "对话看图"),
     };
   }
+  if (inspection?.reason === "permission_disabled") {
+    return {
+      ...base,
+      ready: false,
+      blockedCode: "permission_disabled",
+      blockedMessage: "屏幕观察权限已在设置 → 权限中关闭；开启后才能查看屏幕。",
+    };
+  }
   if (!permissionAllowsCapture(permission)) {
     return {
       ...base,
@@ -285,7 +294,7 @@ export function inspectChatVision(
       ...base,
       ready: false,
       blockedCode: "observation_unavailable",
-      blockedMessage: "授权存在但系统捕获层不可用；请检查屏幕录制权限并重启 Lumi。",
+      blockedMessage: "屏幕观察已开启但系统捕获层不可用；请检查屏幕录制权限并重启 Lumi。",
     };
   }
   if (!inspection) {
@@ -293,7 +302,7 @@ export function inspectChatVision(
       ...base,
       ready: false,
       blockedCode: "observation_unavailable",
-      blockedMessage: "主进程尚未返回观察授权检查结果，请刷新或重启后再试。",
+      blockedMessage: "主进程尚未返回屏幕权限检查结果，请刷新或重启后再试。",
     };
   }
   if (!inspection.ready || inspection.reason !== "ready") {
@@ -385,7 +394,7 @@ function historySource(
     detail:
       historyCount === undefined
         ? "下一轮自动带入最近窗口内的普通对话消息。"
-        : `下一轮会带入 ${historyCount} 条普通对话消息（已按当前窗口上限裁剪；单轮看图与收藏参考不进入后续历史）。`,
+        : `下一轮会带入 ${historyCount} 条普通对话消息（已按当前窗口上限裁剪；单轮看图、Agent 实时进度与收藏参考不进入后续历史）。`,
     reason: "只存在本次运行内存；切换角色、修改性格或重启 Lumi 后清空。",
   };
 }
@@ -627,16 +636,16 @@ function inspectChatObservation(
   if (!inspection.ready) {
     return {
       state: "blocked",
-      detail: "本轮无法附带任何窗口或整屏画面。",
+      detail: "本轮无法附带屏幕画面。",
       reason: inspection.blockedMessage,
       blockCode: inspection.blockedCode,
     };
   }
-  const target = inspection.targetNames[0] ?? "已授权目标";
+  const target = inspection.targetNames[0] ?? "当前屏幕";
   return {
     state: "ready",
-    detail: `${target} · 使用 ${modelName ?? "当前模型"} 看图；仅在本轮勾选“查看屏幕”后随消息发送，画面只留在内存，不落盘、不进入后续历史。`,
-    reason: "按轮授权：默认不自动观察，也不会把画面预存为上下文。",
+    detail: `${target} · 使用 ${modelName ?? "当前模型"} 看图；只有本轮勾选“看当前页面”才会截图，画面只留在内存，不落盘、不进入后续历史。`,
+    reason: "按轮读取：不会自动截图，也不会把画面预存成下一轮上下文。",
   };
 }
 
@@ -659,7 +668,7 @@ function inspectProactiveObservation(options: {
       detail: "主动观察当前关闭，画面不会自动进入主动链路。",
       reason: combined
         ? `主动行动当前关闭，且开启后仍不可用：${combined}`
-        : "在「能力 → 主动性」开启「允许角色主动行动」后，主动观察才会参与。",
+        : "在「设置 → 权限」开启「主动陪伴」后，主动观察才会参与。",
       blockCode: "proactive_disabled",
     };
   }
@@ -698,6 +707,14 @@ function inspectProactiveObservation(options: {
       blockCode: "system_locked",
     };
   }
+  if (options.inspection?.reason === "permission_disabled") {
+    return {
+      state: "blocked",
+      detail: "屏幕观察权限已关闭，主动链路不会截图。",
+      reason: "请先到「设置 → 权限」开启屏幕观察；关闭后不会调用系统捕获。",
+      blockCode: "permission_disabled",
+    };
+  }
   const permission = options.screenPermission ?? "unknown";
   if (!permissionAllowsCapture(permission)) {
     return {
@@ -711,7 +728,7 @@ function inspectProactiveObservation(options: {
     return {
       state: "blocked",
       detail: "系统屏幕捕获尚未就绪。",
-      reason: "授权存在但捕获层不可用；请检查屏幕录制权限并重启 Lumi。",
+      reason: "屏幕权限已开启但捕获层不可用；请检查屏幕录制权限并重启 Lumi。",
       blockCode: "observation_unavailable",
     };
   }
@@ -725,12 +742,12 @@ function inspectProactiveObservation(options: {
     return {
       state: "blocked",
       detail: "尚未取得可用的观察状态。",
-      reason: "主进程未返回观察授权检查结果，请刷新或重启后再试。",
+      reason: "主进程未返回屏幕权限检查结果，请刷新或重启后再试。",
       blockCode: "observation_unavailable",
     };
   }
   if (inspection.ready && inspection.reason === "ready") {
-    const target = targetName ?? "已授权目标";
+    const target = targetName ?? "当前屏幕";
     const interval = normalizedCount(proactive?.intervalMin) ?? 0;
     return {
       state: "ready",
@@ -747,7 +764,7 @@ function inspectProactiveObservation(options: {
   );
   return {
     state: "blocked",
-    detail: "主动链路当前无法取得授权画面。",
+    detail: "主动链路当前无法取得屏幕画面。",
     reason: mapped.reason,
     blockCode: mapped.code,
   };
@@ -767,29 +784,33 @@ function observationBlock(
           : "尚未激活数字人或正在切换，无法取得观察授权。",
         code: hasRole ? "observation_unavailable" : "no_role",
       };
+    case "permission_disabled":
+      return {
+        reason: "屏幕观察权限已在「设置 → 权限」中关闭；开启后才能读取当前屏幕。",
+        code: "permission_disabled",
+      };
     case "no_authorization":
       return {
         reason:
           mode === "chat"
-            ? "尚未为当前数字人授权观察目标；请到「能力 → 授权」开启一个持续授权。"
-            : "没有可用于主动观察的持续授权目标；请到「能力 → 授权」重新开启。",
+            ? "当前角色与模型还没有有效的屏幕观察权限；请到「设置 → 权限」重新开启屏幕观察。"
+            : "当前没有可用于主动观察的屏幕权限；请到「设置 → 权限」重新开启。",
         code: "no_authorization",
       };
     case "model_mismatch":
       return {
-        reason: "现有观察授权属于旧模型或缺少模型绑定；请为当前模型重新授权一个目标。",
+        reason: "屏幕观察仍绑定旧模型；请到「设置 → 权限」重新开关一次屏幕观察。",
         code: "model_mismatch",
       };
     case "multiple_authorizations": {
-      const count = Math.max(2, inspection.eligible.length);
       return {
-        reason: `有 ${count} 个匹配当前模型的目标；${mode === "proactive" ? "主动观察" : "对话看图"}要求只保留一个明确目标。`,
+        reason: `屏幕观察状态异常；请到「设置 → 权限」重新开关一次屏幕观察，${mode === "proactive" ? "主动观察" : "对话看图"}会恢复为一个主屏目标。`,
         code: "multiple_authorizations",
       };
     }
     case "proactive_not_allowed":
       return {
-        reason: "当前授权不是持续授权，或没有开启“允许该目标用于主动观察”；请重新授权并开启该项。",
+        reason: "当前屏幕权限未允许主动观察；请到「设置 → 权限」重新开启屏幕观察。",
         code: "observation_unavailable",
       };
     case "ready":
@@ -862,6 +883,17 @@ function inspectAgent(
       reason: !adapter.available
         ? "Agent 连接组件当前不可用，请到「接入」页检查本机连接。"
         : "Agent 接入组件尚未运行，重新连接后会恢复只读进度。",
+    };
+  }
+  const connectionPlugin = status.plugins.find((item) => item.id === adapter.id);
+  if (!agentChannelConnected(status, adapter.id)) {
+    return {
+      ...(name ? { name } : {}),
+      state: "stopped",
+      reason:
+        connectionPlugin?.install.type === "prompt"
+          ? "已选择接入这个 Agent，但 Agent 侧连接插件尚未完成握手；请到「接入」页复制安装提示词并完成安装、启用。"
+          : "连接插件尚未完成握手；请到「接入」页检查连接后重试。",
     };
   }
   const context = buildAgentChatContext(status, capturedAt);
@@ -952,23 +984,33 @@ function chooseNextAction(options: {
   }
   if (
     vision.state === "blocked" &&
-    (vision.blockCode === "screen_permission" ||
+    (vision.blockCode === "permission_disabled" ||
+      vision.blockCode === "screen_permission" ||
       vision.blockCode === "no_authorization" ||
       vision.blockCode === "model_mismatch" ||
       vision.blockCode === "multiple_authorizations" ||
       vision.blockCode === "observation_unavailable")
   ) {
-    return { label: "处理屏幕授权", view: "capabilities", section: "authorization" };
+    return {
+      label: vision.blockCode === "permission_disabled" ? "打开权限设置" : "检查屏幕权限",
+      view: "settings",
+      section: "permissions",
+    };
   }
   if (
     proactive.state === "blocked" &&
-    (proactive.blockCode === "screen_permission" ||
+    (proactive.blockCode === "permission_disabled" ||
+      proactive.blockCode === "screen_permission" ||
       proactive.blockCode === "no_authorization" ||
       proactive.blockCode === "model_mismatch" ||
       proactive.blockCode === "multiple_authorizations" ||
       proactive.blockCode === "observation_unavailable")
   ) {
-    return { label: "处理屏幕授权", view: "capabilities", section: "authorization" };
+    return {
+      label: proactive.blockCode === "permission_disabled" ? "打开权限设置" : "检查屏幕权限",
+      view: "settings",
+      section: "permissions",
+    };
   }
   if (proactive.state === "blocked" && proactive.blockCode === "proactive_hidden") {
     return { label: "恢复桌面角色", view: "settings", section: "appearance" };
@@ -985,8 +1027,8 @@ function exclusions(): ChatContextExclusionView[] {
     },
     {
       id: "unauthorized-screen",
-      label: "未授权或未选中的屏幕与窗口",
-      reason: "没有当前角色、当前模型唯一匹配的授权时不会截图；窗口授权不会放宽成整屏，失败后也不换目标。",
+      label: "未经本轮选择或主动触发的屏幕画面",
+      reason: "关闭屏幕观察权限、未在本轮勾选查看、窗口失效或系统拒绝捕获时不会截图，也不会换目标或静默重试。",
     },
     {
       id: "agent-raw",
@@ -1001,7 +1043,7 @@ function exclusions(): ChatContextExclusionView[] {
     {
       id: "extensions",
       label: "应用标题、网页正文与其他扩展来源",
-      reason: "应用与网页只读适配器尚未接入对话；不会静默抓取窗口文字或网页，只能查看你为本轮授权的那一张画面。",
+      reason: "应用与网页只读适配器尚未接入对话；不会静默抓取窗口文字或网页，只能查看本轮明确选择或主动触发的那一张屏幕画面。",
     },
   ];
 }

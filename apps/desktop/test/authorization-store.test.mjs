@@ -399,3 +399,137 @@ test("持续授权可续期，撤销后立即失效且不能再使用", async ()
     assert.equal(env.store.standing("role-1"), undefined);
   });
 });
+
+test("统一屏幕观察只维护当前角色与模型的一份主屏持续授权", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const env = setup(file);
+    const oldWindow = await env.store.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "window:1",
+      modelTarget: "model-a",
+    });
+    const oldScreen = await env.store.issue({
+      characterId: "role-1",
+      actionId: "window.observe",
+      target: "screen:primary",
+      scope: "screen",
+      modelTarget: "model-a",
+    });
+    const otherRole = await env.store.issue({
+      characterId: "role-2",
+      actionId: "window.observe",
+      target: "window:2",
+      modelTarget: "model-b",
+    });
+
+    const managed = await env.store.syncManagedScreenObservation({
+      characterId: "role-1",
+      modelTarget: "model-a",
+      enabled: true,
+      allowProactive: true,
+    });
+    assert.ok(managed);
+    assert.equal(managed.status, "available");
+    assert.equal(managed.characterId, "role-1");
+    assert.equal(managed.modelTarget, "model-a");
+    assert.equal(managed.target, "screen:primary");
+    assert.equal(managed.scope, "screen");
+    assert.equal(managed.usage, "standing");
+    assert.equal(managed.allowProactive, true);
+    assert.equal(env.store.get(oldWindow.id).status, "expired");
+    assert.equal(env.store.get(oldScreen.id).status, "expired");
+    assert.equal(env.store.get(otherRole.id).status, "expired");
+    assert.deepEqual(
+      env.store.list().filter((item) => item.status === "available").map((item) => item.id),
+      [managed.id],
+    );
+
+    const unchanged = await env.store.syncManagedScreenObservation({
+      characterId: "role-1",
+      modelTarget: "model-a",
+      enabled: true,
+      allowProactive: true,
+    });
+    assert.deepEqual(unchanged, managed, "仍有充足有效期时不应刷新 revision");
+  });
+});
+
+test("统一屏幕观察在到期前六小时续期，并在关闭、换角色或换模型时立即失效", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const env = setup(file);
+    const input = {
+      characterId: "role-1",
+      modelTarget: "model-a",
+      enabled: true,
+      allowProactive: true,
+    };
+    const first = await env.store.syncManagedScreenObservation(input);
+    env.advance(17 * 60 * 60_000);
+    assert.deepEqual(await env.store.syncManagedScreenObservation(input), first);
+    env.advance(60 * 60_000);
+    const renewed = await env.store.syncManagedScreenObservation(input);
+    assert.equal(renewed.id, first.id);
+    assert.equal(renewed.revision, first.revision + 1);
+    assert.equal(renewed.expiresAt, env.store.get(first.id).expiresAt);
+    assert.equal(renewed.expiresAt - (first.issuedAt + 18 * 60 * 60_000), 24 * 60 * 60_000);
+
+    const changedModel = await env.store.syncManagedScreenObservation({
+      ...input,
+      modelTarget: "model-b",
+    });
+    assert.notEqual(changedModel.id, renewed.id);
+    assert.equal(env.store.get(renewed.id).status, "expired");
+    assert.equal(changedModel.modelTarget, "model-b");
+
+    assert.equal(
+      await env.store.syncManagedScreenObservation({ ...input, modelTarget: "model-b", enabled: false }),
+      undefined,
+    );
+    assert.equal(env.store.get(changedModel.id).status, "expired");
+    assert.equal(env.store.list().filter((item) => item.status === "available").length, 0);
+  });
+});
+
+test("切换角色时先清空过渡授权，再为新角色重建唯一主屏授权", async () => {
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "authorizations.json");
+    const env = setup(file);
+    const old = await env.store.syncManagedScreenObservation({
+      characterId: "role-1",
+      modelTarget: "model-a",
+      enabled: true,
+      allowProactive: true,
+    });
+    assert.ok(old);
+
+    const cleared = await env.store.syncManagedScreenObservation({
+      modelTarget: "model-a",
+      enabled: true,
+      allowProactive: true,
+    });
+    assert.equal(cleared, undefined);
+    assert.equal(env.store.get(old.id).status, "expired");
+    assert.equal(env.store.list().filter((item) => item.status === "available").length, 0);
+
+    const next = await env.store.syncManagedScreenObservation({
+      characterId: "role-2",
+      modelTarget: "model-a",
+      enabled: true,
+      allowProactive: true,
+    });
+    assert.ok(next);
+    assert.notEqual(next.id, old.id);
+    assert.equal(next.characterId, "role-2");
+    assert.equal(next.target, "screen:primary");
+    assert.equal(next.scope, "screen");
+    assert.equal(next.usage, "standing");
+    assert.equal(env.store.get(old.id).status, "expired");
+    assert.deepEqual(
+      env.store.list().filter((item) => item.status === "available").map((item) => item.id),
+      [next.id],
+    );
+  });
+});

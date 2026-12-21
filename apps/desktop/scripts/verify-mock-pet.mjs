@@ -21,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { CODEX_ICON } from "../dist/shared/agent-icons.js";
 import { removeTestDir, stopTestProcess } from "./test-cleanup.mjs";
 
 const require = createRequire(import.meta.url);
@@ -238,7 +239,7 @@ const mockChatView = () => ({
   roleStamp: structuredClone(mockRoleStamp),
   memoryAvailableCount: mockRoleStamp?.roleId === "mock-role-1" ? 1 : 0,
   memoryTarget: "mock-model",
-  vision: { visionReady: true, authorizationReady: true, authorizationId: "mock-auth-1", targetNames: ["编辑器"] },
+  vision: { ready: true, visionReady: true, authorizationReady: true, authorizationId: "mock-auth-1", targetNames: ["编辑器"] },
 });
 ipcMain.handle("mock-get-chat", () => mockChatView());
 ipcMain.handle("mock-send-chat", (_event, input) => {
@@ -516,13 +517,17 @@ try {
     });
     await waitFor(`document.getElementById("pet-bubble").dataset.show === "1"`);
     const persistent = await evalJs(`(() => ({
-      title: document.getElementById("pet-bubble-title").textContent,
+      title: document.getElementById("pet-bubble-title-text").textContent,
+      sourceHidden: document.getElementById("pet-bubble-source").hidden,
+      iconHidden: document.getElementById("pet-bubble-icon").hidden,
       detail: document.getElementById("pet-bubble-detail").textContent,
       detailHidden: document.getElementById("pet-bubble-detail").hidden,
       tone: document.getElementById("pet-bubble").dataset.tone,
       state: document.getElementById("pet-bubble").dataset.state,
     }))()`);
     assert.equal(persistent.title, "正在处理");
+    assert.equal(persistent.sourceHidden, true);
+    assert.equal(persistent.iconHidden, true);
     assert.equal(persistent.detail, "任务 A");
     assert.equal(persistent.detailHidden, false);
     assert.equal(persistent.tone, "warning");
@@ -547,6 +552,47 @@ try {
 
     await emit({ type: "set-bubble" });
     assert.equal(await evalJs(`document.getElementById("pet-bubble").dataset.show`), "0");
+  });
+
+  await step("Agent 气泡：图标与来源清楚标明是哪条接入进度", async () => {
+    await emit({
+      type: "set-bubble",
+      bubble: {
+        id: "agent-bubble",
+        state: "working",
+        title: "正在干活",
+        detail: "lumi-app · 工具 exec_command",
+        tone: "accent",
+        source: "Codex",
+        icon: CODEX_ICON,
+        persistent: true,
+      },
+    });
+    await waitFor(
+      `document.getElementById("pet-bubble").dataset.show === "1" &&
+       document.getElementById("pet-bubble-icon").complete &&
+       document.getElementById("pet-bubble-icon").naturalWidth > 0`,
+    );
+    const agentBubble = await evalJs(`(() => {
+      const icon = document.getElementById("pet-bubble-icon");
+      return {
+        source: document.getElementById("pet-bubble-source").textContent,
+        sourceHidden: document.getElementById("pet-bubble-source").hidden,
+        title: document.getElementById("pet-bubble-title-text").textContent,
+        iconHidden: icon.hidden,
+        iconAlt: icon.alt,
+        iconSrc: icon.src,
+        agent: document.getElementById("pet-bubble").dataset.agent,
+      };
+    })()`);
+    assert.equal(agentBubble.source, "Codex");
+    assert.equal(agentBubble.sourceHidden, false);
+    assert.equal(agentBubble.title, "正在干活");
+    assert.equal(agentBubble.iconHidden, false);
+    assert.match(agentBubble.iconAlt, /Codex/);
+    assert.equal(agentBubble.iconSrc, CODEX_ICON);
+    assert.equal(agentBubble.agent, "true");
+    await emit({ type: "set-bubble" });
   });
 
   await step("主题、调试边框与播放控制", async () => {
@@ -775,7 +821,7 @@ try {
     assert.equal(saved[0].roleId, "mock-role-1");
     assert.equal(saved[0].input.name, "agreement.txt");
     assert.equal("path" in saved[0].input, false);
-    assert.equal(await evalJs(`document.getElementById("pet-bubble-title").textContent`), "已有审批等待");
+    assert.equal(await evalJs(`document.getElementById("pet-bubble-title-text").textContent`), "已有审批等待");
 
     await drop([{ name: "too-large.txt", size: 13 * 1024 * 1024 }]);
     await waitFor(`document.getElementById("pet-feed-feedback").textContent.includes("文件太大")`);
@@ -1029,7 +1075,8 @@ try {
     assert.equal(await evalJs(`document.getElementById("composer-memory-toggle").getAttribute("aria-pressed")`), "false");
     assert.equal(
       await evalJs(`document.getElementById("composer-vision").dataset.on`),
-      "true",
+      "false",
+      "看屏只作用于本轮，发送成功后开关必须复位",
     );
     const messages = await evalJs(`[...document.querySelectorAll(".composer-msg")].map((row) => ({
       role: row.dataset.role,

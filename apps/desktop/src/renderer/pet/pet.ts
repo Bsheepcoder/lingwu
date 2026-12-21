@@ -10,10 +10,12 @@
  */
 
 import { applyAppearanceVariables, resolveAppearance } from "../../shared/appearance";
+import { isAgentIconDataUrl } from "../../shared/agent-icons";
 import type {
   ActionView,
   CharacterView,
   ChatMessageView,
+  ChatVisionBlockCode,
   PetBubble,
   PetChatView,
   PetCommand,
@@ -39,6 +41,9 @@ const ringButtons = [...ring.querySelectorAll<HTMLButtonElement>(".ring-btn")];
 const tip = document.getElementById("ring-tip") as HTMLDivElement;
 const bubbleEl = document.getElementById("pet-bubble") as HTMLDivElement;
 const bubbleTitle = document.getElementById("pet-bubble-title") as HTMLDivElement;
+const bubbleIcon = document.getElementById("pet-bubble-icon") as HTMLImageElement;
+const bubbleSource = document.getElementById("pet-bubble-source") as HTMLSpanElement;
+const bubbleTitleText = document.getElementById("pet-bubble-title-text") as HTMLSpanElement;
 const bubbleDetail = document.getElementById("pet-bubble-detail") as HTMLDivElement;
 const composerEl = document.getElementById("pet-composer") as HTMLElement;
 const composerName = document.getElementById("composer-name") as HTMLSpanElement;
@@ -275,9 +280,24 @@ function showBubble(bubble: PetBubble | undefined): void {
   }
   if (!bubble) {
     bubbleEl.dataset.show = "0";
+    bubbleIcon.removeAttribute("src");
     return;
   }
-  bubbleTitle.textContent = bubble.title;
+  const source = bubble.source?.trim() || "";
+  bubbleTitleText.textContent = bubble.title;
+  bubbleSource.textContent = source;
+  bubbleSource.hidden = !source;
+  if (isAgentIconDataUrl(bubble.icon)) {
+    bubbleIcon.src = bubble.icon;
+    bubbleIcon.alt = source ? `${source} 标识` : "Agent 标识";
+    bubbleIcon.hidden = false;
+  } else {
+    bubbleIcon.removeAttribute("src");
+    bubbleIcon.alt = "";
+    bubbleIcon.hidden = true;
+  }
+  bubbleEl.dataset.agent = String(Boolean(source || bubble.icon));
+  bubbleTitle.title = source ? `${source} · ${bubble.title}` : bubble.title;
   bubbleDetail.textContent = bubble.detail ?? "";
   bubbleDetail.hidden = !bubble.detail;
   bubbleEl.dataset.tone = bubble.tone;
@@ -635,7 +655,10 @@ let chatMessages: ChatMessageView[] = [];
 let chatContextKey = "";
 let composerVisionReady = false;
 let composerVisionAuthorized = false;
+let composerVisionAvailable = false;
 let composerVisionTarget = "";
+let composerVisionBlockedCode: ChatVisionBlockCode | undefined;
+let composerVisionBlockedMessage = "";
 let composerIncludeScreen = false;
 let composerMemoryAvailable = false;
 let composerAllowMemory = false;
@@ -645,19 +668,26 @@ let composerAuthorization: string | undefined;
 let composerRevision = 0;
 
 function syncComposerVision(): void {
-  const available = composerVisionReady && composerVisionAuthorized;
+  const available = composerVisionAvailable;
   if (!available) composerIncludeScreen = false;
   composerVisionToggle.disabled = !available || composerBusy || composerInput.disabled;
   composerVisionToggle.setAttribute("aria-pressed", String(composerIncludeScreen));
   composerVision.dataset.on = String(composerIncludeScreen);
   composerVision.dataset.ready = String(available);
-  composerVisionState.textContent = !composerVisionReady
-    ? "需要先完成看图测试"
-    : !composerVisionAuthorized
-      ? "需要在面板「能力 → 授权」选择页面"
-      : composerVisionTarget
-        ? `发送时查看 · ${composerVisionTarget}`
-        : "发送时查看当前页面";
+  composerVisionState.textContent =
+    composerVisionBlockedCode === "permission_disabled"
+      ? "权限设置：屏幕观察已关闭"
+      : composerVisionBlockedCode === "screen_permission"
+        ? "系统权限：屏幕录制未开启"
+        : !composerVisionReady
+          ? "模型设置：先完成看图测试"
+          : !composerVisionAuthorized
+            ? "权限设置：屏幕观察尚未就绪"
+            : composerVisionBlockedMessage
+              ? composerVisionBlockedMessage
+              : composerVisionTarget
+                ? `发送时查看 · ${composerVisionTarget}`
+                : "发送时查看当前页面";
 }
 
 function syncComposerMemory(): void {
@@ -859,7 +889,12 @@ function applyChat(view: PetChatView): void {
   composerSend.disabled = !view.modelReady || composerBusy;
   composerVisionReady = Boolean(view.vision?.visionReady);
   composerVisionAuthorized = Boolean(view.vision?.authorizationReady);
+  composerVisionAvailable = Boolean(
+    view.vision?.ready ?? (composerVisionReady && composerVisionAuthorized),
+  );
   composerVisionTarget = view.vision?.targetNames[0] ?? "";
+  composerVisionBlockedCode = view.vision?.blockedCode;
+  composerVisionBlockedMessage = view.vision?.blockedMessage ?? "";
   composerMemoryAvailable = (view.memoryAvailableCount ?? 0) > 0;
   syncComposerVision();
   syncComposerMemory();
@@ -957,7 +992,9 @@ async function sendComposerMessage(): Promise<void> {
   const revision = composerRevision;
   const value = composerInput.value.trim();
   if (!value) return;
+  const withScreen = composerIncludeScreen;
   const allowMemory = composerAllowMemory && composerMemoryAvailable;
+  composerIncludeScreen = false;
   composerAllowMemory = false;
   composerInput.value = "";
   composerInput.style.height = "auto";
@@ -971,10 +1008,10 @@ async function sendComposerMessage(): Promise<void> {
   try {
     const result = await bridge.sendChat({
       text: value,
-      includeScreen: composerIncludeScreen,
+      includeScreen: withScreen,
       ...(allowMemory ? { allowMemory: true, memoryTarget: composerMemoryTarget } : {}),
       ...(composerStamp ? { expectedRoleStamp: composerStamp } : {}),
-      ...(composerIncludeScreen && composerAuthorization ? { authorizationId: composerAuthorization } : {}),
+      ...(withScreen && composerAuthorization ? { authorizationId: composerAuthorization } : {}),
     });
     if (revision !== composerRevision) return;
     if (result.chat) applyChat(result.chat);
@@ -985,18 +1022,10 @@ async function sendComposerMessage(): Promise<void> {
       typeOutLastMessage();
     } else {
       composerNote.textContent = result.message ?? "这次没有回复";
-      if (composerIncludeScreen) {
-        composerIncludeScreen = false;
-        syncComposerVision();
-      }
     }
   } catch (error) {
     if (revision !== composerRevision) return;
     composerNote.textContent = `发送失败：${error instanceof Error ? error.message : String(error)}`;
-    if (composerIncludeScreen) {
-      composerIncludeScreen = false;
-      syncComposerVision();
-    }
   } finally {
     if (revision === composerRevision && !typingCancel) setComposerBusy(false);
   }

@@ -251,6 +251,7 @@ export class DeepSeekHarnessAdapter implements AgentAdapter {
       displayName: this.displayName,
       available: existsSync(PROJCACHE_DIR()),
       running: this.running,
+      connected: this.running,
       ...(this.lastError ? { lastError: this.lastError } : {}),
       sessions: [...this.sessions.values()],
     };

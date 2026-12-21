@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { AgentHost } from "../dist/main/agents/agent-host.js";
 import { SessionStore } from "../dist/main/agents/session-store.js";
 import { StateHost } from "../dist/main/state-host.js";
+import { CODEX_ICON } from "../dist/shared/agent-icons.js";
 
 const evt = (adapterId, session, state, ts) => ({
   schema: "lingwu-agent/1",
@@ -34,8 +35,8 @@ function makeSink() {
     get resets() {
       return resets;
     },
-    apply(state, source) {
-      calls.push({ state, source });
+    apply(state, source, focus) {
+      calls.push({ state, source, focus });
     },
     setAgentActive(v) {
       active = v;
@@ -55,6 +56,7 @@ function fakeAdapter(id, opts = {}) {
   return {
     id,
     displayName: id,
+    icon: opts.icon,
     log,
     get running() {
       return running;
@@ -89,6 +91,22 @@ test("ingest → 按焦点喂给 StateHost，并打开衰减（只接受链接�
   assert.equal(sink.active, true);
   assert.equal(sink.last().state, "working");
   assert.equal(sink.last().source, "agent:dsh");
+});
+
+test("Agent 焦点事实携带适配器声明的图标，供桌宠气泡标明来源", async () => {
+  const sink = makeSink();
+  const host = new AgentHost({
+    sink,
+    settings: () => settingsFor("codex"),
+    now: () => 1000,
+    sweepMs: 1e9,
+  });
+  host.register(fakeAdapter("codex", { icon: CODEX_ICON }));
+  await host.applySettings();
+  host.ingest(evt("codex", "s1", "working", 1000));
+  assert.equal(sink.last().source, "agent:codex");
+  assert.equal(sink.last().focus.icon, CODEX_ICON);
+  assert.equal(sink.last().focus.adapterId, "codex");
 });
 
 test("会话摘要保留解析证据类型与采集来源", () => {

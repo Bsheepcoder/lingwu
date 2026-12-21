@@ -164,6 +164,7 @@ export class CodexAdapter implements AgentAdapter {
       displayName: this.displayName,
       available,
       running: this.running,
+      connected: this.running,
       ...(this.lastError ? { lastError: this.lastError } : {}),
       detail,
       sessions: [...this.sessions.values()],

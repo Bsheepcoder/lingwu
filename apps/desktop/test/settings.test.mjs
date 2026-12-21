@@ -7,11 +7,13 @@ import path from "node:path";
 import atomicFile from "../dist/main/atomic-file.js";
 import {
   BASE_EDGE,
+  DEFAULT_PERMISSIONS,
   SCALE_DEFAULT,
   SettingsStore,
   isPatternPref,
   isSkinPref,
   isThemePref,
+  normalizePermissions,
   scaleToEdge,
 } from "../dist/main/settings.js";
 
@@ -38,8 +40,38 @@ test("没有文件时用默认值：跟随系统、中点、不自启", async ()
     assert.equal(all.followRoleAppearance, false);
     assert.equal(all.updateCheck, true);
     assert.equal(all.updateBehavior, "download");
+    assert.equal(all.proactive, true);
+    assert.deepEqual(all.permissions, DEFAULT_PERMISSIONS);
+    assert.equal(all.permissions.screenObservation, true);
     assert.ok(all.deviceId, "首次加载应生成本机设备 id");
     assert.equal(s.edge(), BASE_EDGE);
+  });
+});
+
+test("权限项缺省开启，只有明确关闭才保留，并能落盘读回", async () => {
+  assert.deepEqual(normalizePermissions(undefined), { screenObservation: true });
+  assert.deepEqual(normalizePermissions({ screenObservation: "no" }), {
+    screenObservation: true,
+  });
+  assert.deepEqual(normalizePermissions({ screenObservation: false }), {
+    screenObservation: false,
+  });
+
+  await withTmp(async (dir) => {
+    const file = path.join(dir, "settings.json");
+    await writeFile(file, JSON.stringify({ permissions: { screenObservation: false } }), "utf8");
+    const store = new SettingsStore(file);
+    const loaded = await store.load();
+    assert.equal(loaded.permissions.screenObservation, false);
+    assert.equal(loaded.proactive, true);
+
+    store.setScreenObservation(true);
+    store.setProactive(false);
+    assert.equal(await store.flush(), true);
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(saved.permissions.screenObservation, true);
+    assert.equal(saved.proactive, false);
+    assert.equal((await new SettingsStore(file).load()).permissions.screenObservation, true);
   });
 });
 
