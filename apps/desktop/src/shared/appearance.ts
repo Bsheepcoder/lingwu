@@ -102,7 +102,6 @@ export interface OfficialTheme {
     labelTracking: string;
     labelTransform: string;
     cardShadow: string;
-    cardShadowHover: string;
     blur: string;
     lineWidth: string;
   };
@@ -182,7 +181,7 @@ export const OFFICIAL_THEMES: readonly OfficialTheme[] = [
       hoverLift: "-1px", displayFont: '"Stack Sans Headline", "PingFang SC", sans-serif',
       headingWeight: "660", headingTracking: "-0.02em", labelTracking: "0",
       labelTransform: "none", cardShadow: "0 1px 2px rgba(22, 27, 31, 0.05)",
-      cardShadowHover: "0 8px 24px rgba(22, 27, 31, 0.11)", blur: "0px", lineWidth: "1px",
+      blur: "0px", lineWidth: "1px",
     },
   },
   {
@@ -220,7 +219,7 @@ export const OFFICIAL_THEMES: readonly OfficialTheme[] = [
       hoverLift: "-2px", displayFont: '"Stack Sans Headline", "PingFang SC", sans-serif',
       headingWeight: "560", headingTracking: "-0.03em", labelTracking: "0.06em",
       labelTransform: "uppercase", cardShadow: "0 14px 42px rgba(0, 22, 34, 0.2)",
-      cardShadowHover: "0 22px 56px rgba(0, 22, 34, 0.3)", blur: "18px", lineWidth: "1px",
+      blur: "18px", lineWidth: "1px",
     },
   },
   {
@@ -257,7 +256,7 @@ export const OFFICIAL_THEMES: readonly OfficialTheme[] = [
       easing: "cubic-bezier(0.2, 0, 0, 1)", enterDistance: "3px", pressScale: "0.992",
       hoverLift: "0px", displayFont: '"Stack Sans Headline", "PingFang SC", sans-serif',
       headingWeight: "720", headingTracking: "-0.035em", labelTracking: "0.1em",
-      labelTransform: "uppercase", cardShadow: "none", cardShadowHover: "none",
+      labelTransform: "uppercase", cardShadow: "none",
       blur: "0px", lineWidth: "1px",
     },
   },
@@ -296,7 +295,7 @@ export const OFFICIAL_THEMES: readonly OfficialTheme[] = [
       hoverLift: "-2px", displayFont: '"Stack Sans Headline", "PingFang SC", sans-serif',
       headingWeight: "620", headingTracking: "-0.025em", labelTracking: "0.02em",
       labelTransform: "none", cardShadow: "0 12px 32px rgba(61, 53, 34, 0.1)",
-      cardShadowHover: "0 18px 42px rgba(61, 53, 34, 0.16)", blur: "0px", lineWidth: "1px",
+      blur: "0px", lineWidth: "1px",
     },
   },
   {
@@ -334,7 +333,6 @@ export const OFFICIAL_THEMES: readonly OfficialTheme[] = [
       hoverLift: "-1px", displayFont: 'Georgia, "Songti SC", "SimSun", serif',
       headingWeight: "500", headingTracking: "-0.015em", labelTracking: "0.14em",
       labelTransform: "uppercase", cardShadow: "inset 0 1px 0 rgba(255, 239, 220, 0.05), 0 18px 44px rgba(0, 0, 0, 0.24)",
-      cardShadowHover: "inset 0 1px 0 rgba(255, 239, 220, 0.09), 0 24px 54px rgba(0, 0, 0, 0.34)",
       blur: "0px", lineWidth: "1px",
     },
   },
@@ -372,7 +370,7 @@ export const OFFICIAL_THEMES: readonly OfficialTheme[] = [
       easing: "cubic-bezier(0.2, 0.75, 0.25, 1)", enterDistance: "4px", pressScale: "0.992",
       hoverLift: "0px", displayFont: 'ui-monospace, "SF Mono", "Cascadia Mono", monospace',
       headingWeight: "650", headingTracking: "0.035em", labelTracking: "0.14em",
-      labelTransform: "uppercase", cardShadow: "none", cardShadowHover: "none",
+      labelTransform: "uppercase", cardShadow: "none",
       blur: "0px", lineWidth: "1px",
     },
   },
@@ -558,7 +556,6 @@ export function resolveAppearance(
     "--nav-item-radius": recipe.navRadius,
     "--dialog-radius": recipe.dialogRadius,
     "--card-shadow": recipe.cardShadow,
-    "--card-shadow-hover": recipe.cardShadowHover,
     "--material-blur": recipe.blur,
     "--hairline-width": recipe.lineWidth,
     "--hover-lift": recipe.hoverLift,

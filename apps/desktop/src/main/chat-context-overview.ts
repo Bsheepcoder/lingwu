@@ -182,13 +182,13 @@ export function buildChatContextOverview(
     factsSource(textGate, facts),
     agentSource(agent, textGate),
     memorySource(textGate, memoryCount),
-    chipSource("screen", "对话查看屏幕", "on-demand", vision, "设置 → 权限 · 当前角色与模型"),
+    chipSource("screen", "对话查看屏幕", "on-demand", vision, "当前角色与模型对应的主屏"),
     chipSource(
       "proactive-screen",
       "主动观察屏幕",
       "triggered",
       proactive,
-      "主动观察链路 · 仅内存摘要",
+      "主动观察产生的内存摘要",
     ),
   ];
 
@@ -331,7 +331,7 @@ function profileSource(
     id: "profile" as const,
     label: "角色设定与身份",
     mode: "automatic" as const,
-    source: "当前角色实例 · 系统提示词",
+    source: "当前角色的设定与身份",
   };
   if (!gate.ready) {
     return {
@@ -370,7 +370,7 @@ function historySource(
     id: "history" as const,
     label: "当前会话历史",
     mode: "automatic" as const,
-    source: "ChatService 当前内存会话",
+    source: "本次对话的内存记录",
   };
   if (!gate.ready) {
     return {
@@ -407,7 +407,7 @@ function factsSource(
     id: "facts" as const,
     label: "系统事实",
     mode: "automatic" as const,
-    source: "SystemFacts.snapshot() · 每轮实时读取",
+    source: "设备时间、空闲和返回状态",
   };
   if (!gate.ready) {
     return {
@@ -443,7 +443,7 @@ function agentSource(
     id: "agent" as const,
     label: "已接入 Agent 进度",
     mode: "automatic" as const,
-    source: "AgentHost.status() → buildAgentChatContext · 只读投影",
+    source: "已接入 Agent 的只读进度",
   };
   if (!gate.ready) {
     return {
@@ -488,7 +488,7 @@ function memorySource(
     id: "memory" as const,
     label: "收藏引用",
     mode: "on-demand" as const,
-    source: "已允许对话引用的收藏 · 按角色与当前模型隔离",
+    source: "你允许用于对话的收藏",
   };
   if (!gate.ready) {
     return {

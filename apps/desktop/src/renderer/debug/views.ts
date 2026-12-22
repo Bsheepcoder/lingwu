@@ -53,7 +53,6 @@ import {
 import {
   badge,
   button,
-  card,
   divider,
   dot,
   emptyState,
@@ -62,6 +61,7 @@ import {
   linkRow,
   pageHeader,
   rowButton,
+  sectionBlock,
   sectionLabel,
   segmented,
   settingRow,
@@ -1014,6 +1014,7 @@ export function createPanelView(ctx: ViewContext): ViewInstance {
     item.badge.textContent = stateText;
     item.badge.className = `badge ${ready ? "accent" : "warning"}`;
     item.note.textContent = noteText;
+    item.note.hidden = ready;
     item.action.hidden = ready;
   };
   const readinessReason: Record<string, string> = {
@@ -2464,7 +2465,7 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
       onClick: () => ctx.go("settings", "permissions"),
     });
     body.append(
-      card(
+      sectionBlock(
         "agent-hero",
         settingRow({
           title: agents.enabled ? "Agent 接入已开启" : "Agent 接入已关闭",
@@ -2595,7 +2596,7 @@ export function createPluginsView(ctx: ViewContext): ViewInstance {
     body.append(head);
 
     if (p.error) {
-      body.append(card("plugin-card", h("p", { class: "plugin-error", text: p.error })));
+      body.append(sectionBlock("plugin-card", h("p", { class: "plugin-error", text: p.error })));
     }
 
     const acts = h("div", { class: "field-row plugin-actions", role: "group", ariaLabel: `${p.name} 插件操作` });
@@ -2882,7 +2883,7 @@ function agentOverview(p: AgentPluginView): HTMLElement {
   }
   if (p.restartRequired) next.push("重启对应 Agent 后插件更新才会生效。");
   if (next.length) facts.append(agentFact("下一步", next.join(" "), { wide: true }));
-  return card("agent-overview", facts);
+  return sectionBlock("agent-overview", facts);
 }
 
 function appendSessionSection(
@@ -3648,7 +3649,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   const autoPlayRow = settingRow({ title: "自动换动作", control: autoPlay.el });
   autoPlayRow.querySelector(".setting-copy")!.append(autoPlaySub);
 
-  const appearance = card(
+  const appearance = sectionBlock(
     "settings-group",
     appearancePicker,
     divider(),
@@ -4416,7 +4417,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       text: "对话可读取角色设定、当前文字会话、有效系统事实、当前链接 Agent 的安全进度摘要，以及本轮明确开启的收藏或屏幕观察；能力页会逐项列出当前可用来源与阻断原因。模型不能访问文件、工具、MCP 或 Agent 原始日志。服务地址、模型或凭据变化后，旧检查结果会失效。",
     }),
   );
-  const modelCard = card(
+  const modelCard = sectionBlock(
     "settings-group model-card",
     modelStatusPanel,
     modelBody,
@@ -4549,7 +4550,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     },
   });
 
-  const permissionsCard = card(
+  const permissionsCard = sectionBlock(
     "settings-group permissions-card",
     sectionLabel("数据与行动权限"),
     h("p", {
@@ -4889,7 +4890,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     divider(),
     syncHelp,
   );
-  const syncCard = card(
+  const syncCard = sectionBlock(
     "settings-group sync-card",
     syncEnabledRow,
     syncBody,
@@ -4911,7 +4912,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
   updateAction.querySelector(".update-action-inner")!.append(updateDot, updateLabel);
   const updateRow = settingRow({ title: "软件更新", control: updateAction });
   updateRow.querySelector(".setting-copy")!.append(updateDir);
-  const updateCard = card("settings-group", updateRow);
+  const updateCard = sectionBlock("settings-group", updateRow);
 
   // ── 自动检查更新：版本号与「检查更新」按钮已移到标题栏，这里只留开关 ──
   const appAutoToggle = toggle({
@@ -4921,7 +4922,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
       void ctx.bridge.setAppAutoUpdate(on).catch(() => ctx.toast("切换失败", "error"));
     },
   });
-  const appAutoCard = card(
+  const appAutoCard = sectionBlock(
     "settings-group",
     settingRow({ title: "自动检查更新", sub: "启动后与每 6 小时检查一次", control: appAutoToggle.el }),
   );
@@ -5041,7 +5042,7 @@ export function createSettingsView(ctx: ViewContext): ViewInstance {
     sub: "仅本机回环调用，需 X-Lingwu-Bridge 请求头，不提供截图或工具",
     control: chatHttpStatus,
   });
-  const aboutCard = card(
+  const aboutCard = sectionBlock(
     "settings-group",
     aboutBrand,
     divider(),
@@ -5426,7 +5427,7 @@ export function createIdentityView(ctx: ViewContext): ViewInstance {
       control,
     );
 
-  const cardEl = card(
+  const cardEl = sectionBlock(
     "settings-group identity-card",
     h("div", { class: "authorization-head" }, sectionLabel("身份设定"), save),
     h("p", {
@@ -5791,7 +5792,14 @@ export function createChatView(ctx: ViewContext): ViewInstance {
   });
   const counter = h("span", { id: "chat-count", class: "chat-count" });
   const composerFooter = h("div", { class: "chat-composer-footer" }, composerHelp, memoryToggle, typingStatus, counter);
-  const composerRegion = h("div", { class: "chat-composer-region" }, feedbackRow, composer, composerFooter);
+  const composerRegion = h(
+    "div",
+    { class: "chat-composer-region" },
+    visionBar,
+    feedbackRow,
+    composer,
+    composerFooter,
+  );
   const sessionHead = h("div", { class: "chat-session-head" }, castBar, statusLine, contextBar);
   scrollRegion.append(log, latest);
   el.append(
@@ -5799,7 +5807,6 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     sessionHead,
     castConfirm,
     clearConfirm,
-    visionBar,
     scrollRegion,
     composerRegion,
   );
@@ -5955,14 +5962,10 @@ export function createChatView(ctx: ViewContext): ViewInstance {
     statusLine.classList.toggle("attention", !ready && !loading);
     if (current.messages.length === 0) {
       emptyTitle.textContent = loading ? "正在读取会话…"
-        : loadFailed ? "对话暂时不可用"
-        : !hasRole ? "选择一位数字人"
-        : !ready ? "连接模型后即可对话" : "还没开口";
+        : ready ? "还没开口" : "暂无消息";
       emptyNote.textContent = loading ? ""
-        : loadFailed ? "请重新读取会话。"
-        : !hasRole ? "可在角色页创建或启用数字人。"
-        : !ready ? "请使用你自己的模型服务，灵坞不会自动切换服务。"
-        : "可以聊聊今天的事，或选一句开场白填入输入框。";
+        : ready ? "可以聊聊今天的事，或选一句开场白填入输入框。"
+        : "可以对话后，本次消息会显示在这里。";
       if (empty.parentElement !== log) log.replaceChildren(empty);
     }
     syncControls();

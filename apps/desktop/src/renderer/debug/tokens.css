@@ -148,6 +148,7 @@
 	--pattern-repeat: repeat;
 
 	/* ── 圆角：五档，规则里只准引用档名 ───────────────── */
+	--radius-none: 0;
 	--radius-xs: 8px;
 	--radius-sm: 10px;
 	--radius-md: 14px;
@@ -183,7 +184,6 @@
 	--nav-item-radius: var(--radius-sm);
 	--dialog-radius: var(--radius-lg);
 	--card-shadow: none;
-	--card-shadow-hover: none;
 	--material-blur: 0px;
 	--hairline-width: 1px;
 	--hover-lift: 0px;

@@ -129,6 +129,41 @@ const smallTargets = [];
 const lowContrast = [];
 const clipped = [];
 const outOfView = [];
+const nestedSurfaces = [];
+
+const roundedValue = (value) => parseFloat(String(value).split(" ")[0]) || 0;
+
+const layoutSurface = (el) => {
+  const tag = el.tagName.toLowerCase();
+  if (el.matches(".workbench, .view-scroll, .panel-body") || el.closest('[aria-hidden="true"]')) {
+    return false;
+  }
+  if (
+    tag === "button" ||
+    tag === "a" ||
+    tag === "input" ||
+    tag === "textarea" ||
+    tag === "select" ||
+    el.closest("button, a, [role='button'], .segmented")
+  ) {
+    return false;
+  }
+  if (!["article", "aside", "div", "form", "section"].includes(tag)) return false;
+  const st = getComputedStyle(el);
+  const r = el.getBoundingClientRect();
+  if (r.width < 220 || r.height < 44) return false;
+  const radius = roundedValue(st.borderTopLeftRadius);
+  if (radius < 5) return false;
+  const bg = parse(st.backgroundColor);
+  const hasBackground = !!bg && bg.a > 0.03;
+  const hasBorder =
+    parseFloat(st.borderTopWidth) > 0 &&
+    ["solid", "dashed", "double"].includes(st.borderTopStyle) &&
+    parseFloat(st.borderRightWidth) > 0 &&
+    parseFloat(st.borderBottomWidth) > 0 &&
+    parseFloat(st.borderLeftWidth) > 0;
+  return (hasBackground && (hasBorder || (st.boxShadow && st.boxShadow !== "none"))) || hasBorder;
+};
 
 const all = [...document.body.querySelectorAll("*")];
 for (const el of all) {
@@ -136,6 +171,20 @@ for (const el of all) {
   const st = getComputedStyle(el);
   const r = el.getBoundingClientRect();
   const text = ownText(el);
+
+  if (layoutSurface(el)) {
+    const ancestor = el.parentElement?.closest(".card, .settings-group, article, aside, div, section");
+    let container = ancestor;
+    while (container && container !== document.body && !layoutSurface(container)) {
+      container = container.parentElement?.closest("article, aside, div, form, section");
+    }
+    if (container && container !== document.body) {
+      nestedSurfaces.push({
+        el: label(el),
+        parent: label(container),
+      });
+    }
+  }
 
   if (text) {
     const fs = parseFloat(st.fontSize);
@@ -202,6 +251,9 @@ OUT.smallTargets = smallTargets;
 OUT.lowContrast = lowContrast;
 OUT.clipped = clipped;
 OUT.outOfView = outOfView;
+OUT.nestedSurfaces = nestedSurfaces;
+OUT.genericCards = [...document.querySelectorAll(".card")].filter(visible)
+  .map((el) => label(el));
 
 // ── 4. 常驻元素（切页也不该消失的东西）─────────────────
 

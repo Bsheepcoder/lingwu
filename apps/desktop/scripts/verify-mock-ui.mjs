@@ -663,7 +663,7 @@ const initialStatus = {
           label: "角色设定与身份",
           mode: "automatic",
           state: "included",
-          source: "当前角色实例 · 系统提示词",
+          source: "当前角色的设定与身份",
           detail: "性格类型 ENFP（含四轴倾向与行为说明） · 身份名称 小助手 · 身份定位 桌面搭子 · 背景设定「住在桌面右下角的鱼。」 · 说话方式「简短、放松。」；每轮作为系统提示词发送，并随角色、性格与身份切换更新。",
           reason:
             "角色显示名、角色包名与性格档案显示名只用于界面；这里列出的性格字段与已填写的身份字段才会实际进入系统提示词。",
@@ -673,7 +673,7 @@ const initialStatus = {
           label: "当前会话历史",
           mode: "automatic",
           state: "empty",
-          source: "ChatService 当前内存会话",
+          source: "本次对话的内存记录",
           detail: "当前还没有会带入下一轮的普通对话消息。",
           reason: "还没有可带入的历史；发出第一条普通对话后开始累积，重启或切换角色、性格会清空。",
         },
@@ -682,7 +682,7 @@ const initialStatus = {
           label: "系统事实",
           mode: "automatic",
           state: "included",
-          source: "SystemFacts.snapshot() · 每轮实时读取",
+          source: "设备时间、空闲和返回状态",
           detail: "本轮带入 2 条有效事实：系统时间、回到桌面。",
           reason: "只读且带有效期；过期后自动移除，不读取窗口内容或键鼠输入。",
         },
@@ -691,7 +691,7 @@ const initialStatus = {
           label: "已接入 Agent 进度",
           mode: "automatic",
           state: "included",
-          source: "AgentHost.status() → buildAgentChatContext · 只读投影",
+          source: "已接入 Agent 的只读进度",
           detail: "DeepSeek Harness：正在执行 · niop-atsp-doc · 工具 x1",
           reason: "每轮提问时实时读取；仅保留固定进度词、内置工具名与校验过的项目名，不进入长期历史。",
         },
@@ -4928,9 +4928,14 @@ try {
       selects[2].dispatchEvent(new Event("change", { bubbles: true }));
     })()`);
     await waitCall("bindRoleIdentity", 2);
-    await waitFor(`document.querySelector(".digital-human-card.active .digital-composition").textContent.includes("稳稳")`);
+    await waitFor(`(() => {
+      const card = document.querySelector(".digital-human-card.active");
+      const selects = card?.querySelectorAll(".digital-binding-select") ?? [];
+      return card?.querySelector(".digital-name")?.textContent.includes("稳稳") &&
+        selects[2]?.value === "identity-2";
+    })()`);
     assert.match(
-      await evalJs(`document.querySelector(".digital-human-card.active .digital-composition").textContent`),
+      await evalJs(`document.querySelector(".digital-human-card.active .digital-meta").textContent`),
       /定调/,
     );
 

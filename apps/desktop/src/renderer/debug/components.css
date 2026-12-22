@@ -1,18 +1,12 @@
 /*
- * 通用组件：卡片、按钮、设置行、开关、滑条、空态、更新横幅、回执。
+ * 通用组件：分区、按钮、设置行、开关、滑条、空态、更新横幅、回执。
+ * 可独立选择的对象卡片由所属视图定义，不再提供通用 card。
  * 视图专属样式放 views.css。
  */
 /* ── 通用组件 ─────────────────────────────────────────── */
 
-.card {
-	border: var(--hairline-width) solid var(--card-border);
-	border-radius: var(--radius-md);
-	background: var(--card-bg);
-	box-shadow: var(--card-shadow);
-	transition:
-		box-shadow var(--dur-move) var(--ease-move),
-		border-color var(--dur-fast) ease,
-		transform var(--dur-move) var(--ease-move);
+.section-block {
+	min-width: 0;
 }
 
 .divider {

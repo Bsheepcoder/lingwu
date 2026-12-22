@@ -3,10 +3,6 @@
  * 业务结构不在这里改变；同一元素、同一操作，在六套主题里有不同的表达。
  */
 
-.card:hover {
-	box-shadow: var(--card-shadow-hover);
-}
-
 :root .primary-nav-label,
 :root .badge {
 	letter-spacing: var(--label-tracking);
@@ -35,10 +31,6 @@
 
 :root[data-theme="native"] .button {
 	box-shadow: inset 0 1px 0 color-mix(in srgb, var(--panel) 62%, transparent);
-}
-
-:root[data-theme="native"] .card {
-	box-shadow: var(--card-shadow);
 }
 
 /* Lumen：空间玻璃。导航成为悬浮控制岛，表面有厚度，浮层从景深中出现。 */
@@ -82,17 +74,6 @@
 	border-color: color-mix(in srgb, var(--primary) 34%, transparent);
 	background: color-mix(in srgb, var(--primary) 17%, var(--panel));
 	box-shadow: inset 0 1px 0 color-mix(in srgb, var(--panel) 42%, transparent);
-}
-
-:root[data-theme="glass"] .card {
-	border-color: color-mix(in srgb, var(--line-strong) 74%, transparent);
-	background: color-mix(in srgb, var(--panel) 76%, transparent);
-	box-shadow: var(--card-shadow);
-	backdrop-filter: blur(var(--material-blur)) saturate(128%);
-}
-
-:root[data-theme="glass"] .card:hover {
-	transform: translateY(var(--hover-lift));
 }
 
 :root[data-theme="glass"] .app-update-layer {
@@ -162,11 +143,6 @@
 	line-height: 1.05;
 }
 
-:root[data-theme="studio"] .card {
-	background: var(--panel);
-	box-shadow: none;
-}
-
 :root[data-theme="studio"] .button {
 	box-shadow: none;
 }
@@ -212,22 +188,6 @@
 	border-color: transparent;
 	background: var(--panel);
 	box-shadow: var(--card-shadow);
-}
-
-:root[data-theme="organic"] .card {
-	border-color: color-mix(in srgb, var(--line) 72%, transparent);
-	border-radius: var(--radius-md);
-	background-image: linear-gradient(
-		145deg,
-		color-mix(in srgb, var(--panel) 94%, var(--primary-weak)),
-		var(--panel) 38%
-	);
-	box-shadow: var(--card-shadow);
-}
-
-:root[data-theme="organic"] .card:hover {
-	transform: translateY(var(--hover-lift)) rotate(-0.15deg);
-	box-shadow: var(--card-shadow-hover);
 }
 
 :root[data-theme="organic"] .button {
@@ -281,16 +241,6 @@
 	font-style: italic;
 }
 
-:root[data-theme="atelier"] .card {
-	border-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
-	box-shadow: var(--card-shadow);
-}
-
-:root[data-theme="atelier"] .card:hover {
-	transform: translateY(var(--hover-lift));
-	box-shadow: var(--card-shadow-hover);
-}
-
 :root[data-theme="atelier"] .button.primary {
 	box-shadow: 0 8px 24px color-mix(in srgb, var(--primary) 19%, transparent);
 }
@@ -335,38 +285,6 @@
 :root[data-theme="lab"] .page-title {
 	font-size: var(--text-title);
 	text-transform: uppercase;
-}
-
-:root[data-theme="lab"] .card {
-	position: relative;
-	border-color: var(--line-strong);
-	background-color: color-mix(in srgb, var(--panel) 94%, transparent);
-	background-image: none;
-	box-shadow: none;
-}
-
-:root[data-theme="lab"] .card::before,
-:root[data-theme="lab"] .card::after {
-	position: absolute;
-	width: 7px;
-	height: 7px;
-	border-color: var(--primary);
-	pointer-events: none;
-	content: "";
-}
-
-:root[data-theme="lab"] .card::before {
-	top: -1px;
-	left: -1px;
-	border-top: 1px solid var(--primary);
-	border-left: 1px solid var(--primary);
-}
-
-:root[data-theme="lab"] .card::after {
-	right: -1px;
-	bottom: -1px;
-	border-right: 1px solid var(--primary);
-	border-bottom: 1px solid var(--primary);
 }
 
 :root[data-theme="lab"] .button {

@@ -22,13 +22,13 @@ import {
 import {
   badge,
   button,
-  card,
   divider,
   emptyState,
   h,
   icon,
   pageHeader,
   segmented,
+  sectionBlock,
 } from "./components";
 import type { ViewContext, ViewInstance } from "./views";
 
@@ -288,7 +288,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
     }),
   );
 
-  const composerCard = card(
+  const composerCard = sectionBlock(
     "settings-group feed-composer-card",
     composerHead,
     h("div", { class: "feed-composer-body" }, dropzone, feedInput, actions, feedback),
@@ -313,7 +313,7 @@ export function createFeedView(ctx: ViewContext): ViewInstance {
   const categoryRow = h("div", { id: "feed-categories", class: "feed-categories" });
   const listEl = h("div", { id: "feed-list", class: "feed-list" });
   listEl.tabIndex = -1;
-  const collectionCard = card(
+  const collectionCard = sectionBlock(
     "settings-group feed-collection-card",
     h(
       "div",

@@ -177,8 +177,8 @@ export function dot(className = ""): HTMLSpanElement {
   return h("span", { class: `dot${className ? ` ${className}` : ""}` });
 }
 
-export function card(className = "", ...children: Child[]): HTMLElement {
-  const el = h("section", { class: `card${className ? ` ${className}` : ""}` });
+export function sectionBlock(className = "", ...children: Child[]): HTMLElement {
+  const el = h("section", { class: `section-block${className ? ` ${className}` : ""}` });
   append(el, children);
   return el;
 }

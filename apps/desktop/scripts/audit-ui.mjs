@@ -3,7 +3,8 @@
  *
  *  1. **样式债扫描**（纯静态，不起窗口）：圆角与字号是否只走档位、规则里有没有
  *     直接写颜色、滚动条是不是只有一处、有没有 `transition: all`。
- *  2. **运行时测量**：起一个隔离实例，逐视图截屏并量溢出、字号、点击目标、对比度。
+ *  2. **运行时测量**：起一个隔离实例，逐视图截屏并量溢出、字号、点击目标、对比度，
+ *     以及页面层级（通用卡片是否回流、容器是否嵌套）。
  *
  *   npm run audit:ui            # 报告，不因样式债失败
  *   npm run audit:ui -- --strict # 样式债不为零就退出 1（改完用它验收）
@@ -294,6 +295,20 @@ for (const { view, data, activeView } of report) {
   }
   for (const t of data.outOfView ?? []) {
     findings.push({ sev: "major", view, msg: `元素超出窗口：${t.el} → right ${t.right} / bottom ${t.bottom}` });
+  }
+  for (const surface of data.nestedSurfaces ?? []) {
+    findings.push({
+      sev: "major",
+      view,
+      msg: `出现嵌套容器：${surface.el} 位于 ${surface.parent} 内`,
+    });
+  }
+  for (const el of data.genericCards ?? []) {
+    findings.push({
+      sev: "major",
+      view,
+      msg: `通用 card 重新出现：${el}；页面分区应使用 section-block，只有对象选择才使用专属卡片类`,
+    });
   }
 }
 

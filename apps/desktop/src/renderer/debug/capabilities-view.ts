@@ -20,11 +20,11 @@ import type {
 import {
   badge,
   button,
-  card,
   divider,
   h,
   pageHeader,
   segmented,
+  sectionBlock,
 } from "./components";
 import type { ViewContext, ViewInstance } from "./views";
 
@@ -159,7 +159,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     contextNextCopy,
     contextAction,
   );
-  const chatContextCard = card(
+  const chatContextCard = sectionBlock(
     "settings-group capability-context-card",
     h(
       "div",
@@ -170,9 +170,9 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
         h("h2", {
           id: "cap-context-title",
           class: "capability-context-title",
-          text: "Lumi 的对话上下文",
+          text: "对话上下文",
         }),
-        help("这里直接对应 Lumi 下一轮实际发给模型的内容；Agent 只提供只读进度观察，不代替 Lumi 对话。每项都标明来源、带入方式和阻断原因。"),
+        help("下一轮实际提供给模型的上下文。这里只显示来源、取得方式和阻断原因，不展示原始内容。"),
       ),
       h("div", { class: "capability-context-status" }, contextBadge),
     ),
@@ -489,7 +489,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
     proactivePause,
     proactiveIgnore,
   );
-  const proactiveCard = card(
+  const proactiveCard = sectionBlock(
     "settings-group capability-proactive-card",
     h(
       "div",
@@ -738,7 +738,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   const capabilityPanel = h(
     "div",
     { class: "capability-panel", dataset: { capabilityPanel: "capability" } },
-    card(
+    sectionBlock(
       "settings-group",
       h(
         "div",
@@ -1165,7 +1165,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
   const mcpPanel = h(
     "div",
     { class: "capability-panel", dataset: { capabilityPanel: "mcp" } },
-    card(
+    sectionBlock(
       "settings-group",
       h(
         "div",
@@ -1179,7 +1179,7 @@ export function createCapabilitiesViewV2(ctx: ViewContext): ViewInstance {
       ),
       h("div", { class: "capability-list" }, officialMcpRow),
     ),
-    card(
+    sectionBlock(
       "settings-group",
       h(
         "div",

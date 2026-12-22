@@ -19,7 +19,6 @@ import type {
 import {
   badge,
   button,
-  card,
   divider,
   dot,
   emptyState,
@@ -27,6 +26,7 @@ import {
   icon,
   pageHeader,
   segmented,
+  sectionBlock,
   settingRow,
   slider,
   textField,
@@ -485,7 +485,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
       h("p", { class: "setting-title", text: label }),
       control,
     );
-  const identityCard = card(
+  const identityCard = sectionBlock(
     "settings-group identity-card",
     h(
       "div",
@@ -627,7 +627,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     control: charCheck.el,
   });
   const autoStatus = autoRow.querySelector(".setting-sub")!;
-  const prefsCard = card(
+  const prefsCard = sectionBlock(
     "settings-group library-prefs-card",
     autoRow,
     divider(),
@@ -737,7 +737,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
   });
   const creatorTools = h("div", { class: "field-row creator-tools" });
   creatorTools.append(copySkillBtn, openCreateBtn);
-  const creatorCard = card(
+  const creatorCard = sectionBlock(
     "settings-group library-creator-card",
     settingRow({
       title: "角色创作台",
@@ -1016,7 +1016,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
     }
   });
 
-  const editorCard = card(
+  const editorCard = sectionBlock(
     "settings-group persona-editor",
     editorHead,
     editorMeta,
@@ -1592,44 +1592,23 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
         }),
       );
       if (item.active) titleRow.append(badge("正在共鸣", "accent"));
+      const appearanceHint = summary?.meta.appearance;
+      let appearanceText = "";
+      if (appearanceHint) {
+        const theme = OFFICIAL_THEMES.find((candidate) => candidate.id === appearanceHint.themeId);
+        const accent = theme?.accents.find((candidate) => candidate.id === appearanceHint.accentId);
+        appearanceText = `定调 ${theme?.name ?? appearanceHint.themeId} · ${accent?.label ?? appearanceHint.accentId}`;
+      }
       copy.append(
         titleRow,
         h("p", {
           class: "digital-meta",
-          text: `${item.packageName}${item.identityName ? ` · ${item.identityName}` : ""}`,
+          text: [
+            item.identityName ? item.packageName : "身份未定义",
+            appearanceText,
+          ].filter(Boolean).join(" · "),
         }),
       );
-
-      const composition = h("div", { class: "digital-composition" });
-      const chip = (label: string, value: string): HTMLElement => {
-        const el = h("span", { class: "digital-chip" });
-        el.append(
-          h("span", { class: "digital-chip-label", text: label }),
-          h("span", { class: "digital-chip-value", text: value }),
-        );
-        return el;
-      };
-      composition.append(
-        chip("身体", item.packageName),
-        chip(
-          "性格",
-          item.personaName
-            ? `${item.personaName}${item.personaType ? ` · ${item.personaType}` : ""}`
-            : "未关联",
-        ),
-        chip("身份", item.identityName || "未定义"),
-      );
-      const appearanceHint = summary?.meta.appearance;
-      if (appearanceHint) {
-        const themeName =
-          OFFICIAL_THEMES.find((theme) => theme.id === appearanceHint.themeId)?.name ??
-          appearanceHint.themeId;
-        const accentLabel =
-          OFFICIAL_THEMES.find((theme) => theme.id === appearanceHint.themeId)?.accents.find(
-            (accent) => accent.id === appearanceHint.accentId,
-          )?.label ?? appearanceHint.accentId;
-        composition.append(chip("定调", `${themeName} · ${accentLabel}`));
-      }
 
       const controls = h("div", { class: "digital-controls digital-bindings" });
       const bindingField = (label: string, select: HTMLSelectElement): HTMLElement => {
@@ -1826,7 +1805,7 @@ export function createLibraryView(ctx: ViewContext, deps: LibraryViewDeps): View
           : "删除这个数字人";
       actions.append(identityBtn, deleteBtn);
       controls.append(actions);
-      cardEl.append(halo, copy, composition, controls);
+      cardEl.append(halo, copy, controls);
       digitalList.append(cardEl);
     }
     digitalList.hidden = instances.length === 0;
