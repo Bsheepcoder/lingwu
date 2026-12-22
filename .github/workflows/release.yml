@@ -34,7 +34,7 @@ jobs:
             os: windows-latest
             script: dist:win
           - name: macos
-            os: macos-latest
+            os: macos-15-intel
             script: dist:mac
     steps:
       - uses: actions/checkout@v4

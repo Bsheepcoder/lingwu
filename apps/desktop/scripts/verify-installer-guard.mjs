@@ -206,7 +206,7 @@ SectionEnd
     rmSync(diagLog, { force: true });
     const locker = startFileLocker(lockedFile, readyFile);
     children.push(locker);
-    await waitFor(() => existsSync(readyFile), 5_000, `占用进程就绪（${action}）`);
+    await waitFor(() => existsSync(readyFile), 30_000, `占用进程就绪（${action}）`);
 
     const installer = spawn(installerExe, ["/S", `/D=${installDir}`], { windowsHide: true, stdio: "ignore" });
     children.push(installer);
